@@ -3,9 +3,9 @@ import type { BrowserTab } from "../components/FileBrowser";
 import { terminalDescriptors } from "./history";
 import { kindIcon } from "./kindIcon";
 import type { ShellProfile } from "./pty";
-import { groupProfiles, profileFromAction, profileKind, profileMenuItems, profileMenuLabel, profileTitle, wslDistroFromProfile } from "./shellProfiles";
+import { baseProfileId, groupProfiles, isElevatedProfile, profileFromAction, profileKind, profileMenuItems, profileMenuLabel, profileTitle, wslDistroFromProfile } from "./shellProfiles";
 
-const profile = (id: string, label: string, isDefault = false): ShellProfile => ({ id, kind: id.startsWith("wsl:") ? "wsl" : "local", label, version: null, isDefault });
+const profile = (id: string, label: string, isDefault = false): ShellProfile => ({ id, kind: id.startsWith("wsl:") ? "wsl" : "local", label, version: null, isDefault, elevated: id.startsWith("admin:") });
 const profiles = [profile("pwsh:C:\\Program Files\\PowerShell\\7\\pwsh.exe", "PowerShell 7.4"), profile("powershell", "Windows PowerShell"), profile("cmd", "cmd"), profile("wsl:Ubuntu-24.04", "Ubuntu-24.04", true), profile("wsl:Debian", "Debian")];
 
 describe("shell profiles", () => {
@@ -47,10 +47,45 @@ describe("shell profiles", () => {
   });
 });
 
+describe("administrator profiles", () => {
+  const pwsh = "pwsh:C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+  const admin = [profile(pwsh, "PowerShell 7.4"), profile(`admin:${pwsh}`, "PowerShell 7.4"), profile("powershell", "Windows PowerShell 5.1"), profile("admin:powershell", "Windows PowerShell 5.1"), profile("cmd", "cmd"), profile("admin:cmd", "cmd"), profile("wsl:Debian", "Debian")];
+  it("recognises the prefix", () => {
+    expect(isElevatedProfile("admin:cmd")).toBe(true);
+    expect(isElevatedProfile("cmd")).toBe(false);
+    expect(isElevatedProfile(undefined)).toBe(false);
+    expect(baseProfileId("admin:pwsh:x")).toBe("pwsh:x");
+    expect(baseProfileId("wsl:Debian")).toBe("wsl:Debian");
+    expect(profileKind("admin:cmd")).toBe("local");
+  });
+  it("labels menu entries and tabs with (Administrator)", () => {
+    expect(admin.map(profileMenuLabel)).toEqual(["PowerShell 7.4", "PowerShell 7.4 (Administrator)", "Windows PowerShell 5.1", "Windows PowerShell 5.1 (Administrator)", "Eingabeaufforderung", "Eingabeaufforderung (Administrator)", "WSL: Debian"]);
+    expect(profileTitle("admin:cmd", admin)).toBe("Eingabeaufforderung (Administrator)");
+    expect(profileTitle(`admin:${pwsh}`, admin)).toBe("PowerShell 7.4 (Administrator)");
+    expect(profileTitle("admin:powershell", [])).toBe("Windows PowerShell (Administrator)");
+    expect(profileTitle("admin:pwsh:gone", [])).toBe("PowerShell (Administrator)");
+  });
+  it("keeps each administrator entry next to its shell", () => {
+    const groups = groupProfiles(admin);
+    expect(groups.powershell.map(p => p.id)).toEqual([pwsh, `admin:${pwsh}`, "powershell", "admin:powershell"]);
+    expect(groups.cmd.map(p => p.id)).toEqual(["cmd", "admin:cmd"]);
+    expect(profileMenuItems(admin).map(i => i.separator ? "-" : profileFromAction(i.action))).toEqual([pwsh, `admin:${pwsh}`, "powershell", "admin:powershell", "cmd", "admin:cmd", "-", "wsl:Debian"]);
+  });
+  it("uses the shell's icon", () => {
+    expect(kindIcon("local", "", "admin:powershell")).toBe("powershell");
+    expect(kindIcon("local", "", `admin:${pwsh}`)).toBe("powershell");
+    expect(kindIcon("local", "", "admin:cmd")).toBe("terminal");
+  });
+});
+
 describe("last tabs with profile", () => {
   const base = { id: 1, title: "x", exited: false, browserPath: "" };
   it("stores the profile only when set", () => {
     const tabs: BrowserTab[] = [{ ...base, kind: "local" }, { ...base, kind: "local", profile: "cmd" }, { ...base, kind: "wsl", profile: "wsl:Debian" }];
     expect(terminalDescriptors(tabs)).toEqual([{ type: "local" }, { type: "local", profile: "cmd" }, { type: "wsl", profile: "wsl:Debian" }]);
+  });
+  it("does not restore administrator tabs (no UAC prompt at start-up)", () => {
+    const tabs: BrowserTab[] = [{ ...base, kind: "local", profile: "admin:cmd" }, { ...base, kind: "local", profile: "cmd" }];
+    expect(terminalDescriptors(tabs)).toEqual([{ type: "local", profile: "cmd" }]);
   });
 });

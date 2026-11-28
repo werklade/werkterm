@@ -2,8 +2,11 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 
 export type ShellKind = "local" | "wsl";
 export type StartCommand = "root" | "processes" | "hardware";
-/** One selectable local shell. `id`: "pwsh:<path>", "powershell", "cmd" or "wsl:<name>". */
-export interface ShellProfile { id: string; kind: ShellKind; label: string; version: string | null; isDefault: boolean }
+/**
+ * One selectable local shell. `id`: "pwsh:<path>", "powershell", "cmd" or "wsl:<name>";
+ * administrator variants (Windows) prefix the id with "admin:" and set `elevated`.
+ */
+export interface ShellProfile { id: string; kind: ShellKind; label: string; version: string | null; isDefault: boolean; elevated: boolean }
 export interface SpawnOptions {
   /** Shell profile id; without it the default shell of the kind starts. */
   profile?: string;

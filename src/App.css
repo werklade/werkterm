@@ -243,6 +243,7 @@ input::placeholder { color: var(--fg-muted); }
 .paste-remember select { padding: 6px; border: 1px solid var(--border-strong); border-radius: var(--radius); }
 .paste-dialog textarea { width: 100%; min-height: 220px; font-family: monospace; resize: vertical; }
 .log-indicator { color: var(--danger); margin-left: 5px; }
+.elevated-indicator { display: inline-flex; margin-right: 4px; }
 .workspace-header, .workspace-body { display: flex; min-width: 0; }
 .workspace-body { flex: 1; min-height: 0; }
 .workspace-header { flex: none; height: var(--tabbar-height); background: var(--bg-panel-alt); border-bottom: 1px solid var(--border-strong); }

@@ -481,7 +481,7 @@ export default function App() {
     if (windowClosing.current) return;
     const id = nextId.current++;
     liveTabs.current.add(id);
-    setTabs(current => [...current, { id, kind: profile ? profileKind(profile) : kind, startCommand, ...(profile ? { profile } : {}), ...(startCommand ? { titleKey: ({ root: "app.tab.root", processes: "app.tab.processes", hardware: "app.tab.hardware" } as const)[startCommand] } : profile === "cmd" ? { titleKey: "shell.cmd" as const } : {}), title: profile ? profileTitle(profile, shellProfiles) : kind === "wsl" ? "WSL" : shellName, exited: false, browserPath: "" }]);
+    setTabs(current => [...current, { id, kind: profile ? profileKind(profile) : kind, startCommand, ...(profile ? { profile } : {}), ...(startCommand ? { titleKey: ({ root: "app.tab.root", processes: "app.tab.processes", hardware: "app.tab.hardware" } as const)[startCommand] } : profile === "cmd" ? { titleKey: "shell.cmd" as const } : profile === "admin:cmd" ? { titleKey: "shell.cmdAdmin" as const } : {}), title: profile ? profileTitle(profile, shellProfiles) : kind === "wsl" ? "WSL" : shellName, exited: false, browserPath: "" }]);
     setActiveId(id);
   };
   const connect = (target: string) => {

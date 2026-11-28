@@ -10,12 +10,15 @@ export function searchSessions(items: SavedSession[], query: string): SavedSessi
   return needle ? items.filter(s => [s.name, s.host, s.serial?.device ?? "", s.user ?? ""].some(value => value.toLocaleLowerCase().includes(needle))) : [];
 }
 
-/** Persist only connection descriptors, never runtime IDs, editor contents or authentication. */
+/**
+ * Persist only connection descriptors, never runtime IDs, editor contents or authentication.
+ * Administrator tabs are left out: restoring them would open UAC prompts at start-up.
+ */
 export function terminalDescriptors(tabs: readonly BrowserTab[]): LastTab[] {
   return tabs.flatMap((tab): LastTab[] => {
     switch (tab.kind) {
       case "editor": case "diff": case "folderDiff": return [];
-      case "local": case "wsl": return [tab.profile ? { type: tab.kind, profile: tab.profile } : { type: tab.kind }];
+      case "local": case "wsl": return tab.profile?.startsWith("admin:") ? [] : [tab.profile ? { type: tab.kind, profile: tab.profile } : { type: tab.kind }];
       case "telnet": case "serial": case "ssh": return tab.savedSessionId ? [{ type: "saved", sessionId: tab.savedSessionId }] : [{ type: "quick", target: tab.target ?? "" }];
     }
   });

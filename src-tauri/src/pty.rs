@@ -7,6 +7,9 @@ use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+#[cfg(windows)]
+mod elevated;
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ShellKind {
@@ -233,6 +236,9 @@ fn read_unix(mut reader: std::fs::File, control: &UnixControl, on_data: &mut dyn
 
 pub struct PtyManager {
     sessions: Arc<Mutex<HashMap<u32, Session>>>,
+    /// Administrator shells through the helper (same ID space as `sessions`).
+    #[cfg(windows)]
+    elevated: Arc<Mutex<HashMap<u32, elevated::ElevatedSession>>>,
     next_id: AtomicU32,
 }
 
@@ -240,6 +246,8 @@ impl Default for PtyManager {
     fn default() -> Self {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(windows)]
+            elevated: Arc::new(Mutex::new(HashMap::new())),
             next_id: AtomicU32::new(1),
         }
     }
@@ -437,6 +445,10 @@ impl PtyManager {
     }
 
     pub fn write(&self, id: u32, data: &[u8]) -> Result<(), PtyError> {
+        #[cfg(windows)]
+        if let Some(result) = self.elevated_write(id, data) {
+            return result;
+        }
         let writer = {
             let sessions = self.sessions()?;
             let session = sessions.get(&id).ok_or(PtyError::UnknownSession(id))?;
@@ -448,12 +460,20 @@ impl PtyManager {
     }
 
     pub fn resize(&self, id: u32, cols: u16, rows: u16) -> Result<(), PtyError> {
+        #[cfg(windows)]
+        if let Some(result) = self.elevated_resize(id, cols, rows) {
+            return result;
+        }
         let sessions = self.sessions()?;
         let session = sessions.get(&id).ok_or(PtyError::UnknownSession(id))?;
         session.master.resize(size(cols, rows)?).map_err(operation)
     }
 
     pub fn kill(&self, id: u32) -> Result<(), PtyError> {
+        #[cfg(windows)]
+        if let Some(result) = self.elevated_kill(id) {
+            return result;
+        }
         #[cfg(unix)]
         {
             let sessions = self.sessions()?;
