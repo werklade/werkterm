@@ -128,6 +128,12 @@ Von Hand auf GitHub: Releases > Draft a new release, Tag `v<version>`, Titel `We
 pre-release“ nur für Testbuilds. Anhänge: die vier Pakete und `github/SHA256SUMS`
 (als `SHA256SUMS`). Das APT-Setup-Skript liegt im Repo (`install/werklade-apt-setup.sh`), nicht am Release.
 
+Testbuilds (seit 1.3.5) bekommen ebenfalls einen GitHub-Release, als Pre-release: Tag `test-<version>` auf dem Branch
+`test/<version>` (kein `v<version>`: ein `v*`-Tag startet den Release-Workflow neu, und der verlangt für Tags einen
+eigenen CHANGELOG-Abschnitt), Titel `Werkterm <version> (Testbuild)`, Text aus `github/RELEASE-TEXT-prerelease.md`
+(Testhinweis, Update-Kanal „Test“, APT `test`), „Set as a pre-release“ anhaken, „Set as the latest release“ nicht.
+Anhänge wie oben. Wird der Testbuild durch einen neueren abgelöst, kann der alte Pre-release samt Tag weg.
+
 ## 5. Veröffentlichen
 
 Vorher die Server-Sicherung nach dem internen Betriebshandbuch (privates Repo `werklade/packages`). Das Skript sichert bei `stable`
