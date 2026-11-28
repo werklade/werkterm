@@ -342,9 +342,13 @@ mod tests {
 
     /// The helper built next to the test binary (`cargo build -p werkterm-elevate`).
     fn built_helper() -> Option<PathBuf> {
+        // The test binary sits in target/<profile>/deps or, with newer cargo, deeper in
+        // target/<profile>/build/<pkg>/<hash>/out; the helper is in target/<profile>.
         let exe = std::env::current_exe().ok()?;
-        let path = exe.parent()?.parent()?.join(HELPER_EXE);
-        path.is_file().then_some(path)
+        exe.ancestors()
+            .skip(1)
+            .map(|dir| dir.join(HELPER_EXE))
+            .find(|path| path.is_file())
     }
 
     /// The built helper must be found and used when CI asks for it (no silent skip).
