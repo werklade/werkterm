@@ -46,11 +46,15 @@ export function groupProfiles(profiles: readonly ShellProfile[]): ProfileGroups 
   return groups;
 }
 
-/** Menu entries (action "profile:<id>"); a separator sits between the Windows shells and WSL. */
-export function profileMenuItems(profiles: readonly ShellProfile[], separatorKey = "profiles"): MenuItem[] {
+/**
+ * Menu entries (action "profile:<id>"); a separator sits between the Windows shells and WSL.
+ * `adminHint` adds a disabled line explaining why there are no administrator entries.
+ */
+export function profileMenuItems(profiles: readonly ShellProfile[], separatorKey = "profiles", adminHint = false): MenuItem[] {
   const { powershell, cmd, wsl } = groupProfiles(profiles);
   const item = (profile: ShellProfile): MenuItem => ({ label: profileMenuLabel(profile), action: profileAction + profile.id });
   const local = [...powershell, ...cmd].map(item);
+  if (adminHint && local.length) local.push({ label: t("shell.adminUnavailable"), action: `${separatorKey}-admin-hint`, disabled: true });
   return [...local, ...(local.length && wsl.length ? [{ label: "", action: `${separatorKey}-separator`, separator: true }] : []), ...wsl.map(item)];
 }
 

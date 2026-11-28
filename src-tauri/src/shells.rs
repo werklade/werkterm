@@ -8,6 +8,10 @@ use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
 };
+#[cfg(any(windows, test))]
+use werkterm_elevate::shell::ShellId;
+#[cfg(any(windows, test))]
+use werkterm_elevate::trust::TrustError;
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -40,38 +44,34 @@ fn admin_variant(profile: &ShellProfile) -> ShellProfile {
     }
 }
 
-/// Adds an administrator entry after every local shell whose program lies in a folder only
-/// administrators can change. An elevated start of a user-writable program (e.g. a pwsh in
-/// the user profile) would let any process of the user plant code that later runs elevated.
+/// Adds an administrator entry after every local shell `allowed` accepts (an allowlisted
+/// shell at its administrator-protected place, and a trusted helper).
 #[cfg(any(windows, test))]
 fn with_admin_profiles(
-    profiles: Vec<(ShellProfile, Option<PathBuf>)>,
-    protected: impl Fn(&Path) -> bool,
+    profiles: Vec<ShellProfile>,
+    allowed: impl Fn(&ShellProfile) -> bool,
 ) -> Vec<ShellProfile> {
     let mut out = Vec::with_capacity(profiles.len() * 2);
-    for (profile, program) in profiles {
-        let admin = program
-            .as_deref()
-            .is_some_and(&protected)
-            .then(|| admin_variant(&profile));
+    for profile in profiles {
+        let admin = allowed(&profile).then(|| admin_variant(&profile));
         out.push(profile);
         out.extend(admin);
     }
     out
 }
 
-/// True when `path` (canonical) lies below one of `roots` (canonical).
+/// Helper shell id for the base id of a local profile: `cmd`, `powershell` or a pwsh path
+/// that `pwsh_id` maps to an allowlisted place. Anything else has no administrator variant.
 #[cfg(any(windows, test))]
-fn below_any(path: &Path, roots: &[PathBuf]) -> bool {
-    let key = path_key(path);
-    roots.iter().any(|root| {
-        let root = path_key(root);
-        let root = root.trim_end_matches(['\\', '/']);
-        !root.is_empty()
-            && key.len() > root.len()
-            && key.starts_with(root)
-            && matches!(key.as_bytes()[root.len()], b'\\' | b'/')
-    })
+fn admin_shell_candidate(
+    base: &str,
+    pwsh_id: impl FnOnce(&Path) -> Option<ShellId>,
+) -> Option<ShellId> {
+    match base {
+        "cmd" => Some(ShellId::Cmd),
+        "powershell" => Some(ShellId::WindowsPowerShell),
+        _ => pwsh_id(Path::new(base.strip_prefix("pwsh:")?)),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -242,25 +242,46 @@ fn resolve_profile(
     })
 }
 
-/// Resolves an administrator profile from its base id; only local Windows shells in a
-/// protected folder qualify.
+/// Shell id of an administrator profile after the allowlist and permission checks.
 #[cfg(any(windows, test))]
 fn resolve_admin(
     base: &str,
     kind: ShellKind,
-    resolve: impl FnOnce(&str) -> Result<ShellSpec, PtyError>,
-    protected: impl Fn(&Path) -> bool,
-) -> Result<ShellSpec, PtyError> {
-    if kind != ShellKind::Local || base.starts_with("wsl:") || admin_base(base).is_some() {
+    pwsh_id: impl FnOnce(&Path) -> Option<ShellId>,
+    check: impl FnOnce(&ShellId) -> Result<(), TrustError>,
+) -> Result<ShellId, PtyError> {
+    if kind != ShellKind::Local || admin_base(base).is_some() {
         return Err(profile_missing(base));
     }
-    let spec = resolve(base)?;
-    if !protected(Path::new(&spec.program)) {
-        return Err(PtyError::Operation(
-            ui_err("PTY_ELEVATE_UNSAFE_PATH").arg("name", spec.program.clone()),
-        ));
+    let name = base.strip_prefix("pwsh:").unwrap_or(base).to_owned();
+    let unsafe_path = || ui_err("PTY_ELEVATE_UNSAFE_PATH").arg("name", name.clone());
+    let shell =
+        admin_shell_candidate(base, pwsh_id).ok_or_else(|| PtyError::Operation(unsafe_path()))?;
+    match check(&shell) {
+        Ok(()) => Ok(shell),
+        Err(TrustError::NotFound(_)) => Err(profile_missing(base)),
+        Err(error) => Err(PtyError::Operation(unsafe_path().detail(error))),
     }
-    Ok(spec)
+}
+
+/// Administrator profile id (`admin:<base>`) to the shell id the helper gets.
+#[cfg(any(windows, test))]
+pub(crate) fn resolve_admin_profile(id: &str, kind: ShellKind) -> Result<ShellId, PtyError> {
+    let base = admin_base(id).ok_or_else(|| profile_missing(id))?;
+    #[cfg(windows)]
+    {
+        resolve_admin(
+            base,
+            kind,
+            werkterm_elevate::trust::pwsh_shell_id,
+            |shell| werkterm_elevate::trust::trusted_shell(shell).map(|_| ()),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (base, kind);
+        Err(profile_missing(id))
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -296,21 +317,19 @@ pub(crate) fn resolve_installed_profile(
 ) -> Result<ShellSpec, PtyError> {
     #[cfg(windows)]
     {
-        let resolve = |id: &str| {
-            resolve_profile(
-                id,
-                kind,
-                shell_integration,
-                || windows::cmd_path(&windows::system_root()),
-                || windows::installed_powershell(&windows::system_root()),
-                windows::installed_pwsh_candidates,
-                || crate::pty::program_in_path("wsl.exe"),
-            )
-        };
-        match admin_base(id) {
-            Some(base) => resolve_admin(base, kind, resolve, windows::protected_program),
-            None => resolve(id),
+        // Administrator profiles never resolve to a program path here (resolve_admin_profile).
+        if admin_base(id).is_some() {
+            return Err(profile_missing(id));
         }
+        resolve_profile(
+            id,
+            kind,
+            shell_integration,
+            || windows::cmd_path(&windows::system_root()),
+            || windows::installed_powershell(&windows::system_root()),
+            windows::installed_pwsh_candidates,
+            || crate::pty::program_in_path("wsl.exe"),
+        )
     }
     #[cfg(not(windows))]
     {
@@ -351,30 +370,6 @@ mod windows {
     pub(super) fn installed_powershell(system_root: &Path) -> Option<PathBuf> {
         let path = powershell_path(system_root);
         (system_root.is_absolute() && path.is_file()).then_some(path)
-    }
-
-    /// Folders only administrators can change: %SystemRoot% and the Program Files folders.
-    fn protected_roots() -> Vec<PathBuf> {
-        [
-            "SystemRoot",
-            "ProgramFiles",
-            "ProgramFiles(x86)",
-            "ProgramW6432",
-        ]
-        .into_iter()
-        .filter_map(std::env::var_os)
-        .map(PathBuf::from)
-        .filter(|root| root.is_absolute())
-        .filter_map(|root| root.canonicalize().ok())
-        .collect()
-    }
-
-    /// The program, with links resolved, lies in a protected folder.
-    pub(super) fn protected_program(path: &Path) -> bool {
-        path.is_absolute()
-            && path
-                .canonicalize()
-                .is_ok_and(|path| below_any(&path, &protected_roots()))
     }
 
     pub(super) fn installed_pwsh_candidates() -> Vec<PathBuf> {
@@ -433,38 +428,36 @@ mod windows {
             })
             .collect();
         pwsh.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
-        let mut local: Vec<_> = pwsh
-            .into_iter()
-            .map(|(_, _, profile, path)| (profile, Some(path)))
-            .collect();
+        let mut local: Vec<_> = pwsh.into_iter().map(|(_, _, profile, _)| profile).collect();
 
-        if let Some(path) = installed_powershell(&system_root) {
-            local.push((
-                ShellProfile {
-                    id: "powershell".into(),
-                    kind: ShellKind::Local,
-                    label: "Windows PowerShell 5.1".into(),
-                    version: Some("5.1".into()),
-                    is_default: false,
-                    elevated: false,
-                },
-                Some(path),
-            ));
+        if installed_powershell(&system_root).is_some() {
+            local.push(ShellProfile {
+                id: "powershell".into(),
+                kind: ShellKind::Local,
+                label: "Windows PowerShell 5.1".into(),
+                version: Some("5.1".into()),
+                is_default: false,
+                elevated: false,
+            });
         }
-        if let Some(path) = cmd_path {
-            local.push((
-                ShellProfile {
-                    id: "cmd".into(),
-                    kind: ShellKind::Local,
-                    label: "cmd".into(),
-                    version: None,
-                    is_default: false,
-                    elevated: false,
-                },
-                Some(path),
-            ));
+        if cmd_path.is_some() {
+            local.push(ShellProfile {
+                id: "cmd".into(),
+                kind: ShellKind::Local,
+                label: "cmd".into(),
+                version: None,
+                is_default: false,
+                elevated: false,
+            });
         }
-        let mut profiles = with_admin_profiles(local, protected_program);
+        // Administrator entries only with a helper that only administrators can replace
+        // (all-users install); each shell must pass the allowlist and permission checks.
+        let elevation = crate::pty::elevation_available();
+        let mut profiles = with_admin_profiles(local, |profile| {
+            elevation
+                && resolve_admin_profile(&format!("{ADMIN_PREFIX}{}", profile.id), profile.kind)
+                    .is_ok()
+        });
 
         let mut distros = wsl_output().map_or_else(Vec::new, |bytes| parse_wsl_list(&bytes));
         distros.sort_by_cached_key(|distro| (!distro.default, distro.name.to_lowercase()));
@@ -810,7 +803,7 @@ mod tests {
     }
 
     #[test]
-    fn adds_administrator_entries_only_for_protected_programs() {
+    fn adds_administrator_entries_only_where_allowed() {
         let wsl = ShellProfile {
             kind: ShellKind::Wsl,
             is_default: true,
@@ -818,18 +811,12 @@ mod tests {
         };
         let profiles = with_admin_profiles(
             vec![
-                (
-                    local("pwsh:/user/pwsh.exe", "PowerShell 7.5"),
-                    Some("/user/pwsh.exe".into()),
-                ),
-                (
-                    local("pwsh:/programs/pwsh.exe", "PowerShell 7.4"),
-                    Some("/programs/pwsh.exe".into()),
-                ),
-                (local("cmd", "cmd"), Some("/system/cmd.exe".into())),
-                (wsl, None),
+                local("pwsh:/user/pwsh.exe", "PowerShell 7.5"),
+                local("pwsh:/programs/pwsh.exe", "PowerShell 7.4"),
+                local("cmd", "cmd"),
+                wsl,
             ],
-            |path| !path.starts_with("/user"),
+            |profile| profile.kind == ShellKind::Local && !profile.id.contains("/user"),
         );
         let summary: Vec<_> = profiles
             .iter()
@@ -847,82 +834,104 @@ mod tests {
             ]
         );
         assert_eq!(profiles[2].label, "PowerShell 7.4");
-        assert_eq!(profiles[2].kind, ShellKind::Local);
         assert_eq!(admin_base("admin:cmd"), Some("cmd"));
         assert_eq!(admin_base("cmd"), None);
     }
 
     #[test]
-    fn checks_protected_folders_by_path_components() {
-        let roots = [PathBuf::from("/Windows"), PathBuf::from("/Program Files/")];
-        for (path, protected) in [
-            ("/Windows/System32/cmd.exe", true),
-            ("/windows/system32/CMD.EXE", true),
-            ("/Program Files/PowerShell/7/pwsh.exe", true),
-            ("/WindowsApps/pwsh.exe", false),
-            ("/Program Files (x86)Evil/pwsh.exe", false),
-            ("/Windows", false),
-            ("/Users/test/pwsh.exe", false),
-        ] {
-            assert_eq!(below_any(Path::new(path), &roots), protected, "{path}");
-        }
-        assert!(!below_any(Path::new("/x"), &[PathBuf::new()]));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn system_shells_are_protected_and_user_files_are_not() {
-        let cmd = windows::cmd_path(&windows::system_root()).unwrap();
-        assert!(windows::protected_program(&cmd));
-        let user_file =
-            std::env::temp_dir().join(format!("werkterm-protected-{}.exe", std::process::id()));
-        std::fs::write(&user_file, b"").unwrap();
-        let protected = windows::protected_program(&user_file);
-        std::fs::remove_file(&user_file).unwrap();
-        assert!(!protected);
-        assert!(!windows::protected_program(Path::new("cmd.exe")));
-        let profiles = detect_profiles();
-        assert!(
-            profiles
-                .iter()
-                .any(|profile| profile.id == "admin:cmd" && profile.elevated)
-        );
-        assert!(
-            profiles
-                .iter()
-                .all(|profile| profile.elevated == profile.id.starts_with(ADMIN_PREFIX))
-        );
-    }
-
-    #[test]
-    fn resolves_administrator_profiles_through_the_base_profile() {
-        let cmd = || {
-            Ok(ShellSpec {
-                program: "/Windows/System32/cmd.exe".into(),
-                args: Vec::new(),
-                env: Vec::new(),
-            })
+    fn maps_profiles_to_helper_shell_ids_only() {
+        let pwsh = ShellId::Pwsh {
+            x86: false,
+            folder: "7".into(),
         };
-        let spec = resolve_admin("cmd", ShellKind::Local, |_| cmd(), |_| true).unwrap();
-        assert_eq!(spec.program, "/Windows/System32/cmd.exe");
+        let known =
+            |path: &Path| (path == Path::new(r"C:\PF\PowerShell\7\pwsh.exe")).then(|| pwsh.clone());
+        assert_eq!(admin_shell_candidate("cmd", known), Some(ShellId::Cmd));
         assert_eq!(
-            resolve_admin("cmd", ShellKind::Local, |_| cmd(), |_| false)
+            admin_shell_candidate("powershell", known),
+            Some(ShellId::WindowsPowerShell)
+        );
+        assert_eq!(
+            admin_shell_candidate(r"pwsh:C:\PF\PowerShell\7\pwsh.exe", known),
+            Some(pwsh.clone())
+        );
+        for base in [
+            r"pwsh:C:\Users\me\pwsh.exe",
+            "wsl:Debian",
+            "bash",
+            "",
+            "pwsh",
+        ] {
+            assert_eq!(admin_shell_candidate(base, known), None, "{base}");
+        }
+        let ok = |_: &ShellId| Ok(());
+        assert_eq!(
+            resolve_admin("cmd", ShellKind::Local, known, ok).unwrap(),
+            ShellId::Cmd
+        );
+        assert_eq!(
+            resolve_admin(r"pwsh:C:\Users\me\pwsh.exe", ShellKind::Local, known, ok)
                 .unwrap_err()
                 .to_string(),
-            r#"PTY_ELEVATE_UNSAFE_PATH: {"args":{"name":"/Windows/System32/cmd.exe"}}"#
+            r#"PTY_ELEVATE_UNSAFE_PATH: {"args":{"name":"C:\\Users\\me\\pwsh.exe"}}"#
         );
-        for (base, kind) in [
-            ("wsl:Debian", ShellKind::Local),
-            ("cmd", ShellKind::Wsl),
-            ("admin:cmd", ShellKind::Local),
-        ] {
+        let writable = |_: &ShellId| {
+            Err(TrustError::Writable {
+                path: "x".into(),
+                sid: "S-1-5-32-545".into(),
+            })
+        };
+        assert!(
+            resolve_admin("cmd", ShellKind::Local, known, writable)
+                .unwrap_err()
+                .to_string()
+                .starts_with(r#"PTY_ELEVATE_UNSAFE_PATH: {"args":{"name":"cmd"},"detail":"#)
+        );
+        let missing = |_: &ShellId| Err(TrustError::NotFound("x".into()));
+        assert!(
+            resolve_admin("cmd", ShellKind::Local, known, missing)
+                .unwrap_err()
+                .to_string()
+                .starts_with("PTY_PROFILE_MISSING")
+        );
+        for (base, kind) in [("cmd", ShellKind::Wsl), ("admin:cmd", ShellKind::Local)] {
             assert!(
-                resolve_admin(base, kind, |_| panic!("must not resolve {base}"), |_| true).is_err()
+                resolve_admin(base, kind, |_| panic!("no lookup"), |_| panic!("no check")).is_err()
             );
         }
+        assert!(resolve_admin_profile("cmd", ShellKind::Local).is_err());
+        assert!(resolve_installed_profile("admin:cmd", ShellKind::Local, false).is_err());
         assert_eq!(
             profile_missing("admin:pwsh:/apps/pwsh.exe").to_string(),
             r#"PTY_PROFILE_MISSING: {"args":{"name":"/apps/pwsh.exe"}}"#
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn system_shells_resolve_for_administrator_tabs() {
+        assert_eq!(
+            resolve_admin_profile("admin:cmd", ShellKind::Local).unwrap(),
+            ShellId::Cmd
+        );
+        assert_eq!(
+            resolve_admin_profile("admin:powershell", ShellKind::Local).unwrap(),
+            ShellId::WindowsPowerShell
+        );
+        let user_file = std::env::temp_dir()
+            .join(format!("werkterm-pwsh-{}", std::process::id()))
+            .join("pwsh.exe");
+        assert!(
+            resolve_admin_profile(
+                &format!("admin:pwsh:{}", user_file.display()),
+                ShellKind::Local
+            )
+            .is_err()
+        );
+        // Without a trusted helper (test binaries are not below Program Files) the menu has
+        // no administrator entries.
+        if !crate::pty::elevation_available() {
+            assert!(detect_profiles().iter().all(|profile| !profile.elevated));
+        }
     }
 }

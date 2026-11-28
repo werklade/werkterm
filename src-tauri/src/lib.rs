@@ -165,6 +165,7 @@ pub fn run() {
             commands::pty_kill,
             commands::available_shells,
             commands::available_shell_profiles,
+            commands::elevation_hint,
             ssh::monitor::ssh_monitor_start,
             ssh::monitor::ssh_monitor_stop,
             monitor::local::local_monitor_start,

@@ -148,6 +148,8 @@ pub struct Pipe {
     stop: OwnedHandle,
     read_event: Mutex<OwnedHandle>,
     write_event: Mutex<OwnedHandle>,
+    /// Reused by `receive` (one 64 KiB buffer per pipe instead of one per call).
+    receive_buffer: Mutex<Vec<u8>>,
 }
 
 impl AsRawHandle for Pipe {
@@ -164,6 +166,7 @@ impl Pipe {
             stop: event()?,
             read_event: Mutex::new(event()?),
             write_event: Mutex::new(event()?),
+            receive_buffer: Mutex::new(Vec::new()),
         })
     }
 
@@ -329,7 +332,11 @@ impl Pipe {
         timeout: Option<Duration>,
     ) -> io::Result<Option<Message>> {
         let deadline = timeout.map(|timeout| Instant::now() + timeout);
-        let mut buffer = vec![0_u8; MAX_PAYLOAD];
+        let mut buffer = self
+            .receive_buffer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        buffer.resize(MAX_PAYLOAD, 0);
         loop {
             if let Some(message) = decoder.next_message().map_err(io::Error::other)? {
                 return Ok(Some(message));

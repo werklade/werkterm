@@ -76,7 +76,6 @@ fn operation(error: impl fmt::Display) -> PtyError {
     PtyError::Operation(UiError::new("PTY_FAILED").detail(error))
 }
 
-const POWERSHELL_OSC7: &str = r#"$Global:WerktermOriginalPrompt = $function:prompt; function Global:prompt { $p = $executionContext.SessionState.Path.CurrentLocation.ProviderPath; if ($p) { $uri = [System.Uri]::new($p); $u = $uri.AbsolutePath; $h = $env:COMPUTERNAME; if ($uri.IsUnc) { $u = '//' + $uri.Host + $u }; if (-not $u.StartsWith('/')) { $u = '/' + $u }; [Console]::Write(([char]27 + ']7;file://' + $h + $u + [char]7)) }; if ($Global:WerktermOriginalPrompt) { & $Global:WerktermOriginalPrompt } else { "PS $($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) " } }"#;
 // LC_ALL=C makes substring iteration operate on bytes, including UTF-8 paths.
 const BASH_OSC7_FUNCTION: &str = r#"__werkterm_osc7() { local LC_ALL=C p="$PWD" out='' c i; for ((i=0;i<${#p};i++)); do c="${p:i:1}"; case "$c" in [-_.~a-zA-Z0-9/]) out+="$c";; *) printf -v c '%%%02X' "'$c"; out+="$c";; esac; done; printf '\033]7;file://%s%s\007' "${WSL_DISTRO_NAME:-$HOSTNAME}" "$out"; }"#;
 
@@ -86,14 +85,19 @@ pub(crate) fn bash_osc7_startup() -> String {
     )
 }
 
+/// Same arguments as the administrator helper builds for PowerShell (shared code).
 pub(crate) fn powershell_args(shell_integration: bool) -> Vec<String> {
-    if shell_integration {
-        ["-NoLogo", "-NoExit", "-Command", POWERSHELL_OSC7]
-            .map(str::to_owned)
-            .to_vec()
-    } else {
-        vec!["-NoLogo".to_owned()]
+    werkterm_elevate::shell::powershell_args(shell_integration)
+}
+
+/// Administrator tabs are offered only with a helper only administrators can replace.
+pub fn elevation_available() -> bool {
+    #[cfg(windows)]
+    {
+        elevated::trusted_helper_path().is_ok()
     }
+    #[cfg(not(windows))]
+    false
 }
 
 pub fn resolve_shell(

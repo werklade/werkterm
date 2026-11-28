@@ -1,9 +1,11 @@
 //! Command line of the helper: what Werkterm hands over when it starts `werkterm-elevate`.
 //!
-//! Only the pipe name, Werkterm's process id, the one-time token, the shell with its
-//! arguments, the start folder and the terminal size travel here. Never credentials.
+//! Only the pipe name, Werkterm's process id, the one-time token, a shell id, the OSC 7
+//! switch and the terminal size travel here: no program path, no arguments, no start folder
+//! and never credentials. The elevated helper resolves and checks the program itself.
 
 use crate::protocol::TOKEN_LEN;
+use crate::shell::ShellId;
 use std::fmt;
 
 /// Every helper pipe starts with this; 32 lowercase hex digits (128 random bits) follow.
@@ -12,8 +14,6 @@ pub const PIPE_PREFIX: &str = r"\\.\pipe\werkterm-elevate-";
 pub const PIPE_RANDOM_LEN: usize = 16;
 /// Largest accepted terminal side, as for ordinary local tabs.
 pub const MAX_SIDE: u16 = 1000;
-/// CreateProcess accepts at most 32767 UTF-16 units; stay well below for the whole line.
-pub const MAX_COMMAND_LINE: usize = 30_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchSpec {
@@ -22,9 +22,9 @@ pub struct LaunchSpec {
     pub token: [u8; TOKEN_LEN],
     pub cols: u16,
     pub rows: u16,
-    pub cwd: Option<String>,
-    pub program: String,
-    pub args: Vec<String>,
+    pub shell: ShellId,
+    /// PowerShell prompt hook for Follow Terminal Folder.
+    pub osc7: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,7 +33,6 @@ pub enum LaunchError {
     Duplicate(String),
     Unknown(String),
     Invalid(&'static str),
-    TooLong(usize),
 }
 
 impl fmt::Display for LaunchError {
@@ -43,7 +42,6 @@ impl fmt::Display for LaunchError {
             Self::Duplicate(name) => write!(f, "{name} given twice"),
             Self::Unknown(name) => write!(f, "unknown argument {name}"),
             Self::Invalid(name) => write!(f, "invalid {name}"),
-            Self::TooLong(len) => write!(f, "command line of {len} characters is too long"),
         }
     }
 }
@@ -85,16 +83,11 @@ fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
     Some(out)
 }
 
-fn valid_text(text: &str) -> bool {
-    !text.contains('\0')
-}
-
 impl LaunchSpec {
-    /// Arguments for the helper (without the program name). Fails for values that cannot be
-    /// passed on a Windows command line or a line that would be too long.
+    /// Arguments for the helper (without the program name).
     pub fn to_args(&self) -> Result<Vec<String>, LaunchError> {
         self.validate()?;
-        let mut args = vec![
+        Ok(vec![
             "--pipe".to_owned(),
             self.pipe.clone(),
             "--parent".to_owned(),
@@ -105,18 +98,11 @@ impl LaunchSpec {
             self.cols.to_string(),
             "--rows".to_owned(),
             self.rows.to_string(),
-        ];
-        if let Some(cwd) = &self.cwd {
-            args.extend(["--cwd".to_owned(), cwd.clone()]);
-        }
-        args.push("--".to_owned());
-        args.push(self.program.clone());
-        args.extend(self.args.iter().cloned());
-        let len = join_args(&args).chars().count();
-        if len > MAX_COMMAND_LINE {
-            return Err(LaunchError::TooLong(len));
-        }
-        Ok(args)
+            "--shell".to_owned(),
+            self.shell.as_arg(),
+            "--osc7".to_owned(),
+            u8::from(self.osc7).to_string(),
+        ])
     }
 
     fn validate(&self) -> Result<(), LaunchError> {
@@ -132,57 +118,38 @@ impl LaunchSpec {
         if !(1..=MAX_SIDE).contains(&self.rows) {
             return Err(LaunchError::Invalid("rows"));
         }
-        if self
-            .cwd
-            .as_deref()
-            .is_some_and(|cwd| cwd.is_empty() || !valid_text(cwd))
-        {
-            return Err(LaunchError::Invalid("cwd"));
-        }
-        if self.program.is_empty() || !valid_text(&self.program) {
-            return Err(LaunchError::Invalid("program"));
-        }
-        if !self.args.iter().all(|arg| valid_text(arg)) {
-            return Err(LaunchError::Invalid("args"));
+        if ShellId::parse(&self.shell.as_arg()).as_ref() != Ok(&self.shell) {
+            return Err(LaunchError::Invalid("shell"));
         }
         Ok(())
     }
 
-    /// Parses the helper arguments (without the program name). Every option is required once,
-    /// except `--cwd`; everything after `--` is the shell and its arguments.
+    /// Parses the helper arguments (without the program name). Every option is required
+    /// exactly once; anything else, including extra positional arguments, is rejected.
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, LaunchError> {
         let mut args = args.into_iter();
-        let mut pipe = None;
-        let mut parent = None;
-        let mut token = None;
-        let mut cols = None;
-        let mut rows = None;
-        let mut cwd = None;
-        loop {
-            let name = args.next().ok_or(LaunchError::Missing("--"))?;
-            if name == "--" {
-                break;
-            }
-            let slot = match name.as_str() {
-                "--pipe" => &mut pipe,
-                "--parent" => &mut parent,
-                "--token" => &mut token,
-                "--cols" => &mut cols,
-                "--rows" => &mut rows,
-                "--cwd" => &mut cwd,
-                _ => return Err(LaunchError::Unknown(name)),
-            };
-            if slot.is_some() {
+        let mut values: [Option<String>; 7] = Default::default();
+        const NAMES: [&str; 7] = [
+            "--pipe", "--parent", "--token", "--cols", "--rows", "--shell", "--osc7",
+        ];
+        while let Some(name) = args.next() {
+            let index = NAMES
+                .iter()
+                .position(|known| *known == name)
+                .ok_or_else(|| LaunchError::Unknown(name.clone()))?;
+            if values[index].is_some() {
                 return Err(LaunchError::Duplicate(name));
             }
-            *slot = Some(args.next().ok_or(LaunchError::Missing("value"))?);
+            values[index] = Some(args.next().ok_or(LaunchError::Missing("value"))?);
         }
-        let program = args.next().ok_or(LaunchError::Missing("program"))?;
+        let [pipe, parent, token, cols, rows, shell, osc7] = values;
         let number = |value: Option<String>, name: &'static str| {
-            value
-                .ok_or(LaunchError::Missing(name))?
-                .parse::<u32>()
-                .map_err(|_| LaunchError::Invalid(name))
+            let value = value.ok_or(LaunchError::Missing(name))?;
+            // Plain decimal digits only (no sign, no spaces).
+            if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(LaunchError::Invalid(name));
+            }
+            value.parse::<u32>().map_err(|_| LaunchError::Invalid(name))
         };
         let side = |value: Option<String>, name: &'static str| {
             u16::try_from(number(value, name)?).map_err(|_| LaunchError::Invalid(name))
@@ -194,9 +161,13 @@ impl LaunchSpec {
                 .ok_or(LaunchError::Invalid("token"))?,
             cols: side(cols, "cols")?,
             rows: side(rows, "rows")?,
-            cwd,
-            program,
-            args: args.collect(),
+            shell: ShellId::parse(&shell.ok_or(LaunchError::Missing("shell"))?)
+                .map_err(|_| LaunchError::Invalid("shell"))?,
+            osc7: match osc7.ok_or(LaunchError::Missing("osc7"))?.as_str() {
+                "0" => false,
+                "1" => true,
+                _ => return Err(LaunchError::Invalid("osc7")),
+            },
         };
         spec.validate()?;
         Ok(spec)
@@ -253,29 +224,26 @@ mod tests {
             token: [0x5a; TOKEN_LEN],
             cols: 120,
             rows: 40,
-            cwd: Some(r"C:\Users\Test User".to_owned()),
-            program: r"C:\Program Files\PowerShell\7\pwsh.exe".to_owned(),
-            args: vec![
-                "-NoLogo".to_owned(),
-                "-Command".to_owned(),
-                r#"$a = "x"; Write-Host 'y' \"z\" C:\dir\ "#.to_owned(),
-                String::new(),
-                "--".to_owned(),
-                "--pipe".to_owned(),
-            ],
+            shell: ShellId::Pwsh {
+                x86: false,
+                folder: "7-preview".into(),
+            },
+            osc7: true,
         }
     }
 
     #[test]
     fn round_trips_the_launch_spec() {
-        let spec = spec();
-        let args = spec.to_args().unwrap();
-        assert_eq!(LaunchSpec::parse(args).unwrap(), spec);
-        let without_cwd = LaunchSpec { cwd: None, ..spec };
-        assert_eq!(
-            LaunchSpec::parse(without_cwd.to_args().unwrap()).unwrap(),
-            without_cwd
-        );
+        for spec in [
+            spec(),
+            LaunchSpec {
+                shell: ShellId::Cmd,
+                osc7: false,
+                ..spec()
+            },
+        ] {
+            assert_eq!(LaunchSpec::parse(spec.to_args().unwrap()).unwrap(), spec);
+        }
     }
 
     #[test]
@@ -312,38 +280,22 @@ mod tests {
             ),
             (
                 LaunchSpec {
-                    cwd: Some(String::new()),
+                    shell: ShellId::Pwsh {
+                        x86: false,
+                        folder: r"..\..\evil".into(),
+                    },
                     ..spec()
                 },
-                "cwd",
-            ),
-            (
-                LaunchSpec {
-                    program: String::new(),
-                    ..spec()
-                },
-                "program",
-            ),
-            (
-                LaunchSpec {
-                    args: vec!["a\0b".into()],
-                    ..spec()
-                },
-                "args",
+                "shell",
             ),
         ];
         for (spec, name) in cases {
             assert_eq!(spec.to_args(), Err(LaunchError::Invalid(name)));
         }
-        let long = LaunchSpec {
-            args: vec!["x".repeat(MAX_COMMAND_LINE)],
-            ..spec()
-        };
-        assert!(matches!(long.to_args(), Err(LaunchError::TooLong(_))));
     }
 
     #[test]
-    fn parse_rejects_malformed_command_lines() {
+    fn parse_rejects_programs_paths_and_malformed_lines() {
         let good = spec().to_args().unwrap();
         let replace = |name: &str, value: &str| {
             let mut args = good.clone();
@@ -351,55 +303,53 @@ mod tests {
             args[index + 1] = value.to_owned();
             LaunchSpec::parse(args)
         };
-        assert_eq!(
-            replace("--token", &"5A".repeat(32)),
-            Err(LaunchError::Invalid("token"))
-        );
-        assert_eq!(replace("--token", "00"), Err(LaunchError::Invalid("token")));
-        assert_eq!(
-            replace("--parent", "-1"),
-            Err(LaunchError::Invalid("parent"))
-        );
-        assert_eq!(
-            replace("--cols", "70000"),
-            Err(LaunchError::Invalid("cols"))
-        );
+        for (name, value) in [
+            ("--token", "5A".repeat(32)),
+            ("--token", "00".to_owned()),
+            ("--parent", "-1".to_owned()),
+            ("--parent", "+5".to_owned()),
+            ("--cols", "70000".to_owned()),
+            ("--shell", r"C:\evil.exe".to_owned()),
+            ("--shell", "pwsh:../evil".to_owned()),
+            ("--osc7", "yes".to_owned()),
+        ] {
+            assert!(
+                matches!(replace(name, &value), Err(LaunchError::Invalid(_))),
+                "{name} {value}"
+            );
+        }
+        // The former passthrough of program, arguments and start folder is gone.
+        for extra in [
+            vec!["--".to_owned(), r"C:\evil.exe".to_owned()],
+            vec!["--cwd".to_owned(), r"C:\".to_owned()],
+            vec!["--program".to_owned(), r"C:\evil.exe".to_owned()],
+            vec![r"C:\evil.exe".to_owned()],
+        ] {
+            let mut args = good.clone();
+            args.extend(extra.clone());
+            assert!(
+                matches!(LaunchSpec::parse(args), Err(LaunchError::Unknown(_))),
+                "{extra:?}"
+            );
+        }
         let mut duplicate = vec!["--rows".to_owned(), "5".to_owned()];
         duplicate.extend(good.iter().cloned());
         assert_eq!(
             LaunchSpec::parse(duplicate),
             Err(LaunchError::Duplicate("--rows".into()))
         );
-        assert_eq!(
-            LaunchSpec::parse(["--elevate".to_owned()]),
-            Err(LaunchError::Unknown("--elevate".into()))
-        );
-        let without_program: Vec<_> = good
+        let without_shell: Vec<_> = good[..good.len() - 4]
             .iter()
-            .take_while(|arg| *arg != "--")
             .cloned()
-            .chain(["--".to_owned()])
+            .chain(["--osc7".to_owned(), "0".to_owned()])
             .collect();
         assert_eq!(
-            LaunchSpec::parse(without_program),
-            Err(LaunchError::Missing("program"))
-        );
-        let without_token: Vec<_> = good
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| {
-                let at = good.iter().position(|arg| arg == "--token").unwrap();
-                *index != at && *index != at + 1
-            })
-            .map(|(_, arg)| arg.clone())
-            .collect();
-        assert_eq!(
-            LaunchSpec::parse(without_token),
-            Err(LaunchError::Missing("token"))
+            LaunchSpec::parse(without_shell),
+            Err(LaunchError::Missing("shell"))
         );
         assert_eq!(
             LaunchSpec::parse(Vec::new()),
-            Err(LaunchError::Missing("--"))
+            Err(LaunchError::Missing("pipe"))
         );
     }
 
@@ -427,8 +377,8 @@ mod tests {
     fn windows_parses_the_joined_line_back() {
         use windows_sys::Win32::Foundation::LocalFree;
         use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
-        let mut args = vec![r"C:\Program Files\werkterm-elevate.exe".to_owned()];
-        args.extend(spec().to_args().unwrap());
+        let mut args = vec![r"C:\Program Files\PowerShell\7\pwsh.exe".to_owned()];
+        args.extend(crate::shell::powershell_args(true));
         args.extend([
             r"\\server\share\".to_owned(),
             r#"\"#.to_owned(),

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use werkterm_elevate::launch::{LaunchSpec, pipe_name};
 use werkterm_elevate::pipe::{ConnectError, OpenError, connect, open_client, random_bytes};
 use werkterm_elevate::protocol::{Message, encode_input, exit_code};
+use werkterm_elevate::shell::ShellId;
 
 const HELPER: &str = env!("CARGO_BIN_EXE_werkterm-elevate");
 
@@ -22,16 +23,15 @@ fn cmd() -> String {
         .into_owned()
 }
 
-fn spec(args: &[&str]) -> LaunchSpec {
+fn spec() -> LaunchSpec {
     LaunchSpec {
         pipe: pipe_name(&random_bytes().unwrap()),
         parent_pid: std::process::id(),
         token: random_bytes().unwrap(),
         cols: 80,
         rows: 24,
-        cwd: std::env::var("USERPROFILE").ok(),
-        program: cmd(),
-        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        shell: ShellId::Cmd,
+        osc7: false,
     }
 }
 
@@ -95,7 +95,7 @@ fn connect_to(
 
 #[test]
 fn runs_the_shell_and_reports_its_exit_code() {
-    let spec = spec(&["/D", "/C", "echo werkterm-elevate-ok & exit /b 7"]);
+    let spec = spec();
     let mut helper = Helper::start(&spec);
     let connected = connect_to(&mut helper, &spec).unwrap();
     assert_ne!(connected.shell_pid, 0);
@@ -103,6 +103,14 @@ fn runs_the_shell_and_reports_its_exit_code() {
     let mut decoder = connected.decoder;
     // ConPTY asks for the cursor position first (inherit-cursor flag), as for local tabs.
     pipe.write_all(&encode_input(b"\x1b[1;1R"), None).unwrap();
+    // The helper chose System32 as start folder and disabled the current-folder search.
+    pipe.write_all(
+        &encode_input(
+            b"echo werkterm-elevate-ok %NoDefaultCurrentDirectoryInExePath% & cd & exit 7\r",
+        ),
+        None,
+    )
+    .unwrap();
     pipe.send(
         &Message::Resize {
             cols: 100,
@@ -123,10 +131,14 @@ fn runs_the_shell_and_reports_its_exit_code() {
         }
     };
     assert_eq!(code, 7);
+    let text = String::from_utf8_lossy(&output).to_lowercase();
+    assert!(text.contains("werkterm-elevate-ok 1"), "{text}");
+    let system = werkterm_elevate::trust::KnownFolders::query()
+        .unwrap()
+        .system;
     assert!(
-        String::from_utf8_lossy(&output).contains("werkterm-elevate-ok"),
-        "{}",
-        String::from_utf8_lossy(&output)
+        text.contains(&format!("{}\r\n", system.to_string_lossy().to_lowercase())),
+        "{text}"
     );
     // After the exit frame the helper closes the pipe and ends normally.
     assert_eq!(
@@ -140,7 +152,7 @@ fn runs_the_shell_and_reports_its_exit_code() {
 
 #[test]
 fn input_reaches_the_shell_and_closing_the_pipe_ends_it() {
-    let spec = spec(&["/D", "/Q", "/K", "prompt $G"]);
+    let spec = spec();
     let mut helper = Helper::start(&spec);
     let connected = connect_to(&mut helper, &spec).unwrap();
     let shell_pid = connected.shell_pid;
@@ -196,7 +208,7 @@ fn process_alive(pid: u32) -> bool {
 
 #[test]
 fn rejects_a_wrong_token_without_starting_the_shell() {
-    let spec = spec(&["/D", "/C", "exit /b 0"]);
+    let spec = spec();
     let mut helper = Helper::start(&spec);
     let mut wrong = spec.clone();
     wrong.token[0] ^= 0x80;
@@ -224,7 +236,7 @@ fn rejects_a_client_that_is_not_the_named_parent() {
         .unwrap();
     let spec = LaunchSpec {
         parent_pid: other.id(),
-        ..spec(&["/D", "/C", "exit /b 0"])
+        ..spec()
     };
     let mut helper = Helper::start(&spec);
     let result = connect_to(&mut helper, &spec);
@@ -243,7 +255,7 @@ fn rejects_a_client_that_is_not_the_named_parent() {
 fn refuses_a_pipe_name_that_already_exists() {
     use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
     use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE};
-    let spec = spec(&["/D", "/C", "exit /b 0"]);
+    let spec = spec();
     let name: Vec<u16> = spec.pipe.encode_utf16().chain([0]).collect();
     // A squatter creates the name first.
     // SAFETY: name is NUL-terminated; the handle is owned right after.
@@ -288,7 +300,7 @@ fn refuses_a_pipe_name_that_already_exists() {
 
 #[test]
 fn admits_one_client_only() {
-    let spec = spec(&["/D", "/Q", "/K", "prompt $G"]);
+    let spec = spec();
     let mut helper = Helper::start(&spec);
     let connected = connect_to(&mut helper, &spec).unwrap();
     assert!(matches!(open_client(&spec.pipe), Err(OpenError::Busy)));
@@ -305,7 +317,7 @@ fn pipe_dacl_admits_only_the_current_user() {
         SE_KERNEL_OBJECT,
     };
     use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
-    let spec = spec(&["/D", "/Q", "/K", "prompt $G"]);
+    let spec = spec();
     let mut helper = Helper::start(&spec);
     let connected = connect_to(&mut helper, &spec).unwrap();
     let mut descriptor = std::ptr::null_mut();
@@ -359,7 +371,7 @@ fn ends_when_werkterm_ends_before_connecting() {
         .unwrap();
     let spec = LaunchSpec {
         parent_pid: parent.id(),
-        ..spec(&["/D", "/C", "exit /b 0"])
+        ..spec()
     };
     let mut helper = Helper::start(&spec);
     std::thread::sleep(Duration::from_millis(300));
@@ -374,10 +386,23 @@ fn ends_when_werkterm_ends_before_connecting() {
 
 #[test]
 fn rejects_invalid_command_lines() {
+    let mut with_program = spec().to_args().unwrap();
+    with_program.extend(["--".to_owned(), cmd()]);
+    let mut with_cwd = spec().to_args().unwrap();
+    with_cwd.extend(["--cwd".to_owned(), r"C:\".to_owned()]);
+    let mut path_as_shell = spec().to_args().unwrap();
+    let at = path_as_shell
+        .iter()
+        .position(|arg| arg == "--shell")
+        .unwrap();
+    path_as_shell[at + 1] = cmd();
     for args in [
         vec![],
         vec!["--pipe".to_owned()],
         vec!["--".to_owned(), "x".to_owned()],
+        with_program,
+        with_cwd,
+        path_as_shell,
     ] {
         let status = Command::new(HELPER).args(&args).status().unwrap();
         assert_eq!(status.code(), Some(i32::from(exit_code::USAGE)), "{args:?}");
@@ -387,25 +412,20 @@ fn rejects_invalid_command_lines() {
 #[test]
 fn reports_a_shell_that_cannot_start() {
     let missing = LaunchSpec {
-        program: r"C:\does-not-exist\werkterm-missing-shell.exe".to_owned(),
-        ..spec(&[])
+        shell: ShellId::Pwsh {
+            x86: false,
+            folder: "werkterm-missing".to_owned(),
+        },
+        ..spec()
     };
     let mut helper = Helper::start(&missing);
     match connect_to(&mut helper, &missing) {
-        Err(ConnectError::ShellFailed(error)) => assert_ne!(error, 0),
+        // ERROR_FILE_NOT_FOUND
+        Err(ConnectError::ShellFailed(error)) => assert_eq!(error, 2),
         other => panic!("unexpected {:?}", other.err()),
     }
     assert_eq!(
         helper.wait(Duration::from_secs(10)),
         Some(u32::from(exit_code::SPAWN))
     );
-    let relative = LaunchSpec {
-        program: "cmd.exe".to_owned(),
-        ..spec(&[])
-    };
-    let mut helper = Helper::start(&relative);
-    assert!(matches!(
-        connect_to(&mut helper, &relative),
-        Err(ConnectError::ShellFailed(161))
-    ));
 }

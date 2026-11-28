@@ -12,9 +12,10 @@ use std::time::Duration;
 use werkterm_elevate::launch::{LaunchSpec, join_args};
 use werkterm_elevate::pipe::{Pipe, client_pid, event};
 use werkterm_elevate::protocol::{self, Decoder, Message, Peer, exit_code, tokens_equal};
+use werkterm_elevate::trust;
 use windows_sys::Win32::Foundation::{
-    ERROR_BAD_PATHNAME, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GetLastError, HANDLE,
-    INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_PATH_NOT_FOUND,
+    ERROR_PIPE_CONNECTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -75,6 +76,8 @@ pub fn main() -> ExitCode {
     unsafe {
         std::env::set_var("TERM", "xterm-256color");
         std::env::set_var("COLORTERM", "truecolor");
+        // cmd must not look for programs in the current folder first.
+        std::env::set_var("NoDefaultCurrentDirectoryInExePath", "1");
     }
     match run(&spec) {
         Ok(()) => ExitCode::SUCCESS,
@@ -310,7 +313,7 @@ fn current_user_sid() -> Option<String> {
 /// (no Everyone, no Authenticated Users, no Administrators), medium integrity label so the
 /// non-elevated Werkterm of that user can connect.
 pub(crate) fn pipe_sddl(user_sid: &str) -> String {
-    format!("D:P(A;;0x{CLIENT_RIGHTS:x};;;{user_sid})S:(ML;;NW;;;ME)")
+    format!("D:P(A;;0x{CLIENT_RIGHTS:x};;;{user_sid})S:(ML;;NWNR;;;ME)")
 }
 
 struct LocalSecurityDescriptor(PSECURITY_DESCRIPTOR);
@@ -416,6 +419,15 @@ impl Console {
     }
 }
 
+/// `C:\...` instead of the `\\?\C:\...` form of canonical paths, for argv[0].
+fn plain_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with(r"UNC\") => rest.to_owned(),
+        _ => text.into_owned(),
+    }
+}
+
 fn coord(cols: u16, rows: u16) -> COORD {
     let side = |value: u16| value.clamp(1, werkterm_elevate::launch::MAX_SIDE) as i16;
     COORD {
@@ -480,11 +492,18 @@ impl Shell {
     /// Starts the shell suspended in a new pseudo console, puts it into the job, resumes it.
     /// Errors are Win32 codes for the `Failed` frame.
     fn spawn(spec: &LaunchSpec, job: &OwnedHandle) -> Result<Self, u32> {
-        // Absolute programs only: an elevated search through PATH or the current folder
-        // could pick up a planted executable.
-        if !Path::new(&spec.program).is_absolute() {
-            return Err(ERROR_BAD_PATHNAME);
-        }
+        // Only allowlisted shells at their administrator-protected place, resolved here in
+        // the elevated process (never a path from the command line).
+        let program = trust::trusted_shell(&spec.shell).map_err(|error| match error {
+            trust::TrustError::NotFound(_) => ERROR_FILE_NOT_FOUND,
+            _ => ERROR_ACCESS_DENIED,
+        })?;
+        let program = plain_path(&program);
+        // Start in System32, not in the user's folders: cmd searches the current folder
+        // before PATH, so a planted ping.bat there would run elevated.
+        let cwd = trust::KnownFolders::query()
+            .map_err(|_| ERROR_PATH_NOT_FOUND)?
+            .system;
         let (input_read, input_write) = anonymous_pipe()?;
         let (output_read, output_write) = anonymous_pipe()?;
         let mut console = 0;
@@ -536,15 +555,11 @@ impl Shell {
         startup.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
         startup.lpAttributeList = attributes.ptr();
 
-        let mut line = vec![spec.program.clone()];
-        line.extend(spec.args.iter().cloned());
+        let mut line = vec![program.clone()];
+        line.extend(spec.shell.args(spec.osc7));
         let mut command_line = wide(&join_args(&line));
-        let program = wide(&spec.program);
-        let cwd = spec
-            .cwd
-            .as_deref()
-            .filter(|cwd| Path::new(cwd).is_dir())
-            .map(wide);
+        let program = wide(&program);
+        let cwd = wide(&cwd.to_string_lossy());
         // SAFETY: zeroed process information is valid output storage.
         let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: all strings are NUL-terminated; command_line is mutable as required.
@@ -557,7 +572,7 @@ impl Shell {
                 0,
                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
                 std::ptr::null(),
-                cwd.as_ref().map_or(std::ptr::null(), |cwd| cwd.as_ptr()),
+                cwd.as_ptr(),
                 &startup.StartupInfo,
                 &mut info,
             )
@@ -598,7 +613,7 @@ mod tests {
         let sddl = pipe_sddl("S-1-5-21-1-2-3-1001");
         assert_eq!(
             sddl,
-            "D:P(A;;0x12019b;;;S-1-5-21-1-2-3-1001)S:(ML;;NW;;;ME)"
+            "D:P(A;;0x12019b;;;S-1-5-21-1-2-3-1001)S:(ML;;NWNR;;;ME)"
         );
         for group in ["WD", "AU", "BA", "AN", "BU"] {
             assert!(!sddl.contains(&format!(";;;{group})")), "{group}");

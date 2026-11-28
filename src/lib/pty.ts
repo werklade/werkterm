@@ -23,6 +23,8 @@ export interface SpawnOptions {
 export { Channel };
 export const availableShells = () => invoke<ShellKind[]>("available_shells");
 export const availableShellProfiles = () => invoke<ShellProfile[]>("available_shell_profiles");
+/** Windows without a trusted (all-users) helper install: explain the missing administrator entries. */
+export const elevationHint = () => invoke<boolean>("elevation_hint");
 export const spawnPty = (options: SpawnOptions) => invoke<number>("pty_spawn", { ...options });
 export const writePty = (id: number, data: string) => invoke<void>("pty_write", { id, data });
 export const resizePty = (id: number, cols: number, rows: number) => invoke<void>("pty_resize", { id, cols, rows });

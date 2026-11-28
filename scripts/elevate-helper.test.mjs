@@ -8,6 +8,8 @@ describe("administrator helper in the Tauri wrapper", () => {
     expect(elevateHelperPlan(["dev"], "win32")).toEqual({ command: "dev", release: false, target: null });
     expect(elevateHelperPlan(["build"], "win32")).toEqual({ command: "build", release: true, target: null });
     expect(elevateHelperPlan(["build", "--debug"], "win32")).toEqual({ command: "build", release: false, target: null });
+    expect(elevateHelperPlan(["dev", "--release"], "win32")).toEqual({ command: "dev", release: true, target: null });
+    expect(elevateHelperPlan(["dev", "--", "--release"], "win32")?.release).toBe(false);
     expect(elevateHelperPlan(["build", "--target", "aarch64-pc-windows-msvc"], "win32")?.target).toBe("aarch64-pc-windows-msvc");
     expect(elevateHelperPlan(["build", "--target=x86_64-pc-windows-msvc"], "win32")?.target).toBe("x86_64-pc-windows-msvc");
     // Runner arguments after "--" are not CLI options.

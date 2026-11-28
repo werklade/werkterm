@@ -142,7 +142,9 @@ function cliOptions(args) {
 
 /**
  * How to build the administrator helper for this CLI call: null except for desktop "dev" and
- * "build" on Windows. `release` follows "--debug"; `target` is the "--target" triple, if any.
+ * "build" on Windows. `release` matches the werkterm.exe profile ("build" unless "--debug",
+ * "dev" only with "--release"), so the helper lands next to it; `target` is the "--target"
+ * triple, if any.
  */
 export function elevateHelperPlan(args, platform) {
   if (platform !== "win32") return null;
@@ -152,7 +154,8 @@ export function elevateHelperPlan(args, platform) {
   const index = options.findIndex(arg => arg === "--target" || arg === "-t");
   const inline = options.find(arg => arg.startsWith("--target="));
   const target = inline ? inline.slice("--target=".length) : index >= 0 ? options[index + 1] ?? null : null;
-  return { command, release: command === "build" && !options.includes("--debug") && !options.includes("-d"), target: target || null };
+  const release = command === "build" ? !options.includes("--debug") && !options.includes("-d") : options.includes("--release");
+  return { command, release, target: target || null };
 }
 
 /** cargo arguments that build the helper (same workspace and target folder as Werkterm). */

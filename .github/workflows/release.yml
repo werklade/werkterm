@@ -298,7 +298,18 @@ jobs:
           set -euo pipefail
           test -f src-tauri/target/release/werkterm-elevate.exe
           npm run check-paths -- src-tauri/target/release/werkterm-elevate.exe
-          cargo test --manifest-path src-tauri/Cargo.toml -p werkterm-elevate --release
+
+      # Windows-only tests (pipe, ConPTY, trust checks, pty::elevated). The debug helper must
+      # sit next to the test binaries; WERKTERM_REQUIRE_ELEVATE_HELPER turns a missing helper
+      # into a failure instead of a skip.
+      - name: cargo test (Windows, with helper)
+        shell: bash
+        env:
+          WERKTERM_REQUIRE_ELEVATE_HELPER: "1"
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path src-tauri/Cargo.toml -p werkterm-elevate
+          cargo test --manifest-path src-tauri/Cargo.toml --workspace
 
       - name: Collect packages
         shell: bash

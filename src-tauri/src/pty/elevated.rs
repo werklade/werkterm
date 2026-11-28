@@ -9,7 +9,7 @@
 //! the client's PID and the token. Same interface as ordinary local tabs: write, resize,
 //! kill, output and exit callbacks.
 
-use super::{PtyError, PtyManager, ShellSpec, size};
+use super::{PtyError, PtyManager, size};
 use crate::ui_error::{UiError, ui_err};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
@@ -19,6 +19,7 @@ use std::time::Duration;
 use werkterm_elevate::launch::{LaunchSpec, join_args, pipe_name};
 use werkterm_elevate::pipe::{ConnectError, Pipe, connect, random_bytes};
 use werkterm_elevate::protocol::{MAX_PAYLOAD, Message, encode_input, exit_code};
+use werkterm_elevate::shell::ShellId;
 use windows_sys::Win32::Foundation::{ERROR_CANCELLED, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
@@ -44,6 +45,33 @@ pub(super) struct ElevatedSession {
 fn helper_path() -> Option<PathBuf> {
     let path = std::env::current_exe().ok()?.parent()?.join(HELPER_EXE);
     path.is_file().then_some(path)
+}
+
+/// Debug builds only: `WERKTERM_DEV_UNTRUSTED_HELPER=1` accepts a helper outside Program Files
+/// (e.g. `npm run tauri dev` from a source folder). Release builds always check.
+fn dev_untrusted_helper_allowed() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("WERKTERM_DEV_UNTRUSTED_HELPER").is_some_and(|value| value == "1")
+}
+
+/// The helper next to werkterm.exe, accepted only where only administrators can replace it
+/// (all-users install below Program Files, e.g. MSI). A per-user install (NSIS, below
+/// %LOCALAPPDATA%) lets any process of the user swap the file and have it run elevated after
+/// the expected UAC click.
+pub(super) fn trusted_helper_path() -> Result<PathBuf, PtyError> {
+    let path =
+        helper_path().ok_or_else(|| PtyError::Operation(ui_err("PTY_ELEVATE_HELPER_MISSING")))?;
+    if dev_untrusted_helper_allowed() {
+        return Ok(path);
+    }
+    let resolved = werkterm_elevate::trust::trusted_helper(&path).map_err(|error| {
+        PtyError::Operation(ui_err("PTY_ELEVATE_HELPER_UNTRUSTED").detail(error))
+    })?;
+    let text = resolved.to_string_lossy();
+    Ok(match text.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with(r"UNC\") => PathBuf::from(rest),
+        _ => resolved.clone(),
+    })
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -138,13 +166,14 @@ fn connect_error(error: ConnectError) -> PtyError {
 }
 
 impl PtyManager {
-    /// Starts `spec` as administrator. `window` is the owner window of the UAC prompt (0 for
+    /// Starts the allowlisted `shell` as administrator (the helper resolves its path itself). `window` is the owner window of the UAC prompt (0 for
     /// none). `on_lost` receives a wire-format notice when the helper vanishes without
     /// reporting an exit; `on_exit` follows in every case.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_elevated(
         &self,
-        spec: &ShellSpec,
+        shell: &ShellId,
+        osc7: bool,
         cols: u16,
         rows: u16,
         window: isize,
@@ -152,9 +181,9 @@ impl PtyManager {
         on_lost: Box<dyn FnOnce(String) + Send>,
         on_exit: Box<dyn FnOnce(Option<u32>) + Send>,
     ) -> Result<u32, PtyError> {
-        let helper = helper_path()
-            .ok_or_else(|| PtyError::Operation(ui_err("PTY_ELEVATE_HELPER_MISSING")))?;
-        self.spawn_with_helper(spec, cols, rows, on_data, on_lost, on_exit, |args| {
+        // Checked again right before the launch, not only when the menu was built.
+        let helper = trusted_helper_path()?;
+        self.spawn_with_helper(shell, osc7, cols, rows, on_data, on_lost, on_exit, |args| {
             start_helper(&helper, args, window)
         })
     }
@@ -165,7 +194,8 @@ impl PtyManager {
     #[allow(clippy::too_many_arguments)]
     fn spawn_with_helper(
         &self,
-        spec: &ShellSpec,
+        shell: &ShellId,
+        osc7: bool,
         cols: u16,
         rows: u16,
         mut on_data: Box<dyn FnMut(Vec<u8>) + Send>,
@@ -180,11 +210,8 @@ impl PtyManager {
             token: random_bytes().map_err(failed)?,
             cols: size.cols,
             rows: size.rows,
-            cwd: std::env::var("USERPROFILE")
-                .ok()
-                .filter(|home| !home.is_empty()),
-            program: spec.program.clone(),
-            args: spec.args.clone(),
+            shell: shell.clone(),
+            osc7,
         };
         let args = launch.to_args().map_err(failed)?;
         let id = self
@@ -320,17 +347,9 @@ mod tests {
         path.is_file().then_some(path)
     }
 
-    fn cmd(args: &[&str]) -> ShellSpec {
-        let root = std::env::var_os("SystemRoot").expect("SystemRoot");
-        ShellSpec {
-            program: PathBuf::from(root)
-                .join("System32")
-                .join("cmd.exe")
-                .to_string_lossy()
-                .into_owned(),
-            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-            env: vec![],
-        }
+    /// The built helper must be found and used when CI asks for it (no silent skip).
+    fn required() -> bool {
+        std::env::var_os("WERKTERM_REQUIRE_ELEVATE_HELPER").is_some_and(|value| value == "1")
     }
 
     fn unelevated(
@@ -354,7 +373,7 @@ mod tests {
     }
 
     /// Runs the real helper unelevated: the same code as after a UAC consent.
-    fn open(manager: &PtyManager, helper: &std::path::Path, spec: &ShellSpec) -> Tab {
+    fn open(manager: &PtyManager, helper: &std::path::Path, shell: &ShellId) -> Tab {
         let output = Arc::new(Mutex::new(Vec::new()));
         let received = Arc::clone(&output);
         let (lost_tx, lost) = mpsc::channel();
@@ -362,7 +381,8 @@ mod tests {
         let mut helper_pid = 0;
         let id = manager
             .spawn_with_helper(
-                spec,
+                shell,
+                false,
                 80,
                 24,
                 Box::new(move |bytes| received.lock().unwrap().extend(bytes)),
@@ -405,11 +425,15 @@ mod tests {
     #[test]
     fn elevated_backend_behaves_like_a_local_tab() {
         let Some(helper) = built_helper() else {
+            assert!(
+                !required(),
+                "werkterm-elevate.exe missing next to the test binary"
+            );
             eprintln!("skipped: build werkterm-elevate first (cargo build -p werkterm-elevate)");
             return;
         };
         let manager = PtyManager::default();
-        let shell = cmd(&["/D", "/Q", "/K", "prompt $G"]);
+        let shell = ShellId::Cmd;
 
         // Input, resize and a regular shell exit with its code.
         let tab = open(&manager, &helper, &shell);
@@ -467,17 +491,22 @@ mod tests {
     #[test]
     fn reports_start_problems_as_ui_errors() {
         let Some(helper) = built_helper() else {
+            assert!(
+                !required(),
+                "werkterm-elevate.exe missing next to the test binary"
+            );
             eprintln!("skipped: build werkterm-elevate first (cargo build -p werkterm-elevate)");
             return;
         };
         let manager = PtyManager::default();
-        let missing = ShellSpec {
-            program: r"C:\does-not-exist\shell.exe".to_owned(),
-            ..cmd(&[])
+        let missing = ShellId::Pwsh {
+            x86: false,
+            folder: "werkterm-missing".into(),
         };
         let error = manager
             .spawn_with_helper(
                 &missing,
+                false,
                 80,
                 24,
                 Box::new(|_| {}),
@@ -490,7 +519,8 @@ mod tests {
             .to_string();
         assert!(error.starts_with("PTY_ELEVATE_SHELL_FAILED: "), "{error}");
         let declined = manager.spawn_with_helper(
-            &cmd(&[]),
+            &ShellId::Cmd,
+            false,
             80,
             24,
             Box::new(|_| {}),
@@ -503,6 +533,27 @@ mod tests {
             "PTY_ELEVATE_CANCELLED"
         );
         assert!(manager.elevated.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn helper_outside_program_files_is_not_trusted() {
+        // Test binaries live in the source tree, which the user can write.
+        if let Some(helper) = built_helper() {
+            assert!(matches!(
+                werkterm_elevate::trust::trusted_helper(&helper),
+                Err(werkterm_elevate::trust::TrustError::Location(_))
+            ));
+        }
+        // No helper next to the test binary itself (target/debug/deps): missing, not trusted.
+        let error = trusted_helper_path().map(|_| ()).unwrap_err().to_string();
+        assert!(
+            error.starts_with("PTY_ELEVATE_HELPER_MISSING")
+                || error.starts_with("PTY_ELEVATE_HELPER_UNTRUSTED"),
+            "{error}"
+        );
+        if !dev_untrusted_helper_allowed() {
+            assert!(!crate::pty::elevation_available());
+        }
     }
 
     #[test]

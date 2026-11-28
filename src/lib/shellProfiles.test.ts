@@ -71,6 +71,16 @@ describe("administrator profiles", () => {
     expect(groups.cmd.map(p => p.id)).toEqual(["cmd", "admin:cmd"]);
     expect(profileMenuItems(admin).map(i => i.separator ? "-" : profileFromAction(i.action))).toEqual([pwsh, `admin:${pwsh}`, "powershell", "admin:powershell", "cmd", "admin:cmd", "-", "wsl:Debian"]);
   });
+  it("explains missing administrator entries with a disabled line", () => {
+    const plain = admin.filter(p => !p.elevated);
+    const items = profileMenuItems(plain, "profiles", true);
+    const hint = items.find(i => i.action === "profiles-admin-hint");
+    expect(hint).toEqual({ label: "Administrator-Tabs nur bei Installation für alle Benutzer (MSI)", action: "profiles-admin-hint", disabled: true });
+    expect(items.indexOf(hint!)).toBe(items.findIndex(i => i.separator) - 1);
+    expect(profileFromAction(hint!.action)).toBeNull();
+    expect(profileMenuItems(plain).some(i => i.disabled)).toBe(false);
+    expect(profileMenuItems([profile("wsl:Debian", "Debian")], "profiles", true).some(i => i.disabled)).toBe(false);
+  });
   it("uses the shell's icon", () => {
     expect(kindIcon("local", "", "admin:powershell")).toBe("powershell");
     expect(kindIcon("local", "", `admin:${pwsh}`)).toBe("powershell");
