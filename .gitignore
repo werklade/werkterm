@@ -25,6 +25,8 @@ dist-ssr
 
 # Werkterm
 src-tauri/target/
+# Administrator helper staged as Tauri sidecar by scripts/tauri.mjs (docs/elevate.md)
+src-tauri/binaries/
 src-tauri/gen/schemas/
 tmp/
 logs/

@@ -7,8 +7,13 @@
 // For desktop "tauri build" it also enables updater artifacts (.sig files) exactly when
 // TAURI_SIGNING_PRIVATE_KEY is set, and refuses such a signed build while tauri.conf.json
 // still carries the updater public key placeholder.
-import { spawn } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+// On Windows, "tauri dev" and "tauri build" first build the administrator helper
+// werkterm-elevate (issue #19/#40, docs/elevate.md). "dev" only needs it next to werkterm.exe
+// in the shared target folder; "build" also copies it to src-tauri/binaries/ with the target
+// triple and adds it as a sidecar (bundle.externalBin), so NSIS and MSI install it next to
+// werkterm.exe. Linux and plain cargo commands are not affected.
+import { spawn, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { constants, homedir } from "node:os";
 import { dirname, join, posix, resolve, win32 } from "node:path";
@@ -126,6 +131,78 @@ export function updaterBuildArgs(args, env, pubkey) {
   return { args: [...args.slice(0, index + 1), "--config", UPDATER_ARTIFACTS_CONFIG, ...args.slice(index + 1)] };
 }
 
+export const ELEVATE_HELPER = "werkterm-elevate";
+const HELPER_SIDECAR_CONFIG = JSON.stringify({ bundle: { externalBin: [`binaries/${ELEVATE_HELPER}`] } });
+
+/** Tauri CLI options before a "--" runner separator. */
+function cliOptions(args) {
+  const end = args.indexOf("--");
+  return end < 0 ? args : args.slice(0, end);
+}
+
+/**
+ * How to build the administrator helper for this CLI call: null except for desktop "dev" and
+ * "build" on Windows. `release` follows "--debug"; `target` is the "--target" triple, if any.
+ */
+export function elevateHelperPlan(args, platform) {
+  if (platform !== "win32") return null;
+  const options = cliOptions(args);
+  const command = options.find(arg => !arg.startsWith("-"));
+  if (command !== "dev" && command !== "build") return null;
+  const index = options.findIndex(arg => arg === "--target" || arg === "-t");
+  const inline = options.find(arg => arg.startsWith("--target="));
+  const target = inline ? inline.slice("--target=".length) : index >= 0 ? options[index + 1] ?? null : null;
+  return { command, release: command === "build" && !options.includes("--debug") && !options.includes("-d"), target: target || null };
+}
+
+/** cargo arguments that build the helper (same workspace and target folder as Werkterm). */
+export function helperCargoArgs(plan) {
+  return ["build", "--manifest-path", join("src-tauri", "Cargo.toml"), "-p", ELEVATE_HELPER, ...(plan.release ? ["--release"] : []), ...(plan.target ? ["--target", plan.target] : [])];
+}
+
+/** Built helper below the project root. */
+export function helperArtifact(plan, projectRoot) {
+  return join(projectRoot, "src-tauri", "target", ...(plan.target ? [plan.target] : []), plan.release ? "release" : "debug", `${ELEVATE_HELPER}.exe`);
+}
+
+/** Sidecar file name Tauri expects for bundle.externalBin ("<name>-<target triple>.exe"). */
+export function helperSidecar(projectRoot, triple) {
+  return join(projectRoot, "src-tauri", "binaries", `${ELEVATE_HELPER}-${triple}.exe`);
+}
+
+/** Adds the sidecar --config right after the "build" word (before any "--" runner arguments). */
+export function sidecarBuildArgs(args) {
+  const index = args.findIndex(arg => !arg.startsWith("-"));
+  if (index < 0 || args[index] !== "build" || args.slice(0, index).includes("--")) return args;
+  return [...args.slice(0, index + 1), "--config", HELPER_SIDECAR_CONFIG, ...args.slice(index + 1)];
+}
+
+function hostTriple() {
+  const result = spawnSync("rustc", ["-vV"], { encoding: "utf8" });
+  return result.status === 0 ? /^host: (\S+)$/m.exec(result.stdout)?.[1] ?? null : null;
+}
+
+/** Builds the helper; for "build" also stages the sidecar. Returns the adjusted CLI arguments. */
+function prepareElevateHelper(args, env, projectRoot) {
+  const plan = elevateHelperPlan(args, process.platform);
+  if (!plan) return args;
+  const cargo = spawnSync("cargo", helperCargoArgs(plan), { cwd: projectRoot, env, stdio: "inherit" });
+  if (cargo.status !== 0) {
+    console.error(`tauri: building ${ELEVATE_HELPER} failed (cargo ${helperCargoArgs(plan).join(" ")})`);
+    process.exit(cargo.status ?? 1);
+  }
+  if (plan.command !== "build") return args;
+  const triple = plan.target ?? hostTriple();
+  if (!triple) {
+    console.error("tauri: could not read the Rust host triple (rustc -vV) for the helper sidecar");
+    process.exit(1);
+  }
+  const sidecar = helperSidecar(projectRoot, triple);
+  mkdirSync(dirname(sidecar), { recursive: true });
+  copyFileSync(helperArtifact(plan, projectRoot), sidecar);
+  return sidecarBuildArgs(args);
+}
+
 function exitCodeForSignal(signal) {
   return 128 + (constants.signals[signal] ?? 0);
 }
@@ -133,8 +210,8 @@ function exitCodeForSignal(signal) {
 function main() {
   let args = process.argv.slice(2);
   const env = { ...process.env };
+  const projectRoot = resolve(import.meta.dirname, "..");
   if (isBuild(args)) {
-    const projectRoot = resolve(import.meta.dirname, "..");
     const conf = readFileSync(join(projectRoot, "src-tauri", "tauri.conf.json"), "utf8");
     const updater = updaterBuildArgs(args, env, updaterPubkey(conf));
     if (updater.error) {
@@ -150,6 +227,8 @@ function main() {
     env.CARGO_ENCODED_RUSTFLAGS = encodedRustflags({ env, platform: process.platform, home, projectRoot, realpath: realpathSync });
     delete env.RUSTFLAGS;
   }
+  // After the rustflags: the helper gets the same path remapping as werkterm.exe.
+  args = prepareElevateHelper(args, env, projectRoot);
   const cli = createRequire(import.meta.url).resolve("@tauri-apps/cli/tauri.js");
   const child = spawn(process.execPath, [cli, ...args], { stdio: "inherit", env });
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal));
