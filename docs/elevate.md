@@ -20,7 +20,9 @@ erhöht läuft nur ein kleiner Helfer pro Tab.
 4. Der erhöhte Helfer ermittelt den Pfad der Shell selbst, prüft ihn, baut die Argumente selbst
    (dieselben wie für normale Tabs), legt die Pipe an, prüft den Client und startet die Shell in
    einer eigenen ConPTY (`CreatePseudoConsole`). Startordner ist `GetSystemDirectoryW()`
-   (System32), zusätzlich gilt `NoDefaultCurrentDirectoryInExePath=1`.
+   (System32). Die Shell bekommt einen eigenen Umgebungsblock: die Umgebung des Helfers ohne
+   `COR_*`, `CORECLR_*`, `DOTNET_*`, `COMPLUS_*` und `PSModulePath`, dazu `TERM`, `COLORTERM`
+   und `NoDefaultCurrentDirectoryInExePath=1`.
 5. Ein- und Ausgabe, Größe und Exit-Code laufen über die Pipe (Format:
    `src-tauri/elevate/src/protocol.rs`, Typ + Länge + Daten, höchstens 64 KiB pro Rahmen). Der
    Tab verhält sich wie jeder lokale Tab und trägt ein Schild-Symbol.
@@ -43,6 +45,7 @@ Fenster-Eingaben) – UAC ist dagegen keine Sicherheitsgrenze.
 | Shell-Datei austauschen oder Umgebungsvariablen umbiegen (`HKCU\Environment`: `ProgramFiles`, `SystemRoot`) | Ordner über `SHGetKnownFolderPath`/`GetSystemDirectoryW`, nie aus Umgebungsvariablen; exakte Orte statt Präfix; Besitzer/DACL-Prüfung |
 | Beschreibbare Unterordner von `C:\Windows` (`Tasks`, `Temp`, `spool\drivers\color`) | Keine Präfixprüfung mehr; nur die exakten Orte der Allowlist, jedes Element der Kette geprüft |
 | `ping.bat`/`git.exe` im Startordner einschleusen | Startordner System32, `NoDefaultCurrentDirectoryInExePath=1` |
+| DLL über `HKCU\Environment` in die erhöhte Shell laden (`COR_PROFILER_PATH`, `CORECLR_*`, `DOTNET_STARTUP_HOOKS`) | Diese Variablen und `PSModulePath` fehlen im Umgebungsblock der Shell |
 | Pipe-Namen vorher belegen | Helfer ist Server, `FILE_FLAG_FIRST_PIPE_INSTANCE`, max. eine Instanz; Werkterm prüft `GetNamedPipeServerProcessId` vor dem Token |
 | Sich als Erster mit der Pipe verbinden | Helfer prüft `GetNamedPipeClientProcessId` gegen die Werkterm-PID (Handle offen, keine PID-Wiederverwendung) und das Token in konstanter Zeit |
 | Pipe öffnen, um den Tab zu blockieren | DACL nur für den Benutzer, Label `S:(ML;;NWNR;;;ME)`: Prozesse niedriger Integrität können weder schreiben noch lesen |
@@ -71,14 +74,17 @@ Lese-/Schreibrechten.
      (`<Ordner>`: Buchstaben, Ziffern, `.`, `-`, `_`, nicht mit `.` beginnend, höchstens 32 Zeichen)
    - für den Helfer: irgendwo unter `<Program Files>` bzw. `<Program Files (x86)>`;
 2. der Pfad nach Auflösen von Links und Junctions derselbe bleibt;
-3. die Datei und jeder Ordner bis einschließlich des Known Folders (`C:\Windows`,
-   `C:\Program Files`) TrustedInstaller, SYSTEM oder Administratoren gehört und keinen
-   Zulassungseintrag mit Schreibrechten (`FILE_WRITE_DATA`, `FILE_APPEND_DATA`,
-   `FILE_DELETE_CHILD`, `DELETE`, `WRITE_DAC`, `WRITE_OWNER`, `GENERIC_WRITE`, `GENERIC_ALL`,
-   `MAXIMUM_ALLOWED`) für jemand anderen als TrustedInstaller, SYSTEM, Administratoren oder
-   CREATOR OWNER hat. Nur vererbbare Einträge (inherit-only) zählen für das Objekt selbst nicht;
+3. die Datei und jeder Ordner bis einschließlich der Laufwerkswurzel TrustedInstaller, SYSTEM
+   oder Administratoren gehört und keinen Zulassungseintrag mit Schreibrechten für jemand
+   anderen als TrustedInstaller, SYSTEM, Administratoren oder CREATOR OWNER hat. Schreibrechte
+   sind für die Datei `FILE_WRITE_DATA`, `FILE_APPEND_DATA`, `FILE_DELETE_CHILD`, `DELETE`,
+   `WRITE_DAC`, `WRITE_OWNER`, `GENERIC_WRITE`, `GENERIC_ALL`, `MAXIMUM_ALLOWED`; für Ordner
+   zusätzlich `FILE_WRITE_ATTRIBUTES`; für die Laufwerkswurzel nur `FILE_DELETE_CHILD`,
+   `WRITE_DAC`, `WRITE_OWNER`, `GENERIC_WRITE`, `GENERIC_ALL`, `MAXIMUM_ALLOWED` (Dateien und
+   Ordner anlegen dürfen Authenticated Users auf `C:\` standardmäßig; ein vorhandener Ordner
+   lässt sich damit nicht ersetzen). Nur vererbbare Einträge (inherit-only) zählen für das Objekt selbst nicht;
    unbekannte Eintragstypen und eine fehlende DACL führen zur Ablehnung. Geprüft wird von oben
-   nach unten (Known Folder zuerst, Datei zuletzt) und danach der aufgelöste Pfad erneut: Ist
+   nach unten (Laufwerkswurzel zuerst, Datei zuletzt) und danach der aufgelöste Pfad erneut: Ist
    ein Ordner geprüft, kann darunter ohne Administratorrechte nichts mehr ausgetauscht werden.
 
 Werkterm wendet dieselbe Prüfung beim Menüaufbau an (keine Admin-Einträge für eine `pwsh.exe` im
@@ -118,7 +124,17 @@ von Program Files (z. B. `npm run tauri dev` aus dem Quellordner). Release-Build
 - **Anderes Administratorkonto** (UAC mit fremden Anmeldedaten, z. B. für Standardbenutzer): der
   Helfer läuft unter dem anderen Konto, die DACL lässt Werkterm nicht zu; Meldung
   `PTY_ELEVATE_OTHER_ACCOUNT`. Nicht unterstützt.
-- Ohne Code-Signatur zeigt UAC „Unbekannter Herausgeber“.
+- **Geerbter Benutzer-`PATH`.** Die Shell erbt `PATH` aus dem Benutzerprofil (inkl.
+  `HKCU\Environment`). Ein dort vorangestellter, vom Benutzer beschreibbarer Ordner kann
+  Programme unterschieben, die man in der Admin-Shell per Namen aufruft (z. B. `git`). Werkterm
+  lässt `PATH` bewusst unverändert, wie Windows selbst bei „Als Administrator ausführen“.
+- **Keine Abwehr gegen Übernahme von `werkterm.exe`.** Die Prüfung des Helfers läuft im nicht
+  erhöhten Werkterm. Schadcode desselben Benutzers, der sich in `werkterm.exe` einklinkt (oder
+  Werkterm ersetzt, wo es beschreibbar ist), kann einen eigenen Helfer starten oder die Admin-Shell
+  über die Oberfläche bedienen. Das schließt nur eine Authenticode-Signatur von Helfer und
+  Werkterm: UAC zeigt dann den Herausgeber, und ein fremdes Programm fiele im Dialog auf. Die
+  Signatur ist vorerst nicht Teil dieses Schritts; bis dahin zeigt UAC „Unbekannter
+  Herausgeber“.
 
 ## Fehlermeldungen im Tab
 

@@ -72,13 +72,6 @@ pub fn main() -> ExitCode {
     let Some(spec) = args.and_then(|args| LaunchSpec::parse(args).ok()) else {
         return ExitCode::from(exit_code::USAGE);
     };
-    // SAFETY: still single-threaded; the shell inherits these from the helper's environment.
-    unsafe {
-        std::env::set_var("TERM", "xterm-256color");
-        std::env::set_var("COLORTERM", "truecolor");
-        // cmd must not look for programs in the current folder first.
-        std::env::set_var("NoDefaultCurrentDirectoryInExePath", "1");
-    }
     match run(&spec) {
         Ok(()) => ExitCode::SUCCESS,
         Err(code) => ExitCode::from(code),
@@ -419,6 +412,20 @@ impl Console {
     }
 }
 
+/// UTF-16 environment block (`key=value\0...\0`) for CreateProcessW.
+fn environment_block() -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut block = Vec::new();
+    for (key, value) in werkterm_elevate::shell::shell_environment(std::env::vars_os()) {
+        block.extend(key.encode_wide());
+        block.push(u16::from(b'='));
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
 /// `C:\...` instead of the `\\?\C:\...` form of canonical paths, for argv[0].
 fn plain_path(path: &Path) -> String {
     let text = path.to_string_lossy();
@@ -560,6 +567,9 @@ impl Shell {
         let mut command_line = wide(&join_args(&line));
         let program = wide(&program);
         let cwd = wide(&cwd.to_string_lossy());
+        // Explicit environment: the helper's (user profile incl. HKCU\Environment) without
+        // the .NET profiler/startup-hook variables, so no user-chosen DLL loads elevated.
+        let environment = environment_block();
         // SAFETY: zeroed process information is valid output storage.
         let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: all strings are NUL-terminated; command_line is mutable as required.
@@ -571,7 +581,7 @@ impl Shell {
                 std::ptr::null(),
                 0,
                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
-                std::ptr::null(),
+                environment.as_ptr().cast(),
                 cwd.as_ptr(),
                 &startup.StartupInfo,
                 &mut info,

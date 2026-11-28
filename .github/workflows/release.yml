@@ -311,6 +311,10 @@ jobs:
           cargo build --manifest-path src-tauri/Cargo.toml -p werkterm-elevate
           cargo test --manifest-path src-tauri/Cargo.toml --workspace
 
+      # The shipped helper uses the release profile (panic=abort, LTO): test that build too.
+      - name: cargo test --release (werkterm-elevate)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --release -p werkterm-elevate
+
       - name: Collect packages
         shell: bash
         run: |

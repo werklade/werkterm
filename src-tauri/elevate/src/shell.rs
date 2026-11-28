@@ -2,6 +2,7 @@
 //! helper resolves the program path itself (see `trust`) and builds the arguments itself, so
 //! no caller can make it run an arbitrary program behind the UAC prompt.
 
+use std::ffi::OsString;
 use std::fmt;
 
 /// PowerShell prompt hook that reports the folder as OSC 7 (Follow Terminal Folder).
@@ -16,6 +17,44 @@ pub fn powershell_args(osc7: bool) -> Vec<String> {
     } else {
         vec!["-NoLogo".to_owned()]
     }
+}
+
+/// Prefixes of variables that make the .NET runtime load code (profilers, startup hooks):
+/// set in `HKCU\Environment` they would load a user-chosen DLL into the elevated shell.
+const BLOCKED_PREFIXES: [&str; 4] = ["COR_", "CORECLR_", "DOTNET_", "COMPLUS_"];
+
+/// Environment for the elevated shell: the helper's environment (the user profile's after
+/// `runas`) without runtime-injection variables and without `PSModulePath` (PowerShell then
+/// uses its default), plus the terminal variables and `NoDefaultCurrentDirectoryInExePath=1`.
+/// Sorted case-insensitively, as CreateProcess expects.
+pub fn shell_environment(
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, OsString)> {
+    const SET: [(&str, &str); 3] = [
+        ("TERM", "xterm-256color"),
+        ("COLORTERM", "truecolor"),
+        ("NoDefaultCurrentDirectoryInExePath", "1"),
+    ];
+    let mut out: Vec<_> = vars
+        .into_iter()
+        .filter(|(key, _)| {
+            let upper = key.to_string_lossy().to_uppercase();
+            !upper.is_empty()
+                && !BLOCKED_PREFIXES
+                    .iter()
+                    .any(|prefix| upper.starts_with(prefix))
+                && upper != "PSMODULEPATH"
+                && !SET
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case(&upper))
+        })
+        .chain(
+            SET.iter()
+                .map(|(key, value)| (OsString::from(key), OsString::from(value))),
+        )
+        .collect();
+    out.sort_by_cached_key(|(key, _)| key.to_string_lossy().to_uppercase());
+    out
 }
 
 /// Longest accepted folder name below `PowerShell\` (e.g. `7`, `7-preview`).
@@ -140,6 +179,40 @@ mod tests {
         ] {
             assert_eq!(ShellId::parse(text), Err(InvalidShell), "{text:?}");
         }
+    }
+
+    #[test]
+    fn strips_runtime_injection_variables() {
+        let vars = [
+            ("Path", r"C:\Windows\system32"),
+            ("COR_ENABLE_PROFILING", "1"),
+            ("cor_profiler", "{guid}"),
+            ("COR_PROFILER_PATH", r"C:\evil.dll"),
+            ("CORECLR_PROFILER_PATH_64", r"C:\evil.dll"),
+            ("DOTNET_STARTUP_HOOKS", r"C:\evil.dll"),
+            ("ComPlus_ProfAPI_ProfilerCompatibilitySetting", "x"),
+            ("PSModulePath", r"C:\Users\me\mods"),
+            ("TERM", "dumb"),
+            ("nodefaultcurrentdirectoryinexepath", "0"),
+            ("CORE_KEEP", "kept"),
+            ("USERNAME", "me"),
+        ]
+        .map(|(key, value)| (OsString::from(key), OsString::from(value)));
+        let out: Vec<(String, String)> = shell_environment(vars)
+            .into_iter()
+            .map(|(key, value)| (key.into_string().unwrap(), value.into_string().unwrap()))
+            .collect();
+        let expected: Vec<(String, String)> = [
+            ("COLORTERM", "truecolor"),
+            ("CORE_KEEP", "kept"),
+            ("NoDefaultCurrentDirectoryInExePath", "1"),
+            ("Path", r"C:\Windows\system32"),
+            ("TERM", "xterm-256color"),
+            ("USERNAME", "me"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .to_vec();
+        assert_eq!(out, expected);
     }
 
     #[test]

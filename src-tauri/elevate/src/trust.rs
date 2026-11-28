@@ -41,6 +41,35 @@ pub const WRITE_RIGHTS: u32 = 0x0000_0002
     | 0x1000_0000
     | 0x4000_0000;
 
+/// Folders also count FILE_WRITE_ATTRIBUTES (conservative: e.g. toggling attributes that
+/// change how the folder is treated).
+pub const DIRECTORY_WRITE_RIGHTS: u32 = WRITE_RIGHTS | 0x0000_0100;
+
+/// On the drive root only rights that allow swapping or re-permissioning what lies below:
+/// FILE_DELETE_CHILD, WRITE_DAC, WRITE_OWNER, MAXIMUM_ALLOWED, GENERIC_ALL, GENERIC_WRITE.
+/// Adding files and folders (0x2, 0x4) is tolerated there: Authenticated Users hold it on
+/// C:\ by default, and it cannot replace an existing folder.
+pub const DRIVE_ROOT_WRITE_RIGHTS: u32 =
+    0x0000_0040 | 0x0004_0000 | 0x0008_0000 | 0x0200_0000 | 0x1000_0000 | 0x4000_0000;
+
+/// What is being checked: the program, a folder above it, or the drive root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    File,
+    Directory,
+    DriveRoot,
+}
+
+impl Level {
+    pub fn write_rights(self) -> u32 {
+        match self {
+            Self::File => WRITE_RIGHTS,
+            Self::Directory => DIRECTORY_WRITE_RIGHTS,
+            Self::DriveRoot => DRIVE_ROOT_WRITE_RIGHTS,
+        }
+    }
+}
+
 const ACCESS_ALLOWED: u8 = 0x00;
 const ACCESS_DENIED: u8 = 0x01;
 const ACCESS_DENIED_OBJECT: u8 = 0x06;
@@ -107,7 +136,12 @@ impl fmt::Display for TrustError {
 impl std::error::Error for TrustError {}
 
 /// Checks owner and DACL of one file or folder.
-pub fn check_security(path: &Path, owner: &str, dacl: Option<&[Ace]>) -> Result<(), TrustError> {
+pub fn check_security(
+    path: &Path,
+    level: Level,
+    owner: &str,
+    dacl: Option<&[Ace]>,
+) -> Result<(), TrustError> {
     if !TRUSTED_OWNERS.contains(&owner) {
         return Err(TrustError::Owner {
             path: path.to_owned(),
@@ -124,7 +158,7 @@ pub fn check_security(path: &Path, owner: &str, dacl: Option<&[Ace]>) -> Result<
             | ACCESS_DENIED_CALLBACK_OBJECT => {}
             ACCESS_ALLOWED | ACCESS_ALLOWED_CALLBACK => {
                 // Inherit-only entries apply to children created later, not to this object.
-                if ace.flags & INHERIT_ONLY != 0 || ace.mask & WRITE_RIGHTS == 0 {
+                if ace.flags & INHERIT_ONLY != 0 || ace.mask & level.write_rights() == 0 {
                     continue;
                 }
                 if !TRUSTED_WRITERS.contains(&ace.sid.as_str()) {
@@ -212,8 +246,46 @@ mod tests {
             },
         ];
         for owner in TRUSTED_OWNERS {
-            assert_eq!(check_security(path, owner, Some(&dacl)), Ok(()));
+            assert_eq!(
+                check_security(path, Level::File, owner, Some(&dacl)),
+                Ok(())
+            );
         }
+    }
+
+    #[test]
+    fn levels_differ_for_folders_and_the_drive_root() {
+        let path = Path::new("x");
+        let authenticated = "S-1-5-11";
+        let check = |level, mask| {
+            check_security(
+                path,
+                level,
+                LOCAL_SYSTEM,
+                Some(&[allow(authenticated, mask)]),
+            )
+        };
+        // Default C:\: Authenticated Users may add folders (and files) to the root itself.
+        assert!(check(Level::DriveRoot, 0x0000_0004).is_ok());
+        assert!(check(Level::DriveRoot, 0x0000_0002).is_ok());
+        assert!(check(Level::Directory, 0x0000_0004).is_err());
+        for mask in [
+            0x0000_0040,
+            0x0004_0000,
+            0x0008_0000,
+            0x0200_0000,
+            0x1000_0000,
+            0x4000_0000,
+        ] {
+            assert!(check(Level::DriveRoot, mask).is_err(), "{mask:#x}");
+        }
+        // FILE_WRITE_ATTRIBUTES counts on folders, not on the file.
+        assert!(check(Level::Directory, 0x0000_0100).is_err());
+        assert!(check(Level::File, 0x0000_0100).is_ok());
+        assert!(matches!(
+            check_security(path, Level::DriveRoot, "S-1-5-21-1-2-3-1001", Some(&[])),
+            Err(TrustError::Owner { .. })
+        ));
     }
 
     #[test]
@@ -221,11 +293,11 @@ mod tests {
         let path = Path::new("x");
         let user = "S-1-5-21-1-2-3-1001";
         assert!(matches!(
-            check_security(path, user, Some(&[])),
+            check_security(path, Level::File, user, Some(&[])),
             Err(TrustError::Owner { .. })
         ));
         assert_eq!(
-            check_security(path, ADMINISTRATORS, None),
+            check_security(path, Level::File, ADMINISTRATORS, None),
             Err(TrustError::NullDacl(path.to_owned()))
         );
         for (sid, mask) in [
@@ -240,7 +312,12 @@ mod tests {
             (USERS, 0x0200_0000),
             (USERS, 0x0013_01bf),
         ] {
-            let result = check_security(path, TRUSTED_INSTALLER, Some(&[allow(sid, mask)]));
+            let result = check_security(
+                path,
+                Level::File,
+                TRUSTED_INSTALLER,
+                Some(&[allow(sid, mask)]),
+            );
             assert!(
                 matches!(result, Err(TrustError::Writable { .. })),
                 "{sid} {mask:#x}"
@@ -249,17 +326,27 @@ mod tests {
                 kind: ACCESS_ALLOWED_CALLBACK,
                 ..allow(sid, mask)
             };
-            assert!(check_security(path, TRUSTED_INSTALLER, Some(&[callback])).is_err());
+            assert!(
+                check_security(path, Level::File, TRUSTED_INSTALLER, Some(&[callback])).is_err()
+            );
         }
         // FILE_WRITE_ATTRIBUTES/EA alone cannot replace the file.
-        assert!(check_security(path, LOCAL_SYSTEM, Some(&[allow(USERS, 0x0012_0110)])).is_ok());
+        assert!(
+            check_security(
+                path,
+                Level::File,
+                LOCAL_SYSTEM,
+                Some(&[allow(USERS, 0x0012_0110)])
+            )
+            .is_ok()
+        );
         for kind in [0x05, 0x0b, 0x11, 0x7f] {
             let ace = Ace {
                 kind,
                 ..allow(USERS, 0)
             };
             assert!(matches!(
-                check_security(path, LOCAL_SYSTEM, Some(&[ace])),
+                check_security(path, Level::File, LOCAL_SYSTEM, Some(&[ace])),
                 Err(TrustError::UnexpectedAce { .. })
             ));
         }
@@ -520,13 +607,37 @@ mod os {
             return Err(TrustError::Location(file.to_owned()));
         }
         let chain = chain(&resolved, &root).ok_or_else(|| TrustError::Location(file.to_owned()))?;
-        // Top-down: once a folder passed, nobody without administrator rights can swap or
-        // re-permission anything below it any more, so each later check sees a stable state.
-        // Bottom-up would let a writable folder replace the already checked file and then
-        // drop its own write entry before the folder is checked.
-        for path in chain.iter().rev() {
+        // Top-down from the drive root: once a folder passed, nobody without administrator
+        // rights can swap or re-permission anything below it any more, so each later check
+        // sees a stable state. Bottom-up would let a writable folder replace the already
+        // checked file and then drop its own write entry before the folder is checked.
+        let above: Vec<&Path> = root.ancestors().skip(1).collect();
+        let mut steps: Vec<(&Path, Level)> = above
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(index, path)| {
+                (
+                    *path,
+                    if index == 0 {
+                        Level::DriveRoot
+                    } else {
+                        Level::Directory
+                    },
+                )
+            })
+            .collect();
+        steps.extend(chain.iter().rev().map(|path| {
+            let level = if path == &resolved {
+                Level::File
+            } else {
+                Level::Directory
+            };
+            (path.as_path(), level)
+        }));
+        for (path, level) in steps {
             let (owner, dacl) = read_security(path)?;
-            check_security(path, &owner, dacl.as_deref())?;
+            check_security(path, level, &owner, dacl.as_deref())?;
         }
         // The path must still resolve to the same place after the checks.
         if path_key(&canonical(file)?) != path_key(&resolved) {
@@ -644,7 +755,7 @@ mod os {
                 let path = windows.join(folder);
                 if let Ok((owner, dacl)) = read_security(&path) {
                     assert!(
-                        check_security(&path, &owner, dacl.as_deref()).is_err(),
+                        check_security(&path, Level::Directory, &owner, dacl.as_deref()).is_err(),
                         "{folder}"
                     );
                 }

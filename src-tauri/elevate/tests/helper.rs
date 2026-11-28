@@ -39,9 +39,15 @@ struct Helper(Child);
 
 impl Helper {
     fn start(spec: &LaunchSpec) -> Self {
+        Self::start_with_env(spec, &[])
+    }
+
+    /// `env`: extra variables in the helper's own environment (as from HKCU\Environment).
+    fn start_with_env(spec: &LaunchSpec, env: &[(&str, &str)]) -> Self {
         Self(
             Command::new(HELPER)
                 .args(spec.to_args().unwrap())
+                .envs(env.iter().copied())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -428,4 +434,51 @@ fn reports_a_shell_that_cannot_start() {
         helper.wait(Duration::from_secs(10)),
         Some(u32::from(exit_code::SPAWN))
     );
+}
+
+#[test]
+fn runtime_injection_variables_do_not_reach_the_shell() {
+    let spec = spec();
+    let mut helper = Helper::start_with_env(
+        &spec,
+        &[
+            ("COR_ENABLE_PROFILING", "1"),
+            ("COR_PROFILER_PATH", r"C:\werkterm-evil.dll"),
+            ("CORECLR_PROFILER_PATH", r"C:\werkterm-evil.dll"),
+            ("DOTNET_STARTUP_HOOKS", r"C:\werkterm-evil.dll"),
+            ("COMPLUS_Version", "x"),
+            ("PSModulePath", r"C:\werkterm-evil"),
+            ("WERKTERM_KEEP", "kept"),
+        ],
+    );
+    let connected = connect_to(&mut helper, &spec).unwrap();
+    let pipe = connected.pipe;
+    let mut decoder = connected.decoder;
+    pipe.write_all(&encode_input(b"\x1b[1;1R"), None).unwrap();
+    // cmd leaves unset variables literally; the typed line itself shows %WERKTERM_KEEP%.
+    pipe.write_all(
+        &encode_input(
+            b"echo [%COR_ENABLE_PROFILING%,%COR_PROFILER_PATH%,%CORECLR_PROFILER_PATH%,%DOTNET_STARTUP_HOOKS%,%COMPLUS_Version%,%PSModulePath%,%WERKTERM_KEEP%] & exit 3\r",
+        ),
+        None,
+    )
+    .unwrap();
+    let mut output = Vec::new();
+    let code = loop {
+        match pipe
+            .receive(&mut decoder, Some(Duration::from_secs(20)))
+            .unwrap()
+        {
+            Some(Message::Output(data)) => output.extend(data),
+            Some(Message::Exit { code }) => break code,
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    assert_eq!(code, 3);
+    let text = String::from_utf8_lossy(&output);
+    assert!(
+        text.contains("[%COR_ENABLE_PROFILING%,%COR_PROFILER_PATH%,%CORECLR_PROFILER_PATH%,%DOTNET_STARTUP_HOOKS%,%COMPLUS_Version%,%PSModulePath%,kept]"),
+        "{text}"
+    );
+    assert!(!text.contains("werkterm-evil"), "{text}");
 }
