@@ -68,6 +68,12 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Branch test/1.3.1 gelöscht, Server-Ordner `downloads/1.3.1` entfernt und gesperrt (2026-11-24).
 - Testbuild 1.3.2: abgelöst durch 1.3.3; Branch test/1.3.2 gelöscht (2026-11-24), Server-Ordner `downloads/1.3.2`
   entfernen und sperren steht noch aus (Nutzer, Betriebshandbuch Abschnitt 4).
+- Testbuild 1.3.5 (Branch test/1.3.5 = main bis 98079f1 plus Versionscommit, Run 46201606675, 2026-11-29, alle Jobs
+  grün; zwei vorherige Läufe scheiterten nur an Tests: Testbinär-Pfad neuerer cargo-Versionen und SID-Alias `LA` des
+  CI-Administrators, beides auf `main` behoben). Im Testkanal und APT `test` veröffentlicht, von außen geprüft
+  (updates-test/latest.json 1.3.5, AppImage/NSIS/MSI samt .sig gegen SHA256SUMS). Enthält #42 und #19/#40 (Admin-Tabs
+  nur bei MSI-Installation). Offen: Handprüfung nach `docs/elevate.md`; Server-Ordner `downloads/1.3.4` entfernen
+  (steht schon in `withdrawn`); Branch test/1.3.4 gelöscht.
 - Testbuild 1.3.4 (Branch test/1.3.4 = main bis 148bcdc plus Versionscommit, Run 45501951831, 2026-11-24, alle Jobs
   grün): enthält #41 (Schriftauswahl, Schrift-Import) und alles aus 1.3.3. Am 2026-11-24 im Testkanal und in APT `test`
   veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS byte-gleich, AppImage/EXE/MSI samt .sig
