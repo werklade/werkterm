@@ -362,7 +362,17 @@ fn pipe_dacl_admits_only_the_current_user() {
     // Exactly one allow entry, for a user SID; protected (no inherited entries).
     assert!(sddl.starts_with("D:P(A;;"), "{sddl}");
     assert_eq!(sddl.matches("(A;").count(), 1, "{sddl}");
-    assert!(sddl.contains(";;;S-1-5-"), "{sddl}");
+    // The trustee is a user account: a domain/local SID, or "LA" when the tests run as the
+    // built-in Administrator (CI runners); never a group alias such as WD, AU, BU, IU or BA.
+    let trustee = sddl
+        .split(";;;")
+        .nth(1)
+        .and_then(|rest| rest.split(')').next())
+        .unwrap_or_default();
+    assert!(
+        trustee.starts_with("S-1-5-21-") || trustee == "LA",
+        "{sddl}"
+    );
     drop(connected);
     assert_eq!(helper.wait(Duration::from_secs(10)), Some(0));
 }
