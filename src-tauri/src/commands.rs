@@ -192,6 +192,7 @@ impl Prompter for TauriPrompter {
 #[allow(clippy::too_many_arguments)]
 pub async fn pty_spawn(
     app: tauri::AppHandle,
+    window: tauri::Window,
     tab_id: u32,
     state: State<'_, Arc<PtyManager>>,
     kind: ShellKind,
@@ -205,9 +206,43 @@ pub async fn pty_spawn(
     on_exit: Channel<Option<u32>>,
 ) -> Result<u32, String> {
     let manager = Arc::clone(state.inner());
+    let elevated = profile
+        .as_deref()
+        .is_some_and(|id| crate::shells::admin_base(id).is_some());
+    // Owner window of the UAC prompt; only administrator profiles need it.
+    #[cfg(windows)]
+    let owner = if elevated {
+        window.hwnd().map_or(0, |hwnd| hwnd.0 as isize)
+    } else {
+        0
+    };
+    #[cfg(not(windows))]
+    let _ = window;
     tauri::async_runtime::spawn_blocking(move || {
-        let mut spec = match profile {
-            Some(id) => resolve_installed_profile(&id, kind, shell_integration),
+        // Tool start commands never run elevated; the profile alone decides the shell, and
+        // the helper gets only its id (it resolves and checks the program itself).
+        #[cfg(windows)]
+        if let Some(id) = profile.as_deref().filter(|_| elevated) {
+            let shell = crate::shells::resolve_admin_profile(id, kind)
+                .map_err(|error| error.to_string())?;
+            return spawn_elevated_tab(
+                &app,
+                &manager,
+                tab_id,
+                &shell,
+                shell_integration,
+                cols,
+                rows,
+                owner,
+                on_data,
+                on_exit,
+            );
+        }
+        // Other platforms never start an administrator profile (it does not resolve).
+        #[cfg(not(windows))]
+        let _ = elevated;
+        let mut spec = match &profile {
+            Some(id) => resolve_installed_profile(id, kind, shell_integration),
             None => resolve_shell(
                 kind,
                 Platform::current(),
@@ -253,6 +288,59 @@ pub async fn pty_spawn(
     })
     .await
     .map_err(|_| String::from(ui_err("PTY_START_FAILED")))?
+}
+
+/// Administrator tab (Windows): same channels as a local tab; a vanished helper is reported
+/// as a translated notice on the data channel, like telnet/serial errors.
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn spawn_elevated_tab(
+    app: &tauri::AppHandle,
+    manager: &PtyManager,
+    tab_id: u32,
+    shell: &werkterm_elevate::shell::ShellId,
+    osc7: bool,
+    cols: u16,
+    rows: u16,
+    owner: isize,
+    on_data: Channel<InvokeResponseBody>,
+    on_exit: Channel<Option<u32>>,
+) -> Result<u32, String> {
+    let (data_app, lost_app, exit_app) = (app.clone(), app.clone(), app.clone());
+    let lost_data = on_data.clone();
+    manager
+        .spawn_elevated(
+            shell,
+            osc7,
+            cols,
+            rows,
+            owner,
+            Box::new(move |bytes| {
+                crate::session_log::output(&data_app, tab_id, &bytes);
+                let _ = on_data.send(InvokeResponseBody::Raw(bytes));
+            }),
+            Box::new(move |notice| {
+                crate::session_log::output(
+                    &lost_app,
+                    tab_id,
+                    format!(
+                        "
+[{}]
+",
+                        crate::ui_error::log_line(&notice)
+                    )
+                    .as_bytes(),
+                );
+                let _ = lost_data.send(InvokeResponseBody::Json(
+                    serde_json::json!({ "notice": notice }).to_string(),
+                ));
+            }),
+            Box::new(move |code| {
+                crate::session_log::finish(&exit_app, tab_id);
+                let _ = on_exit.send(code);
+            }),
+        )
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -309,6 +397,16 @@ pub async fn available_shells() -> Result<Vec<ShellKind>, String> {
     })
     .await
     .map_err(|_| String::from(ui_err("SHELLS_UNAVAILABLE")))
+}
+
+/// True when the new-tab menus should explain why there are no administrator entries:
+/// Windows, but the helper is missing or lies where the user could replace it (per-user
+/// install). Administrator tabs need an all-users install (MSI).
+#[tauri::command]
+pub async fn elevation_hint() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(|| cfg!(windows) && !crate::pty::elevation_available())
+        .await
+        .map_err(|_| String::from(ui_err("SHELLS_UNAVAILABLE")))
 }
 
 #[tauri::command]

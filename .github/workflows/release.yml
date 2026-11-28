@@ -107,6 +107,13 @@ jobs:
       - name: cargo test
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
+      # Administrator helper (Windows only at runtime): protocol and command line tests run here,
+      # the pipe/ConPTY integration tests only on Windows.
+      - name: cargo clippy and test (werkterm-elevate)
+        run: |
+          cargo clippy --manifest-path src-tauri/Cargo.toml -p werkterm-elevate --all-targets -- -D warnings
+          cargo test --manifest-path src-tauri/Cargo.toml -p werkterm-elevate
+
   linux:
     name: Linux packages
     needs: check
@@ -283,6 +290,30 @@ jobs:
 
       - name: Check release binary for build paths
         run: npm run check-paths
+
+      # The administrator helper ships as sidecar next to werkterm.exe (docs/elevate.md).
+      - name: Check administrator helper
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f src-tauri/target/release/werkterm-elevate.exe
+          npm run check-paths -- src-tauri/target/release/werkterm-elevate.exe
+
+      # Windows-only tests (pipe, ConPTY, trust checks, pty::elevated). The debug helper must
+      # sit next to the test binaries; WERKTERM_REQUIRE_ELEVATE_HELPER turns a missing helper
+      # into a failure instead of a skip.
+      - name: cargo test (Windows, with helper)
+        shell: bash
+        env:
+          WERKTERM_REQUIRE_ELEVATE_HELPER: "1"
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path src-tauri/Cargo.toml -p werkterm-elevate
+          cargo test --manifest-path src-tauri/Cargo.toml --workspace
+
+      # The shipped helper uses the release profile (panic=abort, LTO): test that build too.
+      - name: cargo test --release (werkterm-elevate)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --release -p werkterm-elevate
 
       - name: Collect packages
         shell: bash

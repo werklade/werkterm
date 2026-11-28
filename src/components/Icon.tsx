@@ -40,6 +40,7 @@ import helpIcon from "../assets/icons/help.svg?raw";
 import splitIcon from "../assets/icons/split.svg?raw";
 import viewIcon from "../assets/icons/view.svg?raw";
 import powerIcon from "../assets/icons/power.svg?raw";
+import shieldIcon from "../assets/icons/shield.svg?raw";
 
 export const standardIcons = {
   debian: debianIcon,
@@ -56,6 +57,7 @@ export const standardIcons = {
   split: splitIcon,
   view: viewIcon,
   power: powerIcon,
+  shield: shieldIcon,
   "save": saveIcon,
   "undo": undoIcon,
   "redo": redoIcon,

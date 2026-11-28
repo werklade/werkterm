@@ -4,8 +4,9 @@ export function kindIcon(kind: string, shell = "", profile?: string): "ssh" | "t
   if (kind === "editor" || kind === "diff" || kind === "folderDiff") return "edit";
   if (kind === "wsl") return "tux";
   if (kind === "local" && profile) {
-    if (profile === "powershell" || profile.startsWith("pwsh:")) return "powershell";
-    if (profile === "cmd") return "terminal";
+    const base = profile.startsWith("admin:") ? profile.slice("admin:".length) : profile;
+    if (base === "powershell" || base.startsWith("pwsh:")) return "powershell";
+    if (base === "cmd") return "terminal";
   }
   if (kind === "local") {
     if (/powershell|pwsh/i.test(shell)) return "powershell";
