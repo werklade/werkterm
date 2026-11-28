@@ -26,7 +26,7 @@ const BLOCKED_PREFIXES: [&str; 4] = ["COR_", "CORECLR_", "DOTNET_", "COMPLUS_"];
 /// Environment for the elevated shell: the helper's environment (the user profile's after
 /// `runas`) without runtime-injection variables and without `PSModulePath` (PowerShell then
 /// uses its default), plus the terminal variables and `NoDefaultCurrentDirectoryInExePath=1`.
-/// Sorted case-insensitively, as CreateProcess expects.
+/// Sorted case-insensitively by UTF-16 code units, as CreateProcess expects.
 pub fn shell_environment(
     vars: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> Vec<(OsString, OsString)> {
@@ -53,7 +53,16 @@ pub fn shell_environment(
                 .map(|(key, value)| (OsString::from(key), OsString::from(value))),
         )
         .collect();
-    out.sort_by_cached_key(|(key, _)| key.to_string_lossy().to_uppercase());
+    // Ordinal UTF-16 order with ASCII case folding (no locale rules such as ß -> SS).
+    out.sort_by_cached_key(|(key, _)| {
+        key.to_string_lossy()
+            .encode_utf16()
+            .map(|unit| match unit {
+                0x61..=0x7a => unit - 0x20,
+                _ => unit,
+            })
+            .collect::<Vec<u16>>()
+    });
     out
 }
 
