@@ -45,7 +45,13 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 - #42 (Rückfrage vor dem Speichern einer Server-Datei): auf `main` (2026-11-28), Vitest und Rust-Tests grün, Review
   durch Codex und code-reviewer eingearbeitet (Enter auf „Abbrechen“ speichert nicht; sudo-Zeile kommt vom Backend je
   Dokument). Offen: Sichtprüfung in Dunkel/Hell und Fokus unter WebKitGTK im nächsten Testbuild.
-- #19/#40 (PowerShell/cmd als Administrator): UAC-Helfer `werkterm-elevate` mit abgesicherter Named Pipe in Arbeit.
+- #19/#40 (PowerShell/cmd als Administrator): auf `main` (2026-11-28). Eigener Helfer `werkterm-elevate.exe` (Crate
+  `src-tauri/elevate`, Sidecar in NSIS/MSI), Named Pipe nur für den Benutzer, PID- und Token-Prüfung, Allowlist der
+  Shells mit Besitzer-/DACL-Prüfung bis zur Laufwerkswurzel, Start in System32, .NET-Ladevariablen gefiltert. Admin-
+  Einträge nur bei MSI-Installation (Helfer unter Program Files). Zwei Sicherheitsreviews (code-reviewer) plus Codex
+  eingearbeitet. Tests Windows und Linux grün. Offen: UAC-, MSI- und pwsh-Ablauf von Hand nach `docs/elevate.md`
+  (Abschnitt „Von Hand mit UAC prüfen“); Code-Signatur von Helfer und Werkterm (ohne sie zeigt UAC „Unbekannter
+  Herausgeber“, Schutz gegen Einklinken in werkterm.exe nur mit Signatur).
 - #35 ("SSH-Vorgang fehlgeschlagen: Failure: Failure" kurz nach dem Verbinden, Neu laden hilft): offen.
 - #7 (Unterstriche): Ursache bestätigt (Mint 22.3, 1.3.0: bei Zeilenhöhe 1 unsichtbar, bei 1.2 sichtbar), xterm.js
   #4067 – der DOM-Renderer schneidet jede Zeile ab, DejaVu Sans Mono zeichnet `_` unter die Zelle. Fix auf `main`
