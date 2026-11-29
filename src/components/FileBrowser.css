@@ -42,3 +42,8 @@
 .browser-context-menu::backdrop { background: transparent; }
 .browser-context-menu button { display: flex; justify-content: space-between; gap: 12px; width: 100%; text-align: left; padding: 7px 10px; }
 .browser-context-menu kbd { font: inherit; font-size: 11px; color: var(--fg-secondary); }
+
+.browser-context-menu { max-height: calc(100vh - 16px); overflow-y: auto; }
+.file-properties-dialog dl > div { display: grid; grid-template-columns: minmax(8em, 1fr) 2fr; gap: 12px; padding: 4px 0; }
+.file-properties-dialog dt { color: var(--fg-secondary); }
+.file-properties-dialog dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }

@@ -999,14 +999,15 @@ export default function App() {
     const pruned = pruneDeleted(settingsRef.current.pasteRemember, ids);
     if (pruned !== settingsRef.current.pasteRemember) changeSettings({ ...settingsRef.current, pasteRemember: pruned });
   };
-  const receiveInput = (focused: number, data: string, pasted: boolean) => {
+  const receiveInput = (focused: number, data: string, pasted: boolean, onlyThisTab = false) => {
+    const distribute = gridVisible && !onlyThisTab;
     const recipients = terminals.map(tab => ({ id: tab.id, exited: tab.exited || !terminalWriters.has(tab.id), checked: !unchecked.has(tab.id) }));
-    const targets = gridVisible ? inputTargets(focused, recipients) : recipients.filter(t => t.id === focused && !t.exited).map(t => t.id);
+    const targets = distribute ? inputTargets(focused, recipients) : recipients.filter(t => t.id === focused && !t.exited).map(t => t.id);
     if (!targets.length) return;
     if (pasted && shouldConfirmPaste(data, settings.pasteConfirm)) {
-      const remembered = resolveRemembered({ text: data, multiExec: gridVisible, tabChoice: tabPasteChoices.current.get(focused), sessionId: tabs.find(t => t.id === focused)?.savedSessionId, remember: settings.pasteRemember });
+      const remembered = resolveRemembered({ text: data, multiExec: distribute, tabChoice: tabPasteChoices.current.get(focused), sessionId: tabs.find(t => t.id === focused)?.savedSessionId, remember: settings.pasteRemember });
       if (remembered) data = applyPasteChoice(data, remembered);
-      else { setPasteRequest(current => current ?? { targets, data, multiExec: gridVisible, source: focused }); return; }
+      else { setPasteRequest(current => current ?? { targets, data, multiExec: distribute, source: focused }); return; }
     }
     macros.capture(focused, pasted ? data.replace(/\r\n|\n/g, "\r") : data);
     targets.forEach(id => terminalWriters.get(id)?.(data, pasted));

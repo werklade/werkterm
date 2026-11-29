@@ -11,3 +11,10 @@ export const startLog = (id: number, name: string, settings: Settings) => invoke
 export const stopLog = (id: number) => invoke<void>("session_log_stop", { id });
 export const openLogFolder = (folder: string) => invoke<void>("session_log_open_folder", { folder: folder || null });
 export const terminalPasteRequests = new Map<number, () => void>();
+export const terminalInsertRequests = new Map<number, (text: string) => void>();
+export function insertIntoTerminal(tabId: number, text: string): boolean {
+  const insert = terminalInsertRequests.get(tabId);
+  if (!insert) return false;
+  insert(text);
+  return true;
+}

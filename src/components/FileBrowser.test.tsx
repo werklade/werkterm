@@ -1,5 +1,9 @@
 import { Children, isValidElement, type ReactElement, type ReactNode } from "react";
 import { afterAll, beforeEach, expect, it, vi } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { terminalInsertRequests } from "../lib/sessionLog";
+import { FilePropertiesDialog } from "./FilePropertiesDialog";
 import { invoke } from "@tauri-apps/api/core";
 import { FileBrowser, type BrowserTab } from "./FileBrowser";
 import { InlineRename } from "./InlineRename";
@@ -15,6 +19,7 @@ const host = vi.hoisted(() => ({ index: 0, refIndex: 0, state: {} as Record<numb
 vi.mock("react", async importOriginal => ({
   ...await importOriginal<typeof import("react")>(),
   useEffect: vi.fn(),
+  useId: () => "properties-test",
   useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
   // Refs persist across the renders of one test, like in a mounted component.
   useRef: (current: unknown) => { const index = host.refIndex++; return host.refs[index] ??= { current }; },
@@ -28,6 +33,7 @@ vi.mock("react", async importOriginal => ({
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: vi.fn().mockResolvedValue(() => {}) }) }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ scaleFactor: vi.fn().mockResolvedValue(1) }) }));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 vi.mock("@tauri-apps/api/path", () => ({ sep: () => "/" }));
 vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
@@ -62,7 +68,7 @@ function browser(state: Record<number, unknown>, browserTab: BrowserTab = tab) {
   return { all, renameButton, button, row, onStatus, onPath, onOpenFile, enqueue };
 }
 const key = (key: string) => ({ key, preventDefault: vi.fn(), currentTarget: { getBoundingClientRect: () => ({ left: 0, bottom: 0 }) } });
-beforeEach(() => { vi.mocked(invoke).mockReset(); vi.mocked(invoke).mockResolvedValue(undefined); host.refs = {}; });
+beforeEach(() => { terminalInsertRequests.clear(); vi.mocked(writeText).mockClear(); vi.mocked(invoke).mockReset(); vi.mocked(invoke).mockResolvedValue(undefined); host.refs = {}; });
 /** Starts editing via the toolbar, then renders the next state with the name field shown. */
 function editing() {
   (browser({ [SELECTED]: sel("notes.txt") }).renameButton.props.onClick as Handler)({});
@@ -352,4 +358,136 @@ it("changes the permissions of several entries with one dialog", async () => {
     { id: 7, path: "/srv/logs", mode: 0o750, recursive: true, scope: "all", dirMode: null, fileMode: null },
     { id: 7, path: "/srv/a.txt", mode: 0o750, recursive: false, scope: "all", dirMode: null, fileMode: null },
   ]);
+});
+
+const link = {
+  ...listing.entries[0], name: "a link", kind: "symlink" as const, size: 42,
+  modified: 1_700_000_000, user: "alice", gid: 42,
+};
+const pathListing: DirListing = { ...listing, entries: [listing.entries[0], link] };
+
+function pathMenu(names: string[], source = tab, contents = pathListing) {
+  const entry = contents.entries.find(entry => entry.name === names[0])!;
+  const view = browser({ [LISTING]: contents, [SELECTED]: sel(...names), [CONTEXT]: { entry, x: 1, y: 1, count: names.length } }, source);
+  const context = view.all.find(item => item.type === BrowserContextMenu)!;
+  const menu = BrowserContextMenu(context.props as never) as Element;
+  const items = menu.props.items as { action: string; disabled?: boolean; title?: string; shortcut?: string }[];
+  return { ...view, items, choose: context.props.onAnswer as Handler };
+}
+
+it("orders the new actions after Download and disables Properties for multiple entries", () => {
+  terminalInsertRequests.set(tab.id, vi.fn());
+  const single = pathMenu(["a link"]).items;
+  const index = single.findIndex(item => item.action === "download");
+  expect(single.slice(index + 1, index + 5).map(item => item.action)).toEqual(["copyPath", "insertPath", "properties", "chmod"]);
+  expect(single[index + 2]).toMatchObject({ disabled: false, shortcut: "Mittlere Maustaste" });
+  expect(single[index + 3].disabled).toBeFalsy();
+  const multiple = pathMenu(["a link", "notes.txt"]).items;
+  expect(multiple[index + 1].disabled).toBeFalsy();
+  expect(multiple[index + 2].disabled).toBe(false);
+  expect(multiple[index + 3].disabled).toBe(true);
+});
+
+it.each([
+  { ...tab, kind: "editor" as const, id: 8 },
+  { ...tab, kind: "local" as const, exited: true },
+  { ...tab, kind: "local" as const, id: 9 },
+])("disables insertion with a tooltip when the browser has no live terminal (%j)", source => {
+  const insert = vi.fn();
+  terminalInsertRequests.set(tab.id, insert);
+  const view = pathMenu(["a link"], source, { ...pathListing, mode: "local" });
+  expect(view.items.find(item => item.action === "insertPath")).toMatchObject({ disabled: true, title: "Kein aktives Terminal für diesen Tab" });
+  expect(view.items.find(item => item.action === "copyPath")?.disabled).toBeFalsy();
+  expect(insert).not.toHaveBeenCalled();
+});
+
+it("copies absolute paths separated by newlines, in display order", async () => {
+  const view = pathMenu(["notes.txt", "a link"]);
+  view.choose("copyPath");
+  expect(writeText).toHaveBeenCalledWith("/srv/a link\n/srv/notes.txt");
+  await vi.waitFor(() => expect(view.onStatus).toHaveBeenCalledWith("2 Pfade kopiert"));
+  const single = pathMenu(["a link"]);
+  single.choose("copyPath");
+  expect(writeText).toHaveBeenLastCalledWith("/srv/a link");
+  await vi.waitFor(() => expect(single.onStatus).toHaveBeenCalledWith("Pfad kopiert"));
+});
+
+it("inserts quoted paths into the owning terminal with a single space and no Enter", () => {
+  const insert = vi.fn(), other = vi.fn();
+  terminalInsertRequests.set(tab.id, insert);
+  terminalInsertRequests.set(8, other);
+  pathMenu(["notes.txt", "a link"]).choose("insertPath");
+  expect(insert).toHaveBeenCalledExactlyOnceWith("'/srv/a link' /srv/notes.txt");
+  expect(other).not.toHaveBeenCalled();
+});
+
+it("suppresses middle-button defaults and inserts the selection or the pointed-at entry", () => {
+  const insert = vi.fn();
+  terminalInsertRequests.set(tab.id, insert);
+  const middle = { button: 1, preventDefault: vi.fn() };
+  const selected = pathMenu(["a link", "notes.txt"]).row("a link");
+  (selected.props.onMouseDown as Handler)(middle);
+  (selected.props.onAuxClick as Handler)(middle);
+  expect(middle.preventDefault).toHaveBeenCalledTimes(2);
+  expect(insert).toHaveBeenCalledExactlyOnceWith("'/srv/a link' /srv/notes.txt");
+  const unselected = pathMenu(["notes.txt"]).row("a link");
+  (unselected.props.onAuxClick as Handler)(middle);
+  expect(insert).toHaveBeenLastCalledWith("'/srv/a link'");
+});
+
+it("offers the context menu in SSH exec listings and blocks insertion of control characters while allowing copy", () => {
+  const entry = { ...link, name: "line\nbreak" };
+  const contents: DirListing = { ...pathListing, mode: "exec", entries: [entry] };
+  const insert = vi.fn();
+  terminalInsertRequests.set(tab.id, insert);
+  const view = pathMenu([entry.name], tab, contents);
+  const event = { preventDefault: vi.fn(), clientX: 0, clientY: 0 };
+  (view.row(entry.name).props.onContextMenu as Handler)(event);
+  expect(event.preventDefault).toHaveBeenCalled();
+  expect(view.items.find(item => item.action === "insertPath")).toMatchObject({ disabled: true, title: "Pfad lässt sich in dieser Shell nicht einfügen" });
+  (view.row(entry.name).props.onAuxClick as Handler)({ ...event, button: 1 });
+  expect(view.onStatus).toHaveBeenCalledWith("Pfad lässt sich in dieser Shell nicht einfügen");
+  expect(insert).not.toHaveBeenCalled();
+  view.choose("copyPath");
+  expect(writeText).toHaveBeenCalledWith("/srv/line\nbreak");
+});
+
+it("opens a read-only Properties dialog populated from the listing and closes on Escape", () => {
+  pathMenu(["a link"]).choose("properties");
+  const setPrompt = host.setters[PROMPT];
+  const prompt = setPrompt.mock.lastCall?.[0];
+  const view = browser({ [LISTING]: pathListing, [PROMPT]: prompt });
+  const properties = view.all.find(item => item.type === FilePropertiesDialog)!;
+  expect(properties.props).toMatchObject({ entry: link, path: "/srv/a link" });
+
+  const dialog = FilePropertiesDialog(properties.props as never) as Element;
+  const html = renderToStaticMarkup(dialog);
+  for (const value of ["Eigenschaften", "a link", "/srv/a link", "Symbolischer Link", "42 Bytes", "alice", "644 (rw-r--r--)", new Date(link.modified * 1000).toLocaleString("de")]) {
+    expect(html).toContain(value);
+  }
+  expect(elements(dialog.props.children as ReactNode).filter(item => item.type === "button")).toHaveLength(1);
+  expect(html).toContain("data-autofocus");
+  expect(html).toContain("Schließen");
+  const event = { preventDefault: vi.fn() };
+  (dialog.props.onCancel as Handler)(event);
+  expect(event.preventDefault).toHaveBeenCalled();
+  expect(setPrompt).toHaveBeenCalledWith(null);
+});
+
+it("uses native Windows paths with the tab's shell and POSIX paths for WSL", () => {
+  const userAgent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows");
+  try {
+    const insert = vi.fn();
+    terminalInsertRequests.set(tab.id, insert);
+    const source: BrowserTab = { ...tab, kind: "local" };
+    const contents: DirListing = { ...pathListing, path: "C:\\Users\\alice", mode: "local" };
+    pathMenu(["a link"], { ...source, profile: "admin:cmd" }, contents).choose("insertPath");
+    expect(insert).toHaveBeenLastCalledWith('"C:\\Users\\alice\\a link"');
+    pathMenu(["a link"], { ...source, profile: "pwsh:C:\\pwsh.exe" }, contents).choose("insertPath");
+    expect(insert).toHaveBeenLastCalledWith("'C:\\Users\\alice\\a link'");
+    pathMenu(["a link"], { ...source, kind: "wsl", cwd: { host: "Ubuntu", path: "/srv" } }, { ...contents, path: "/srv" }).choose("insertPath");
+    expect(insert).toHaveBeenLastCalledWith("'/srv/a link'");
+  } finally {
+    userAgent.mockRestore();
+  }
 });

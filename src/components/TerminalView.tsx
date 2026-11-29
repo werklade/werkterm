@@ -8,7 +8,7 @@ import { TuxOverlay } from "./TuxOverlay";
 import { save } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 import { readTerminal, exportText, exportHtml, exportRtf } from "../lib/terminalExport";
-import { localTimestamp, startLog, stopLog, terminalPasteRequests } from "../lib/sessionLog";
+import { localTimestamp, startLog, stopLog, terminalInsertRequests, terminalPasteRequests } from "../lib/sessionLog";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -46,7 +46,7 @@ interface Props {
   monitoringSource?: MonitorSource;
   /** Shell profile id (local/WSL tabs); absent for the default shell. */
   profile?: string;
-  onInput?: (id: number, data: string, pasted: boolean) => void;
+  onInput?: (id: number, data: string, pasted: boolean, onlyThisTab?: boolean) => void;
   gridFooter?: React.ReactNode;
   exited?: boolean;
   preferences: Settings;
@@ -264,7 +264,7 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
       textEvents.forEach(type => element.addEventListener(type, markTextInput, true));
       otherEvents.forEach(type => element.addEventListener(type, markOtherInput, true));
       const canDistribute = () => !permissionShell && shownRef.current && element.contains(document.activeElement);
-      const requestPaste = (text: string) => { if (permissionShell) { terminal.paste(text); return; } if (!cancelled && !exited && inputRef.current) inputRef.current(id, text, true); };
+      const requestPaste = (text: string, onlyThisTab = false) => { if (permissionShell) { terminal.paste(text); return; } if (!cancelled && !exited && inputRef.current) inputRef.current(id, text, true, onlyThisTab); };
       terminalPasteRequests.set(id, () => { void readClipboardText().then(requestPaste).catch(report); });
       const paste = (event: ClipboardEvent) => {
         const text = event.clipboardData?.getData("text/plain");
@@ -301,7 +301,7 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
           const pending = serialFixCommands.get(id);
           if (pending) { serialFixCommands.delete(id); pending.reject(new Error(t("terminal.shellExited"))); }
           clearTimeout(permissionReadyTimer);
-          exited = true; logRef.current.onLog(id, null); terminalWriters.delete(id);
+          exited = true; terminalInsertRequests.delete(id); logRef.current.onLog(id, null); terminalWriters.delete(id);
           if (kind === "ssh" || wire) callbacks.current.onStatus(t("terminal.connectionEnded"));
           terminal.write(endedText(endedTexts()));
           callbacks.current.onSession(id, null); callbacks.current.onExit(id);
@@ -312,7 +312,7 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
           const pending = serialFixCommands.get(id);
           if (pending) { serialFixCommands.delete(id); pending.reject(error); }
           clearTimeout(permissionReadyTimer);
-          exited = true; terminalWriters.delete(id);
+          exited = true; terminalInsertRequests.delete(id); terminalWriters.delete(id);
           void stopLog(id).catch(report); logRef.current.onLog(id, null);
           terminal.write(endedText(endedTexts(), `${kind === "ssh" ? t("terminal.failed.ssh") : wire ? t("terminal.failed.wire") : t("terminal.failed.pty")}: ${keyringErrorText(error)}`));
           callbacks.current.onSession(id, null);
@@ -362,15 +362,18 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
         if (typeof result !== "number" && !exited) callbacks.current.onStatus(t("terminal.connected", { target: destination ? `${destination.user}@${destination.host}` : target ?? "", mode: result.mode }));
         if (typeof result !== "number" && !exited && result.weakAlgorithms?.length) terminal.write(`\x1b[33m${t("terminal.weakAlgorithms", { names: result.weakAlgorithms.join(", ") }).replace(/[\x00-\x1f\x7f]/g, " ")}\x1b[0m\r\n`);
         if (!exited) {
-          if (!permissionShell) terminalWriters.set(id, (data, pasted) => {
-            // MultiExec input bypasses xterm's own scroll-on-input, so jump to the end here.
-            terminal.scrollToBottom();
-            if (!pasted) { send(data); return; }
-            // xterm.paste emits onData synchronously. Do not redistribute that
-            // approved paste through the keyboard/MultiExec path a second time.
-            deliveringPaste = true;
-            try { terminal.paste(data); } finally { deliveringPaste = false; }
-          });
+          if (!permissionShell) {
+            terminalWriters.set(id, (data, pasted) => {
+              // MultiExec input bypasses xterm's own scroll-on-input, so jump to the end here.
+              terminal.scrollToBottom();
+              if (!pasted) { send(data); return; }
+              // xterm.paste emits onData synchronously. Do not redistribute that
+              // approved paste through the keyboard/MultiExec path a second time.
+              deliveringPaste = true;
+              try { terminal.paste(data); } finally { deliveringPaste = false; }
+            });
+            terminalInsertRequests.set(id, text => requestPaste(text, true));
+          }
           sendPermissionCommand();
           callbacks.current.onSession(id, spawnedId);
           void resizeSession(spawnedId, terminal.cols, terminal.rows).catch(report);
@@ -391,6 +394,7 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
         callbacks.current.onClearPrompts(id);
         if (connecting) void (kind === "telnet" ? invoke<void>("terminal_cancel_connect", { connectToken }) : cancelSshConnect(connectToken)).catch(() => undefined);
         terminalPasteRequests.delete(id);
+        terminalInsertRequests.delete(id);
         if (sessionId === undefined) void stopLog(id).catch(report);
         logRef.current.onLog(id, null);
         element.removeEventListener("paste", paste, true);
