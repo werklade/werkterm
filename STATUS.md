@@ -45,6 +45,10 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 - #42 (Rückfrage vor dem Speichern einer Server-Datei): auf `main` (2026-11-28), Vitest und Rust-Tests grün, Review
   durch Codex und code-reviewer eingearbeitet (Enter auf „Abbrechen“ speichert nicht; sudo-Zeile kommt vom Backend je
   Dokument). Offen: Sichtprüfung in Dunkel/Hell und Fokus unter WebKitGTK im nächsten Testbuild.
+- #45 (Dateibrowser: Pfad kopieren, Pfad ins Terminal einfügen auch per Mittelklick, Eigenschaften): auf `main`
+  (2026-11-29), Vitest grün, Reviews durch Codex und code-reviewer eingearbeitet. Offen: Mittelklick unter Linux
+  (WebKitGTK) von Hand prüfen; Linkziel fehlt (Backend liefert es nicht). #46 (Mit Standardprogramm öffnen) angelegt.
+- #44 (PowerShell 7 als MSIX mit Adminrechten): in Arbeit.
 - #19/#40 (PowerShell/cmd als Administrator): auf `main` (2026-11-28). Eigener Helfer `werkterm-elevate.exe` (Crate
   `src-tauri/elevate`, Sidecar in NSIS/MSI), Named Pipe nur für den Benutzer, PID- und Token-Prüfung, Allowlist der
   Shells mit Besitzer-/DACL-Prüfung bis zur Laufwerkswurzel, Start in System32, .NET-Ladevariablen gefiltert. Admin-
