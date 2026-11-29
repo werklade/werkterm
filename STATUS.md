@@ -81,7 +81,7 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   byte-gleich mit dem Artefakt). Enthält #44 (PowerShell 7 aus MSIX als Administrator) und #45 (Pfad kopieren/einfügen,
   Eigenschaften). Pakete und Pre-release-Text in `../werkterm-release-1.3.6`. Offen: Handprüfung MSIX-pwsh-Admin-Tab,
   Mittelklick unter Linux; Server-Ordner `downloads/1.3.5` entfernen (Nutzer).
-- Testbuild 1.3.5 (abgelöst durch 1.3.6; Branch test/1.3.5 = main bis 98079f1 plus Versionscommit, Run 46201606675, 2026-11-29, alle Jobs
+- Testbuild 1.3.5 (abgelöst durch 1.3.6, keine GitHub-Pre-release, Branch test/1.3.5 gelöscht 2026-11-29; war Branch test/1.3.5 = main bis 98079f1 plus Versionscommit, Run 46201606675, 2026-11-29, alle Jobs
   grün; zwei vorherige Läufe scheiterten nur an Tests: Testbinär-Pfad neuerer cargo-Versionen und SID-Alias `LA` des
   CI-Administrators, beides auf `main` behoben). Im Testkanal und APT `test` veröffentlicht, von außen geprüft
   (updates-test/latest.json 1.3.5, AppImage/NSIS/MSI samt .sig gegen SHA256SUMS). Enthält #42 und #19/#40 (Admin-Tabs
