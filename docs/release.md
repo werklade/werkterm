@@ -128,11 +128,27 @@ Von Hand auf GitHub: Releases > Draft a new release, Tag `v<version>`, Titel `We
 pre-release“ nur für Testbuilds. Anhänge: die vier Pakete und `github/SHA256SUMS`
 (als `SHA256SUMS`). Das APT-Setup-Skript liegt im Repo (`install/werklade-apt-setup.sh`), nicht am Release.
 
-Testbuilds (seit 1.3.5) bekommen ebenfalls einen GitHub-Release, als Pre-release: Tag `test-<version>` auf dem Branch
-`test/<version>` (kein `v<version>`: ein `v*`-Tag startet den Release-Workflow neu, und der verlangt für Tags einen
-eigenen CHANGELOG-Abschnitt), Titel `Werkterm <version> (Testbuild)`, Text aus `github/RELEASE-TEXT-prerelease.md`
-(Testhinweis, Update-Kanal „Test“, APT `test`), „Set as a pre-release“ anhaken, „Set as the latest release“ nicht.
-Anhänge wie oben. Wird der Testbuild durch einen neueren abgelöst, kann der alte Pre-release samt Tag weg.
+Testbuilds (seit 1.3.5) bekommen ebenfalls einen GitHub-Release, als Pre-release. Anders als der stabile Release
+wird er seit 1.3.6 nach der Veröffentlichung im Testkanal per `gh` angelegt, nicht von Hand:
+
+- Tag `test-<version>` auf dem Branch `test/<version>`. Kein `v<version>`: ein `v*`-Tag startet den
+  Release-Workflow neu, und der verlangt für Tags einen eigenen CHANGELOG-Abschnitt.
+- Titel `Werkterm <version> (test build)`, Text `github/RELEASE-TEXT-prerelease.md`, von Hand geschrieben: Testhinweis,
+  nur die Änderungen seit dem vorigen Testbuild, Downloads, Update-Kanal „Test“, APT `test`.
+- Anhänge: die vier Pakete und `github/SHA256SUMS`. Das `SHA256SUMS` des Artefakts deckt das `.deb` nicht ab, deshalb
+  im Release-Ordner neu erzeugen:
+  `sha256sum Werkterm_<v>_amd64.AppImage Werkterm_<v>_amd64.deb Werkterm_<v>_x64-setup.exe Werkterm_<v>_x64_en-US.msi | sed 's/ \*/  /' > github/SHA256SUMS`
+
+```bash
+cd ../werkterm-release-<version>
+gh release create test-<version> --repo werklade/werkterm --target test/<version> --prerelease \
+  --title "Werkterm <version> (test build)" --notes-file github/RELEASE-TEXT-prerelease.md \
+  Werkterm_<version>_amd64.AppImage Werkterm_<version>_amd64.deb Werkterm_<version>_x64-setup.exe \
+  Werkterm_<version>_x64_en-US.msi github/SHA256SUMS
+gh release list --limit 3   # Pre-release markiert, „Latest“ bleibt der stabile Release
+```
+
+Wird der Testbuild durch einen neueren abgelöst, kann der alte Pre-release samt Tag weg (nur nach Rückfrage).
 
 ## 5. Veröffentlichen
 
