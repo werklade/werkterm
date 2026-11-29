@@ -76,7 +76,12 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Branch test/1.3.1 gelöscht, Server-Ordner `downloads/1.3.1` entfernt und gesperrt (2026-11-24).
 - Testbuild 1.3.2: abgelöst durch 1.3.3; Branch test/1.3.2 gelöscht (2026-11-24), Server-Ordner `downloads/1.3.2`
   entfernen und sperren steht noch aus (Nutzer, Betriebshandbuch Abschnitt 4).
-- Testbuild 1.3.5 (Branch test/1.3.5 = main bis 98079f1 plus Versionscommit, Run 46201606675, 2026-11-29, alle Jobs
+- Testbuild 1.3.6 (Branch test/1.3.6 = main bis 8f5668e plus Versionscommit, Run 46301182416, 2026-11-29, alle Jobs
+  grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json 1.3.6, SHA256SUMS
+  byte-gleich mit dem Artefakt). Enthält #44 (PowerShell 7 aus MSIX als Administrator) und #45 (Pfad kopieren/einfügen,
+  Eigenschaften). Pakete und Pre-release-Text in `../werkterm-release-1.3.6`. Offen: Handprüfung MSIX-pwsh-Admin-Tab,
+  Mittelklick unter Linux; Server-Ordner `downloads/1.3.5` entfernen (Nutzer).
+- Testbuild 1.3.5 (abgelöst durch 1.3.6; Branch test/1.3.5 = main bis 98079f1 plus Versionscommit, Run 46201606675, 2026-11-29, alle Jobs
   grün; zwei vorherige Läufe scheiterten nur an Tests: Testbinär-Pfad neuerer cargo-Versionen und SID-Alias `LA` des
   CI-Administrators, beides auf `main` behoben). Im Testkanal und APT `test` veröffentlicht, von außen geprüft
   (updates-test/latest.json 1.3.5, AppImage/NSIS/MSI samt .sig gegen SHA256SUMS). Enthält #42 und #19/#40 (Admin-Tabs
