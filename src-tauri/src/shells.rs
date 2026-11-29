@@ -274,7 +274,13 @@ pub(crate) fn resolve_admin_profile(id: &str, kind: ShellKind) -> Result<ShellId
             base,
             kind,
             werkterm_elevate::trust::pwsh_shell_id,
-            |shell| werkterm_elevate::trust::trusted_shell(shell).map(|_| ()),
+            |shell| {
+                werkterm_elevate::trust::trusted_shell_with(
+                    shell,
+                    werkterm_elevate::trust::Mode::Precheck,
+                )
+                .map(|_| ())
+            },
         )
     }
     #[cfg(not(windows))]
@@ -391,7 +397,12 @@ mod windows {
         let mut pwsh: Vec<_> = candidates
             .into_iter()
             .map(|path| {
-                let version = product_version(&path);
+                // An app execution alias (MSIX pwsh) has no version resource of its own; read
+                // the package's pwsh.exe it points to (only for the label).
+                let version = product_version(&path).or_else(|| {
+                    werkterm_elevate::trust::read_app_exec_link(&path)
+                        .and_then(|link| product_version(Path::new(&link.target)))
+                });
                 let preview = version
                     .as_ref()
                     .is_some_and(|value| value.to_lowercase().contains("preview"))
@@ -904,6 +915,33 @@ mod tests {
         assert_eq!(
             profile_missing("admin:pwsh:/apps/pwsh.exe").to_string(),
             r#"PTY_PROFILE_MISSING: {"args":{"name":"/apps/pwsh.exe"}}"#
+        );
+    }
+
+    /// Uses the PowerShell MSIX alias if this machine has one; skipped otherwise.
+    #[cfg(windows)]
+    #[test]
+    fn msix_pwsh_alias_resolves_to_its_package_for_administrator_tabs() {
+        let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+            return;
+        };
+        let alias = PathBuf::from(local)
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join("pwsh.exe");
+        let is_powershell =
+            werkterm_elevate::trust::read_app_exec_link(&alias).is_some_and(|link| {
+                werkterm_elevate::shell::MSIX_FAMILIES.contains(&link.package_family.as_str())
+            });
+        if !is_powershell {
+            eprintln!("skipped: no PowerShell MSIX alias on this machine");
+            return;
+        }
+        let shell =
+            resolve_admin_profile(&format!("admin:pwsh:{}", alias.display()), ShellKind::Local)
+                .unwrap();
+        assert!(
+            matches!(&shell, ShellId::PwshMsix { folder } if werkterm_elevate::shell::valid_msix_folder(folder))
         );
     }
 

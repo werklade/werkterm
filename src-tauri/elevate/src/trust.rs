@@ -21,11 +21,17 @@ pub const CREATOR_OWNER: &str = "S-1-3-0";
 /// Owners that need administrator rights to obtain.
 pub const TRUSTED_OWNERS: [&str; 3] = [TRUSTED_INSTALLER, LOCAL_SYSTEM, ADMINISTRATORS];
 /// The only principals that may hold write-type rights.
-pub const TRUSTED_WRITERS: [&str; 4] = [
+pub const TRUSTED_WRITERS: [&str; 8] = [
     TRUSTED_INSTALLER,
     LOCAL_SYSTEM,
     ADMINISTRATORS,
     CREATOR_OWNER,
+    // Process trust labels (S-1-19-<protection>-<signer>): only protected processes with a
+    // Windows or WinTcb signature carry them; MSIX package folders grant them write access.
+    "S-1-19-512-4096",
+    "S-1-19-512-8192",
+    "S-1-19-1024-4096",
+    "S-1-19-1024-8192",
 ];
 
 /// Rights that allow replacing or redirecting a file or folder: FILE_WRITE_DATA (add file),
@@ -110,6 +116,8 @@ pub enum TrustError {
         path: PathBuf,
         kind: u8,
     },
+    /// The security descriptor cannot be read with the caller's rights.
+    AccessDenied(PathBuf),
     Os(String),
 }
 
@@ -128,6 +136,7 @@ impl fmt::Display for TrustError {
                     path.display()
                 )
             }
+            Self::AccessDenied(path) => write!(f, "{}: access denied", path.display()),
             Self::Os(error) => f.write_str(error),
         }
     }
@@ -205,9 +214,139 @@ pub fn chain(file: &Path, root: &Path) -> Option<Vec<PathBuf>> {
     None
 }
 
+/// Reparse tag of app execution aliases (`%LOCALAPPDATA%\Microsoft\WindowsApps\*.exe`).
+pub const IO_REPARSE_TAG_APPEXECLINK: u32 = 0x8000_001b;
+
+/// Contents of an app execution alias. Untrusted: any process of the user can write it, so it
+/// only helps to find a package folder; the program is checked at its real place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppExecLink {
+    pub package_family: String,
+    pub app_id: String,
+    pub target: String,
+}
+
+/// Parses the reparse buffer of an app execution alias: tag, length, reserved, then version 3
+/// and NUL-terminated UTF-16 strings (package family, application id, target path, ...).
+pub fn parse_app_exec_link(buffer: &[u8]) -> Option<AppExecLink> {
+    let word = |at: usize| Some(u32::from_le_bytes(buffer.get(at..at + 4)?.try_into().ok()?));
+    if word(0)? != IO_REPARSE_TAG_APPEXECLINK {
+        return None;
+    }
+    let length = usize::from(u16::from_le_bytes(buffer.get(4..6)?.try_into().ok()?));
+    let data = buffer.get(8..8 + length)?;
+    if u32::from_le_bytes(data.get(..4)?.try_into().ok()?) != 3 {
+        return None;
+    }
+    let units: Vec<u16> = data[4..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    let mut strings = units.split(|&unit| unit == 0);
+    let mut next = || String::from_utf16(strings.next()?).ok();
+    let (package_family, app_id, target) = (next()?, next()?, next()?);
+    (!package_family.is_empty() && !target.is_empty()).then_some(AppExecLink {
+        package_family,
+        app_id,
+        target,
+    })
+}
+
+/// Package folder of a PowerShell MSIX `pwsh.exe` path: exactly
+/// `<windows_apps>\<valid package folder>\pwsh.exe` (case-insensitive comparison).
+pub fn msix_folder_of(path: &Path, windows_apps: &Path) -> Option<String> {
+    if !path.file_name()?.to_str()?.eq_ignore_ascii_case("pwsh.exe") {
+        return None;
+    }
+    let folder = path.parent()?;
+    if path_key(folder.parent()?) != path_key(windows_apps) {
+        return None;
+    }
+    let name = folder.file_name()?.to_str()?;
+    crate::shell::valid_msix_folder(name).then(|| name.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn link_buffer(version: u32, strings: &[&str]) -> Vec<u8> {
+        let mut data = version.to_le_bytes().to_vec();
+        for text in strings {
+            for unit in text.encode_utf16().chain([0]) {
+                data.extend(unit.to_le_bytes());
+            }
+        }
+        let mut buffer = IO_REPARSE_TAG_APPEXECLINK.to_le_bytes().to_vec();
+        buffer.extend((data.len() as u16).to_le_bytes());
+        buffer.extend([0, 0]);
+        buffer.extend(data);
+        buffer
+    }
+
+    #[test]
+    fn parses_app_execution_aliases() {
+        let target = r"C:\Program Files\WindowsApps\Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe\pwsh.exe";
+        let buffer = link_buffer(
+            3,
+            &[
+                "Microsoft.PowerShell_8wekyb3d8bbwe",
+                "Microsoft.PowerShell_8wekyb3d8bbwe!App",
+                target,
+                "0",
+            ],
+        );
+        assert_eq!(
+            parse_app_exec_link(&buffer),
+            Some(AppExecLink {
+                package_family: "Microsoft.PowerShell_8wekyb3d8bbwe".into(),
+                app_id: "Microsoft.PowerShell_8wekyb3d8bbwe!App".into(),
+                target: target.into(),
+            })
+        );
+        assert_eq!(parse_app_exec_link(&link_buffer(2, &["a", "b", "c"])), None);
+        assert_eq!(parse_app_exec_link(&link_buffer(3, &["a", "b"])), None);
+        let mut other_tag = buffer.clone();
+        other_tag[0] = 0x0c;
+        assert_eq!(parse_app_exec_link(&other_tag), None);
+        assert_eq!(parse_app_exec_link(&buffer[..buffer.len() - 4]), None);
+        assert_eq!(parse_app_exec_link(&[]), None);
+    }
+
+    // Windows path syntax (backslashes, drive letters).
+    #[cfg(windows)]
+    #[test]
+    fn finds_the_package_folder_only_directly_below_windows_apps() {
+        let apps = Path::new(r"C:\Program Files\WindowsApps");
+        let folder = "Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe";
+        assert_eq!(
+            msix_folder_of(&apps.join(folder).join("pwsh.exe"), apps),
+            Some(folder.to_owned())
+        );
+        assert_eq!(
+            msix_folder_of(
+                &Path::new(r"\\?\c:\program files\windowsapps")
+                    .join(folder)
+                    .join("PWSH.EXE"),
+                apps
+            ),
+            Some(folder.to_owned())
+        );
+        for path in [
+            apps.join(folder).join("powershell.exe"),
+            apps.join(folder).join("sub").join("pwsh.exe"),
+            apps.join("Microsoft.PowerShell_7.7.0.0_x64__otherpublisher")
+                .join("pwsh.exe"),
+            Path::new(r"C:\Users\me\AppData\Local\Microsoft\WindowsApps")
+                .join(folder)
+                .join("pwsh.exe"),
+            Path::new(r"D:\WindowsApps").join(folder).join("pwsh.exe"),
+        ] {
+            assert_eq!(msix_folder_of(&path, apps), None, "{}", path.display());
+        }
+    }
 
     fn allow(sid: &str, mask: u32) -> Ace {
         Ace {
@@ -493,6 +632,11 @@ mod os {
                     }?;
                     Some((root.join("PowerShell").join(folder).join("pwsh.exe"), root))
                 }
+                // The chain check covers WindowsApps and the package folder too.
+                ShellId::PwshMsix { folder } => {
+                    let root = self.program_files.clone()?;
+                    Some((root.join("WindowsApps").join(folder).join("pwsh.exe"), root))
+                }
             }
         }
 
@@ -528,6 +672,9 @@ mod os {
                 &mut descriptor,
             )
         };
+        if status == 5 {
+            return Err(TrustError::AccessDenied(path.to_owned()));
+        }
         if status != ERROR_SUCCESS {
             return Err(TrustError::Os(
                 std::io::Error::from_raw_os_error(status as i32).to_string(),
@@ -595,9 +742,24 @@ mod os {
         })
     }
 
+    /// How strict [`verify`] is about security descriptors it cannot read.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Mode {
+        /// Every element must be readable and pass (the elevated helper, the real gate).
+        Strict,
+        /// Non-elevated pre-check in Werkterm (menu, before UAC): folders above the program's
+        /// own folder may be unreadable, e.g. `C:\Program Files\WindowsApps`, whose DACL only
+        /// administrators and packaged apps may read. File and own folder must still pass.
+        Precheck,
+    }
+
     /// `file` must exist at exactly this place below `root` (no link pointing elsewhere),
-    /// and it and every folder up to `root` must pass [`check_security`].
+    /// and it and every folder up to the drive root must pass [`check_security`].
     pub fn verify(file: &Path, root: &Path) -> Result<PathBuf, TrustError> {
+        verify_with(file, root, Mode::Strict)
+    }
+
+    pub fn verify_with(file: &Path, root: &Path, mode: Mode) -> Result<PathBuf, TrustError> {
         let relative = file
             .strip_prefix(root)
             .map_err(|_| TrustError::Location(file.to_owned()))?;
@@ -635,8 +797,18 @@ mod os {
             };
             (path.as_path(), level)
         }));
+        let own_folder = resolved.parent().map(path_key);
         for (path, level) in steps {
-            let (owner, dacl) = read_security(path)?;
+            let (owner, dacl) = match read_security(path) {
+                Err(TrustError::AccessDenied(_))
+                    if mode == Mode::Precheck
+                        && level != Level::File
+                        && Some(path_key(path)) != own_folder =>
+                {
+                    continue;
+                }
+                result => result?,
+            };
             check_security(path, level, &owner, dacl.as_deref())?;
         }
         // The path must still resolve to the same place after the checks.
@@ -646,18 +818,26 @@ mod os {
         Ok(resolved)
     }
 
-    /// Path of an allowlisted shell after all checks.
+    /// Path of an allowlisted shell after all checks (elevated helper).
     pub fn trusted_shell(id: &ShellId) -> Result<PathBuf, TrustError> {
+        trusted_shell_with(id, Mode::Strict)
+    }
+
+    /// Same check with the given strictness ([`Mode::Precheck`] in the non-elevated Werkterm).
+    pub fn trusted_shell_with(id: &ShellId, mode: Mode) -> Result<PathBuf, TrustError> {
         let folders = KnownFolders::query()?;
         let (file, root) = folders
             .shell_location(id)
             .ok_or_else(|| TrustError::Location(PathBuf::from(id.as_arg())))?;
-        verify(&file, &root)
+        verify_with(&file, &root, mode)
     }
 
     /// Shell id of an installed pwsh.exe if it sits at an allowlisted place.
     pub fn pwsh_shell_id(path: &Path) -> Option<ShellId> {
         let folders = KnownFolders::query().ok()?;
+        if let Some(id) = msix_shell_id(path, &folders) {
+            return Some(id);
+        }
         let resolved = path.canonicalize().ok()?;
         let folder = resolved.parent()?.file_name()?.to_str()?.to_owned();
         if !resolved
@@ -680,6 +860,70 @@ mod os {
                 folder: folder.clone(),
             })
         })
+    }
+
+    /// Reads the app execution alias at `path` without following it.
+    pub fn read_app_exec_link(path: &Path) -> Option<AppExecLink> {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            OPEN_EXISTING,
+        };
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+        const FSCTL_GET_REPARSE_POINT: u32 = 0x0009_00a8;
+        let name = wide(path);
+        // SAFETY: name is NUL-terminated; the handle is closed below.
+        let handle = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut buffer = vec![0_u8; 16 * 1024];
+        let mut returned = 0;
+        // SAFETY: valid handle; the output buffer has the passed size.
+        let ok = unsafe {
+            DeviceIoControl(
+                handle,
+                FSCTL_GET_REPARSE_POINT,
+                std::ptr::null(),
+                0,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as u32,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        // SAFETY: opened above.
+        unsafe { CloseHandle(handle) };
+        (ok != 0)
+            .then(|| parse_app_exec_link(&buffer[..returned as usize]))
+            .flatten()
+    }
+
+    /// PowerShell MSIX package behind `path`: either the package's own `pwsh.exe` or an app
+    /// execution alias of the PowerShell package family pointing there. The alias data is
+    /// untrusted and only names the folder; the helper checks the real file itself.
+    fn msix_shell_id(path: &Path, folders: &KnownFolders) -> Option<ShellId> {
+        let windows_apps = folders.program_files.as_ref()?.join("WindowsApps");
+        let target = match read_app_exec_link(path) {
+            Some(link) if crate::shell::MSIX_FAMILIES.contains(&link.package_family.as_str()) => {
+                PathBuf::from(link.target)
+            }
+            Some(_) => return None,
+            None => path.to_owned(),
+        };
+        let folder = msix_folder_of(&target, &windows_apps)?;
+        Some(ShellId::PwshMsix { folder })
     }
 
     /// The helper may run elevated only from below Program Files (all-users install, e.g. MSI)
@@ -765,6 +1009,45 @@ mod os {
                 &std::env::temp_dir(),
             );
             assert!(matches!(outside, Err(TrustError::Location(_))));
+        }
+
+        /// Uses the PowerShell MSIX package if this machine has one (winget/Store); never
+        /// fails without it.
+        #[test]
+        fn msix_pwsh_is_found_through_its_alias_and_trusted() {
+            let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+                return;
+            };
+            let alias = PathBuf::from(local)
+                .join("Microsoft")
+                .join("WindowsApps")
+                .join("pwsh.exe");
+            let Some(link) = read_app_exec_link(&alias) else {
+                eprintln!("skipped: no pwsh app execution alias on this machine");
+                return;
+            };
+            if !crate::shell::MSIX_FAMILIES.contains(&link.package_family.as_str()) {
+                eprintln!("skipped: pwsh alias belongs to {}", link.package_family);
+                return;
+            }
+            let id = pwsh_shell_id(&alias).expect("alias maps to a package folder");
+            let ShellId::PwshMsix { folder } = &id else {
+                panic!("unexpected {id:?}");
+            };
+            assert!(link.target.contains(folder.as_str()));
+            let path = trusted_shell_with(&id, Mode::Precheck).unwrap();
+            // Unelevated, WindowsApps itself is unreadable: the strict check (helper) must
+            // then refuse instead of skipping it; elevated it passes.
+            match trusted_shell(&id) {
+                Ok(strict) => assert_eq!(path_key(&strict), path_key(&path)),
+                Err(error) => assert!(matches!(error, TrustError::AccessDenied(_)), "{error}"),
+            }
+            assert!(
+                path_key(&path)
+                    .ends_with(&format!(r"\windowsapps\{}\pwsh.exe", folder.to_lowercase()))
+            );
+            // The alias itself is never a shell location.
+            assert!(verify(&alias, alias.parent().unwrap().parent().unwrap()).is_err());
         }
 
         #[test]
