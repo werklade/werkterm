@@ -71,6 +71,14 @@ describe("administrator profiles", () => {
     expect(groups.cmd.map(p => p.id)).toEqual(["cmd", "admin:cmd"]);
     expect(profileMenuItems(admin).map(i => i.separator ? "-" : profileFromAction(i.action))).toEqual([pwsh, `admin:${pwsh}`, "powershell", "admin:powershell", "cmd", "admin:cmd", "-", "wsl:Debian"]);
   });
+  it("lists PowerShell 7 from its MSIX alias with an administrator entry (issue #44)", () => {
+    const alias = "pwsh:C:\\Users\\me\\AppData\\Local\\Microsoft\\WindowsApps\\pwsh.exe";
+    const msix = [profile(alias, "PowerShell 7.7.0"), profile(`admin:${alias}`, "PowerShell 7.7.0")];
+    expect(msix.map(profileMenuLabel)).toEqual(["PowerShell 7.7.0", "PowerShell 7.7.0 (Administrator)"]);
+    expect(profileMenuItems(msix).map(i => profileFromAction(i.action))).toEqual([alias, `admin:${alias}`]);
+    expect(profileTitle(`admin:${alias}`, msix)).toBe("PowerShell 7.7.0 (Administrator)");
+    expect(kindIcon("local", "", `admin:${alias}`)).toBe("powershell");
+  });
   it("explains missing administrator entries with a disabled line", () => {
     const plain = admin.filter(p => !p.elevated);
     const items = profileMenuItems(plain, "profiles", true);

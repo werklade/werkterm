@@ -77,6 +77,45 @@ pub enum ShellId {
     WindowsPowerShell,
     /// `<Program Files>\PowerShell\<folder>\pwsh.exe` (`x86`: Program Files (x86)).
     Pwsh { x86: bool, folder: String },
+    /// `<Program Files>\WindowsApps\<package folder>\pwsh.exe` (MSIX package from winget or
+    /// the Store), e.g. `Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe`.
+    PwshMsix { folder: String },
+}
+
+/// Package family names (name + Microsoft publisher id) of the PowerShell MSIX packages.
+pub const MSIX_FAMILIES: [&str; 2] = [
+    "Microsoft.PowerShell_8wekyb3d8bbwe",
+    "Microsoft.PowerShellPreview_8wekyb3d8bbwe",
+];
+
+/// Exactly `Microsoft.PowerShell[Preview]_<n>.<n>.<n>.<n>_<x64|arm64>__8wekyb3d8bbwe`
+/// (each `<n>` 1-5 digits); no other characters, so no path separators or traversal.
+pub fn valid_msix_folder(folder: &str) -> bool {
+    let Some(rest) = folder
+        .strip_prefix("Microsoft.PowerShellPreview_")
+        .or_else(|| folder.strip_prefix("Microsoft.PowerShell_"))
+    else {
+        return false;
+    };
+    let Some(rest) = rest.strip_suffix("__8wekyb3d8bbwe") else {
+        return false;
+    };
+    let Some((version, arch)) = rest.split_once('_') else {
+        return false;
+    };
+    let parts: Vec<&str> = version.split('.').collect();
+    matches!(arch, "x64" | "arm64")
+        && parts.len() == 4
+        && parts
+            .iter()
+            .all(|part| (1..=5).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Version part of a valid package folder name (`7.7.0.0`).
+pub fn msix_version(folder: &str) -> Option<&str> {
+    valid_msix_folder(folder)
+        .then(|| folder.split('_').nth(1))
+        .flatten()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,7 +140,8 @@ pub fn valid_folder(folder: &str) -> bool {
 }
 
 impl ShellId {
-    /// `cmd`, `powershell`, `pwsh:<folder>` or `pwsh-x86:<folder>`; nothing else.
+    /// `cmd`, `powershell`, `pwsh:<folder>`, `pwsh-x86:<folder>` or
+    /// `pwsh-msix:<package folder>`; nothing else.
     pub fn parse(text: &str) -> Result<Self, InvalidShell> {
         let pwsh = |x86: bool, folder: &str| {
             valid_folder(folder)
@@ -117,6 +157,9 @@ impl ShellId {
             _ => match text.split_once(':') {
                 Some(("pwsh", folder)) => pwsh(false, folder),
                 Some(("pwsh-x86", folder)) => pwsh(true, folder),
+                Some(("pwsh-msix", folder)) if valid_msix_folder(folder) => Ok(Self::PwshMsix {
+                    folder: folder.to_owned(),
+                }),
                 _ => Err(InvalidShell),
             },
         }
@@ -129,6 +172,7 @@ impl ShellId {
             Self::WindowsPowerShell => "powershell".to_owned(),
             Self::Pwsh { x86: false, folder } => format!("pwsh:{folder}"),
             Self::Pwsh { x86: true, folder } => format!("pwsh-x86:{folder}"),
+            Self::PwshMsix { folder } => format!("pwsh-msix:{folder}"),
         }
     }
 
@@ -136,7 +180,9 @@ impl ShellId {
     pub fn args(&self, osc7: bool) -> Vec<String> {
         match self {
             Self::Cmd => Vec::new(),
-            Self::WindowsPowerShell | Self::Pwsh { .. } => powershell_args(osc7),
+            Self::WindowsPowerShell | Self::Pwsh { .. } | Self::PwshMsix { .. } => {
+                powershell_args(osc7)
+            }
         }
     }
 }
@@ -222,6 +268,56 @@ mod tests {
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
         .to_vec();
         assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn parses_only_powershell_msix_package_folders() {
+        for folder in [
+            "Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe",
+            "Microsoft.PowerShell_7.10.12345.0_arm64__8wekyb3d8bbwe",
+            "Microsoft.PowerShellPreview_7.8.0.1_x64__8wekyb3d8bbwe",
+        ] {
+            let text = format!("pwsh-msix:{folder}");
+            let id = ShellId::parse(&text).unwrap();
+            assert_eq!(
+                id,
+                ShellId::PwshMsix {
+                    folder: folder.into()
+                }
+            );
+            assert_eq!(id.as_arg(), text);
+            assert_eq!(id.args(false), ["-NoLogo"]);
+        }
+        assert_eq!(
+            msix_version("Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe"),
+            Some("7.7.0.0")
+        );
+        for folder in [
+            "",
+            "Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwf",
+            "Microsoft.PowerShell_7.7.0.0_x64__evilpublisher1",
+            "Microsoft.PowerShell_7.7.0.0_x86__8wekyb3d8bbwe",
+            "Microsoft.PowerShell_7.7.0.0_neutral__8wekyb3d8bbwe",
+            "Microsoft.PowerShell_7.7.0_x64__8wekyb3d8bbwe",
+            "Microsoft.PowerShell_7.7.0.0.1_x64__8wekyb3d8bbwe",
+            "Microsoft.PowerShell_7.7.0.a_x64__8wekyb3d8bbwe",
+            "Microsoft.PowerShell_7.7.0.123456_x64__8wekyb3d8bbwe",
+            "Microsoft.PowerShell_7.7.0.0_x64_8wekyb3d8bbwe",
+            "Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe ",
+            "Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe\\..",
+            "..\\Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe",
+            "Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe/pwsh.exe",
+            "microsoft.powershell_7.7.0.0_x64__8wekyb3d8bbwe",
+            "Microsoft.WindowsTerminal_1.0.0.0_x64__8wekyb3d8bbwe",
+            "Microsoft.PowerShell_+7.7.0.0_x64__8wekyb3d8bbwe",
+        ] {
+            assert!(!valid_msix_folder(folder), "{folder:?}");
+            assert_eq!(
+                ShellId::parse(&format!("pwsh-msix:{folder}")),
+                Err(InvalidShell)
+            );
+        }
+        assert_eq!(ShellId::parse("pwsh-msix"), Err(InvalidShell));
     }
 
     #[test]

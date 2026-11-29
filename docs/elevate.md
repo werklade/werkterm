@@ -14,7 +14,8 @@ erhöht läuft nur ein kleiner Helfer pro Tab.
    startet ihn per `ShellExecuteExW` mit Verb `runas`, `SEE_MASK_NOCLOSEPROCESS`, `SW_HIDE`:
    normale UAC-Abfrage.
 3. Auf der Kommandozeile stehen nur Pipe-Name, Werkterm-PID, Token, Größe, eine **Shell-ID**
-   (`cmd`, `powershell`, `pwsh:<Ordner>`, `pwsh-x86:<Ordner>`) und `--osc7 0|1`. Kein
+   (`cmd`, `powershell`, `pwsh:<Ordner>`, `pwsh-x86:<Ordner>`, `pwsh-msix:<Paketordner>`) und
+   `--osc7 0|1`. Kein
    Programmpfad, keine Argumente, kein Startordner, nie Zugangsdaten. Alles andere lehnt der
    Helfer ab (Exit-Code 2).
 4. Der erhöhte Helfer ermittelt den Pfad der Shell selbst, prüft ihn, baut die Argumente selbst
@@ -72,11 +73,16 @@ Lese-/Schreibrechten.
    - `<System32>\WindowsPowerShell\v1.0\powershell.exe`
    - `<Program Files>\PowerShell\<Ordner>\pwsh.exe` bzw. `<Program Files (x86)>\…`
      (`<Ordner>`: Buchstaben, Ziffern, `.`, `-`, `_`, nicht mit `.` beginnend, höchstens 32 Zeichen)
+   - `<Program Files>\WindowsApps\<Paketordner>\pwsh.exe` (MSIX-Paket aus winget oder Store,
+     Issue #44); `<Paketordner>` exakt
+     `Microsoft.PowerShell[Preview]_<n>.<n>.<n>.<n>_<x64|arm64>__8wekyb3d8bbwe`
    - für den Helfer: irgendwo unter `<Program Files>` bzw. `<Program Files (x86)>`;
 2. der Pfad nach Auflösen von Links und Junctions derselbe bleibt;
 3. die Datei und jeder Ordner bis einschließlich der Laufwerkswurzel TrustedInstaller, SYSTEM
    oder Administratoren gehört und keinen Zulassungseintrag mit Schreibrechten für jemand
-   anderen als TrustedInstaller, SYSTEM, Administratoren oder CREATOR OWNER hat. Schreibrechte
+   anderen als TrustedInstaller, SYSTEM, Administratoren, CREATOR OWNER oder die
+   Trust-Labels geschützter Windows-Prozesse (`S-1-19-512/1024-4096/8192`; MSIX-Paketordner
+   gewähren `S-1-19-512-4096` Schreibrechte, kein normaler Prozess trägt dieses Label) hat. Schreibrechte
    sind für die Datei `FILE_WRITE_DATA`, `FILE_APPEND_DATA`, `FILE_DELETE_CHILD`, `DELETE`,
    `WRITE_DAC`, `WRITE_OWNER`, `GENERIC_WRITE`, `GENERIC_ALL`, `MAXIMUM_ALLOWED`; für Ordner
    zusätzlich `FILE_WRITE_ATTRIBUTES`; für die Laufwerkswurzel nur `FILE_DELETE_CHILD`,
@@ -87,8 +93,25 @@ Lese-/Schreibrechten.
    nach unten (Laufwerkswurzel zuerst, Datei zuletzt) und danach der aufgelöste Pfad erneut: Ist
    ein Ordner geprüft, kann darunter ohne Administratorrechte nichts mehr ausgetauscht werden.
 
-Werkterm wendet dieselbe Prüfung beim Menüaufbau an (keine Admin-Einträge für eine `pwsh.exe` im
-Benutzerprofil, etwa den Store-Alias unter `%LOCALAPPDATA%`), der Helfer erneut vor dem Start.
+Werkterm wendet dieselbe Prüfung beim Menüaufbau und direkt vor der UAC-Abfrage als Vorprüfung
+an, der erhöhte Helfer streng vor dem Start. Unterschied: Ordner oberhalb des Programmordners,
+deren Sicherheitsbeschreibung der nicht erhöhte Werkterm nicht lesen darf, überspringt nur die
+Vorprüfung. Das betrifft `C:\Program Files\WindowsApps` (lesbar nur für Administratoren und
+paketierte Apps). Der Helfer prüft ihn erhöht vollständig und bricht ab, wenn er ihn nicht lesen
+kann.
+
+### PowerShell 7 als MSIX-Paket
+
+Seit 7.7 gibt es PowerShell offiziell nur noch als MSIX (winget, Store) oder Zip. Werkterm findet
+das Paket über den App-Ausführungsalias `%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe`: Es liest
+dessen Reparse-Daten (Paketfamilie und Zielpfad), ohne ihn zu öffnen oder zu starten. Diese Daten
+sind vom Benutzer änderbar und dienen nur dazu, den Paketordner für den Menüeintrag (mit Version)
+zu benennen; akzeptiert werden nur die Familien `Microsoft.PowerShell_8wekyb3d8bbwe` und
+`Microsoft.PowerShellPreview_8wekyb3d8bbwe` und ein Ziel direkt unter
+`<Program Files>\WindowsApps`. Erhöht gestartet wird nie der Alias, sondern immer
+`<Program Files>\WindowsApps\<Paketordner>\pwsh.exe`, das der Helfer selbst bildet und prüft.
+PowerShell läuft so ohne Paketidentität; nach einem Update ändert sich der Ordnername mit der
+Version, der Menüeintrag folgt beim nächsten Öffnen des Menüs.
 
 ### Nur bei Installation für alle Benutzer (MSI)
 
@@ -181,7 +204,10 @@ Plattform: Windows 10/11 x64, Rust (Edition 2024) und Node wie im übrigen Proje
   Integrationstests mit dem echten Helfer **ohne** Erhöhung (Shell läuft in System32 mit
   `NoDefaultCurrentDirectoryInExePath=1`, Eingabe, Exit-Code, Tab zu, falsches Token, falscher
   Client, belegter Pipe-Name, zweiter Client, DACL, Werkterm stirbt, ungültige Kommandozeile,
-  fehlende Shell).
+  fehlende Shell). MSIX: Paketordner-Parser (Durchlauf, falsche Publisher-ID, falsche
+  Architektur, Zusatzzeichen), Reparse-Daten des Alias, Ordnerzuordnung und – nur wenn das
+  PowerShell-MSIX auf dem Rechner installiert ist, sonst übersprungen – Alias → Paket →
+  Vorprüfung, strenge Prüfung unerhöht abgelehnt.
 - `cargo test --manifest-path src-tauri/Cargo.toml` (Werkterm): Profile ↔ Shell-ID,
   `pty::elevated` fährt den Werkterm-Pfad (write/resize/kill, Exit-Code, Hinweis bei totem
   Helfer) mit dem Helfer als normalem Kindprozess und prüft, dass ein Helfer im Quellbaum nicht
@@ -200,7 +226,8 @@ Voraussetzung: MSI installiert (`C:\Program Files\Werkterm`).
    zeigt die hohe Integrität; `cd` zeigt `C:\Windows\System32`;
    `echo %NoDefaultCurrentDirectoryInExePath%` zeigt `1`; Schild im Tab; Umlaute in der
    System-Codepage.
-4. PowerShell 5.1 und 7 (Administrator):
+4. PowerShell 5.1, PowerShell 7 (MSIX aus winget) und, falls vorhanden, PowerShell 7 (MSI)
+   als Administrator:
    `[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')`
    ergibt `True`; Ordner folgen (OSC 7) wie im normalen Tab.
 5. UAC ablehnen: Meldung „Administratorrechte … abgelehnt“ im Tab, kein Absturz.
