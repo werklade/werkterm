@@ -397,12 +397,18 @@ mod windows {
         let mut pwsh: Vec<_> = candidates
             .into_iter()
             .map(|path| {
-                // An app execution alias (MSIX pwsh) has no version resource of its own; read
-                // the package's pwsh.exe it points to (only for the label).
-                let version = product_version(&path).or_else(|| {
-                    werkterm_elevate::trust::read_app_exec_link(&path)
-                        .and_then(|link| product_version(Path::new(&link.target)))
-                });
+                // An app execution alias (MSIX pwsh) has no version resource of its own. Its
+                // reparse data is user-writable, so never open its target (could be a UNC path);
+                // take the version from the strictly validated package folder name instead.
+                let version =
+                    product_version(&path).or_else(
+                        || match werkterm_elevate::trust::pwsh_shell_id(&path)? {
+                            werkterm_elevate::shell::ShellId::PwshMsix { folder } => {
+                                werkterm_elevate::shell::msix_version(&folder).map(str::to_owned)
+                            }
+                            _ => None,
+                        },
+                    );
                 let preview = version
                     .as_ref()
                     .is_some_and(|value| value.to_lowercase().contains("preview"))
