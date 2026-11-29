@@ -29,8 +29,8 @@ describe("shellQuote", () => {
     expect(shellQuote("C:\\wow!a^b!.txt", "cmd")).toBeNull();
   });
 
-  it.each<QuoteShell>(["posix", "powershell", "cmd"])("rejects all ASCII control characters for %s", shell => {
-    for (const code of [...Array.from({ length: 32 }, (_, index) => index), 127]) {
+  it.each<QuoteShell>(["posix", "powershell", "cmd"])("rejects C0, DEL, and C1 control characters for %s", shell => {
+    for (const code of [...Array.from({ length: 32 }, (_, index) => index), ...Array.from({ length: 33 }, (_, index) => 0x7f + index)]) {
       expect(shellQuote(`/file${String.fromCharCode(code)}name`, shell)).toBeNull();
     }
   });

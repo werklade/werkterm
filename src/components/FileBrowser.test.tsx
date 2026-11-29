@@ -2,6 +2,7 @@ import { Children, isValidElement, type ReactElement, type ReactNode } from "rea
 import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { browserForEditor } from "../lib/tabSources";
 import { terminalInsertRequests } from "../lib/sessionLog";
 import { FilePropertiesDialog } from "./FilePropertiesDialog";
 import { invoke } from "@tauri-apps/api/core";
@@ -37,6 +38,8 @@ vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn().mock
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 vi.mock("@tauri-apps/api/path", () => ({ sep: () => "/" }));
 vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
+class TestInput {}
+vi.stubGlobal("HTMLInputElement", TestInput);
 afterAll(() => vi.unstubAllGlobals());
 
 const listing: DirListing = {
@@ -366,11 +369,11 @@ const link = {
 };
 const pathListing: DirListing = { ...listing, entries: [listing.entries[0], link] };
 
-function pathMenu(names: string[], source = tab, contents = pathListing) {
+function pathMenu(names: string[], source = tab, contents = pathListing, markedName?: string) {
   const entry = contents.entries.find(entry => entry.name === names[0])!;
   const view = browser({ [LISTING]: contents, [SELECTED]: sel(...names), [CONTEXT]: { entry, x: 1, y: 1, count: names.length } }, source);
   const context = view.all.find(item => item.type === BrowserContextMenu)!;
-  const menu = BrowserContextMenu(context.props as never) as Element;
+  const menu = BrowserContextMenu({ ...context.props, ...(markedName && { markedName }) } as never) as Element;
   const items = menu.props.items as { action: string; disabled?: boolean; title?: string; shortcut?: string }[];
   return { ...view, items, choose: context.props.onAnswer as Handler };
 }
@@ -401,10 +404,12 @@ it.each([
   expect(insert).not.toHaveBeenCalled();
 });
 
-it("copies absolute paths separated by newlines, in display order", async () => {
+it.each([["Linux", "\n"], ["Windows", "\r\n"]])("copies paths in display order with %s line endings", async (platform, newline) => {
+  const userAgent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(platform);
   const view = pathMenu(["notes.txt", "a link"]);
   view.choose("copyPath");
-  expect(writeText).toHaveBeenCalledWith("/srv/a link\n/srv/notes.txt");
+  userAgent.mockRestore();
+  expect(writeText).toHaveBeenCalledWith(`/srv/a link${newline}/srv/notes.txt`);
   await vi.waitFor(() => expect(view.onStatus).toHaveBeenCalledWith("2 Pfade kopiert"));
   const single = pathMenu(["a link"]);
   single.choose("copyPath");
@@ -421,18 +426,72 @@ it("inserts quoted paths into the owning terminal with a single space and no Ent
   expect(other).not.toHaveBeenCalled();
 });
 
+it("inserts from an active editor browser into its live source terminal", () => {
+  const insert = vi.fn();
+  const editor: BrowserTab = { ...tab, id: 8, kind: "editor", exited: true };
+  terminalInsertRequests.set(tab.id, insert);
+  const liveBrowser = browserForEditor(editor, { ...tab, exited: true }, [tab, editor]);
+  const view = pathMenu(["a link"], liveBrowser);
+  expect(view.items.find(item => item.action === "insertPath")?.disabled).toBe(false);
+  view.choose("insertPath");
+  expect(insert).toHaveBeenCalledExactlyOnceWith("'/srv/a link'");
+
+  const exitedBrowser = browserForEditor({ ...editor, exited: false }, tab, [{ ...tab, exited: true }, editor]);
+  expect(pathMenu(["a link"], exitedBrowser).items.find(item => item.action === "insertPath")?.disabled).toBe(true);
+});
+
+const middle = (currentTarget = {}, target = currentTarget) => ({ button: 1, currentTarget, target, preventDefault: vi.fn() });
+
 it("suppresses middle-button defaults and inserts the selection or the pointed-at entry", () => {
   const insert = vi.fn();
   terminalInsertRequests.set(tab.id, insert);
-  const middle = { button: 1, preventDefault: vi.fn() };
+  const event = middle();
   const selected = pathMenu(["a link", "notes.txt"]).row("a link");
-  (selected.props.onMouseDown as Handler)(middle);
-  (selected.props.onAuxClick as Handler)(middle);
-  expect(middle.preventDefault).toHaveBeenCalledTimes(2);
+  (selected.props.onMouseDown as Handler)(event);
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(insert).not.toHaveBeenCalled();
+  (selected.props.onMouseUp as Handler)(event);
   expect(insert).toHaveBeenCalledExactlyOnceWith("'/srv/a link' /srv/notes.txt");
+
   const unselected = pathMenu(["notes.txt"]).row("a link");
-  (unselected.props.onAuxClick as Handler)(middle);
+  (unselected.props.onMouseDown as Handler)(event);
+  (unselected.props.onMouseUp as Handler)(event);
   expect(insert).toHaveBeenLastCalledWith("'/srv/a link'");
+});
+
+it("cancels middle-click insertion on row changes, mouseleave, other buttons, and rename input events", () => {
+  const insert = vi.fn();
+  terminalInsertRequests.set(tab.id, insert);
+  const view = browser({ [LISTING]: pathListing, [RENAMING]: "a link" });
+  const row = view.row("a link");
+  const down = row.props.onMouseDown as Handler, up = row.props.onMouseUp as Handler;
+  const event = middle();
+  const input = middle(event.currentTarget, new TestInput());
+  up(event);
+  down(event);
+  (view.row("notes.txt").props.onMouseUp as Handler)(middle());
+  up(event);
+  down(event);
+  (row.props.onMouseLeave as Handler)({});
+  up(event);
+  down(event);
+  up({ ...event, button: 2 });
+  up(event);
+  down(input);
+  up(event);
+  expect(input.preventDefault).not.toHaveBeenCalled();
+  down(event);
+  up(input);
+  expect(insert).not.toHaveBeenCalled();
+});
+
+it("disables Remember and Compare until SSH SFTP is ready", () => {
+  for (const mode of ["exec", "sftp"] as const) {
+    const { items } = pathMenu(["notes.txt"], tab, { ...pathListing, mode }, "marked.txt");
+    for (const action of ["remember", "compare"]) {
+      expect(items.find(item => item.action === action)?.disabled).toBe(mode === "exec");
+    }
+  }
 });
 
 it("offers the context menu in SSH exec listings and blocks insertion of control characters while allowing copy", () => {
@@ -445,7 +504,9 @@ it("offers the context menu in SSH exec listings and blocks insertion of control
   (view.row(entry.name).props.onContextMenu as Handler)(event);
   expect(event.preventDefault).toHaveBeenCalled();
   expect(view.items.find(item => item.action === "insertPath")).toMatchObject({ disabled: true, title: "Pfad lässt sich in dieser Shell nicht einfügen" });
-  (view.row(entry.name).props.onAuxClick as Handler)({ ...event, button: 1 });
+  const press = middle();
+  (view.row(entry.name).props.onMouseDown as Handler)(press);
+  (view.row(entry.name).props.onMouseUp as Handler)(press);
   expect(view.onStatus).toHaveBeenCalledWith("Pfad lässt sich in dieser Shell nicht einfügen");
   expect(insert).not.toHaveBeenCalled();
   view.choose("copyPath");
@@ -487,6 +548,32 @@ it("uses native Windows paths with the tab's shell and POSIX paths for WSL", () 
     expect(insert).toHaveBeenLastCalledWith("'C:\\Users\\alice\\a link'");
     pathMenu(["a link"], { ...source, kind: "wsl", cwd: { host: "Ubuntu", path: "/srv" } }, { ...contents, path: "/srv" }).choose("insertPath");
     expect(insert).toHaveBeenLastCalledWith("'/srv/a link'");
+  } finally {
+    userAgent.mockRestore();
+  }
+});
+
+it.each([
+  { ...listing.entries[1], size: 4096 },
+  { ...link, targetIsDir: true },
+])("shows a dash as the size of a directory or link to one (%j)", entry => {
+  const dialog = FilePropertiesDialog({ entry, path: "/srv/" + entry.name, windowsPaths: false, onClose() {} });
+  expect(renderToStaticMarkup(dialog)).toContain("<dt>Größe</dt><dd>—</dd>");
+});
+
+it("hides Unix metadata in Properties for a local Windows listing", () => {
+  const userAgent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows");
+  try {
+    const contents: DirListing = { ...pathListing, path: "C:\\Users", mode: "local" };
+    const source: BrowserTab = { ...tab, kind: "local" };
+    pathMenu(["a link"], source, contents).choose("properties");
+    const prompt = host.setters[PROMPT].mock.lastCall?.[0];
+    const view = browser({ [LISTING]: contents, [PROMPT]: prompt }, source);
+    const properties = view.all.find(item => item.type === FilePropertiesDialog)!;
+    expect(properties.props).toMatchObject({ windowsPaths: true, path: "C:\\Users\\a link" });
+    const html = renderToStaticMarkup(FilePropertiesDialog(properties.props as never));
+    for (const value of ["644 (rw-r--r--)", "alice", "<dd>42</dd>"]) expect(html).not.toContain(value);
+    expect(html).toContain("42 Bytes");
   } finally {
     userAgent.mockRestore();
   }

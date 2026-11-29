@@ -14,5 +14,5 @@ export function editorFileKey(source: BrowserTab, path: string): string {
 export function browserForEditor(editor: BrowserTab, source: BrowserTab, tabs: readonly BrowserTab[]): BrowserTab {
   const liveSource = tabs.find(tab => tab.id === source.id);
   const current = liveSource ?? { ...source, exited: source.kind === "ssh", sessionId: undefined };
-  return { ...current, id: editor.id, browserPath: editor.browserPath };
+  return { ...current, id: editor.id, terminalId: source.id, browserPath: editor.browserPath };
 }

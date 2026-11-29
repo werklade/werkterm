@@ -36,6 +36,8 @@ import "./FileBrowser.css";
 
 export interface BrowserTab {
   id: number;
+  /** Source terminal for an editor tab’s browser. */
+  terminalId?: number;
   kind: "local" | "wsl" | "ssh" | "telnet" | "serial" | "editor" | "diff" | "folderDiff";
   title: string;
   /** Built-in titles: translated at render time from this key; `title` stays the plain-text fallback. */
@@ -69,7 +71,7 @@ interface Props {
   transferQueue: TransferQueueHandle;
 }
 type BrowserPrompt = FileDialog
-  | { type: "properties"; entry: DirEntry; path: string; answer: () => void }
+  | { type: "properties"; entry: DirEntry; path: string; windowsPaths: boolean; answer: () => void }
   | { type: "sudo"; label: string; answer: (secret: string | null) => void }
   | { type: "permissions"; entry: DirEntry; count?: number; anyDir?: boolean; answer: (options: ChmodOptions | null) => void };
 type Action = "sudo" | "chmod" | "up" | "refresh" | "download" | "upload" | "uploadFolder" | "mkdir" | "create" | "delete" | "rename" | "edit" | "copyPath" | "insertPath" | "properties";
@@ -154,6 +156,7 @@ export function FileBrowser({ markedSource, onCompareFile, tab, settings, onSett
   const loadedFolder = useRef<string | null>(null);
   /** A mouse press focuses the row before the click; the click decides about the selection then. */
   const pointerFocus = useRef(false);
+  const middleClickRow = useRef<HTMLTableRowElement | null>(null);
   /** Rename chosen in the context menu: starts once the menu has closed and given the focus back. */
   const renameAfterMenu = useRef<DirEntry | null>(null);
   const [context, setContext] = useState<{ entry: DirEntry; x: number; y: number; count?: number } | null>(null);
@@ -241,7 +244,8 @@ export function FileBrowser({ markedSource, onCompareFile, tab, settings, onSett
   };
   const sudoReady = ready && kind === "ssh" && browserMode === "sftp";
   const writable = ready && kind === "ssh" && listing?.mode === "sftp" && !loading;
-  const permissionsRoute = permissionRoute(listing?.mode, listing?.path ?? path, /Windows/i.test(navigator.userAgent), kind === "wsl");
+  const isWindows = /Windows/i.test(navigator.userAgent);
+  const permissionsRoute = permissionRoute(listing?.mode, listing?.path ?? path, isWindows, kind === "wsl");
   const permissionsReady = ready && !loading && permissionsRoute !== null && (permissionsRoute !== "sftp" || sessionId !== undefined);
   const sortedEntries = listing ? sortFileEntries(listing.entries, sort) : [];
   const order = sortedEntries.map(entry => entry.name);
@@ -253,17 +257,18 @@ export function FileBrowser({ markedSource, onCompareFile, tab, settings, onSett
   const focusName = current.focus !== null && order.includes(current.focus) ? current.focus : order[0];
   /** Entries an action applies to: the selection, or only the context entry if it is not part of it. */
   const targetsFor = (contextEntry?: DirEntry) => contextEntry && !isSelected(current, contextEntry.name) ? [contextEntry] : selectedEntries;
-  const windowsPaths = listing?.mode === "local" && kind !== "wsl" && /Windows/i.test(navigator.userAgent);
+  const windowsPaths = listing?.mode === "local" && kind !== "wsl" && isWindows;
   const shell: QuoteShell = windowsPaths ? (baseProfileId(tab?.profile ?? "") === "cmd" ? "cmd" : "powershell") : "posix";
   const entryPath = (parent: string, entry: DirEntry) => {
     const fullPath = childPath(parent, entry.name);
     return windowsPaths ? fullPath.replace(/\//g, "\\") : fullPath;
   };
   const prepareInsertion = (targets: DirEntry[]) => {
-    if (!tab || tab.exited || !terminalInsertRequests.has(tab.id)) return { reason: t("browser.terminalUnavailable") };
+    const terminalId = tab?.terminalId ?? tab?.id;
+    if (terminalId === undefined || tab?.exited || !terminalInsertRequests.has(terminalId)) return { reason: t("browser.terminalUnavailable") };
     if (!listing || !targets.length) return { reason: t("browser.pathCannotInsert") };
     const quoted = targets.map(entry => shellQuote(entryPath(listing.path, entry), shell));
-    return quoted.includes(null) ? { reason: t("browser.pathCannotInsert") } : { text: quoted.join(" ") };
+    return quoted.includes(null) ? { reason: t("browser.pathCannotInsert") } : { terminalId, text: quoted.join(" ") };
   };
   const editorReady = ready && !loading && (kind !== "ssh" || listing?.mode === "sftp");
   const openEntry = (entry: DirEntry) => {
@@ -312,7 +317,7 @@ export function FileBrowser({ markedSource, onCompareFile, tab, settings, onSett
     const targets = targetsFor(contextEntry);
     if (action === "copyPath") {
       if (!listing || !targets.length) return;
-      void writeClipboardText(targets.map(entry => entryPath(listing.path, entry)).join("\n"))
+      void writeClipboardText(targets.map(entry => entryPath(listing.path, entry)).join(isWindows ? "\r\n" : "\n"))
         .then(() => { if (mounted.current) callbacks.current.onStatus(tp("browser.pathsCopied", targets.length)); })
         .catch(fail);
       return;
@@ -320,12 +325,12 @@ export function FileBrowser({ markedSource, onCompareFile, tab, settings, onSett
     if (action === "insertPath") {
       const insertion = prepareInsertion(targets);
       if (insertion.reason !== undefined) onStatus(insertion.reason);
-      else if (!tab || !insertIntoTerminal(tab.id, insertion.text)) onStatus(t("browser.terminalUnavailable"));
+      else if (!insertIntoTerminal(insertion.terminalId, insertion.text)) onStatus(t("browser.terminalUnavailable"));
       return;
     }
     if (action === "properties") {
       if (listing && targets.length === 1 && !promptRef.current) {
-        void ask<void>(answer => ({ type: "properties", entry: targets[0], path: entryPath(listing.path, targets[0]), answer }));
+        void ask<void>(answer => ({ type: "properties", entry: targets[0], path: entryPath(listing.path, targets[0]), windowsPaths, answer }));
       }
       return;
     }
@@ -547,18 +552,27 @@ export function FileBrowser({ markedSource, onCompareFile, tab, settings, onSett
     {loading && <p className="empty-state" role="status">{t("browser.loading")}</p>}
     {error && <p className="browser-error" role="alert">{error}</p>}
     {listing && !loading && <div ref={listRef} className={`browser-list${dragOver ? " browser-drop-active" : ""}`} ><table role="grid" aria-multiselectable="true" aria-label={t("browser.listLabel")} style={{ minWidth: widths.name + widths.size + widths.modified }}><colgroup><col /><col style={{ width: widths.size }} /><col style={{ width: widths.modified }} /></colgroup><thead><tr>{([{ column: "name", label: t("browser.column.name") }, { column: "size", label: t("browser.column.size") }, { column: "modified", label: t("browser.column.modified") }] as const).map(header => <th key={header.column} scope="col" aria-sort={sort.column === header.column ? (sort.direction === "asc" ? "ascending" : "descending") : "none"}><button type="button" onClick={() => changeSort(header.column)}>{header.label}{sort.column === header.column && <span aria-hidden="true"> {sort.direction === "asc" ? "▲" : "▼"}</span>}</button><ResizeGrip label={t("browser.columnWidth", { column: header.label })} value={widths[header.column]} measure={() => listRef.current?.querySelectorAll("th")[{ name: 0, size: 1, modified: 2 }[header.column]]?.getBoundingClientRect().width ?? widths[header.column]} min={header.column === "name" ? 100 : header.column === "size" ? 55 : 90} onResize={value => resizeColumn(header.column, value)} onAuto={() => autoColumn(header.column)} /></th>)}</tr></thead><tbody>{sortedEntries.map(entry => <tr key={entry.name} title={modeToRwx(entry.permissions)} onContextMenu={event => { if (busy) return; event.preventDefault(); openContext(entry, event.clientX, event.clientY); }} tabIndex={entry.name === focusName ? 0 : -1} aria-selected={isSelected(current, entry.name)} className={isSelected(current, entry.name) ? "browser-selected" : ""} aria-label={t(isDirectory(entry) ? "browser.entryFolder" : "browser.entryFile", { name: entry.name })}
-      onAuxClick={event => {
-        if (event.button !== 1) return;
-        event.preventDefault();
-        perform("insertPath", entry);
-      }}
       onMouseDown={event => {
-        if (event.button === 1) { event.preventDefault(); return; }
+        middleClickRow.current = null;
+        if (event.target instanceof HTMLInputElement) return;
+        if (event.button === 1) {
+          event.preventDefault();
+          middleClickRow.current = event.currentTarget;
+          return;
+        }
         if (event.button !== 0) return;
         pointerFocus.current = true;
         // Shift+click must not select text; the row then gets the focus from the effect.
         if (event.shiftKey) { event.preventDefault(); focusSelected.current = true; }
       }}
+      onMouseUp={event => {
+        const pressedRow = middleClickRow.current;
+        middleClickRow.current = null;
+        if (event.button === 1 && pressedRow === event.currentTarget && !(event.target instanceof HTMLInputElement)) {
+          perform("insertPath", entry);
+        }
+      }}
+      onMouseLeave={() => { middleClickRow.current = null; }}
       onClick={event => { pointerFocus.current = false; setSelection(event.shiftKey ? selectRange(current, order, entry.name) : event.ctrlKey || event.metaKey ? toggle(current, order, entry.name) : selectSingle(current, order, entry.name)); }}
       onFocus={() => {
         // Mouse: the click decides. Keyboard (Tab): an empty selection selects the row, otherwise only the focus moves.
@@ -586,11 +600,11 @@ export function FileBrowser({ markedSource, onCompareFile, tab, settings, onSett
       ? <InlineRename name={entry.name} file={!isDirectory(entry)} label={t("browser.renameLabel", { name: entry.name })} onDone={value => commitRename(entry, value)} />
       : <span title={entry.name}>{entry.name}</span>}</span></td><td>{isDirectory(entry) ? "—" : formatSize(entry.size)}</td><td>{entry.modified === null ? "—" : new Date(entry.modified * 1000).toLocaleString(currentLocale(), { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", "")}</td></tr>)}</tbody></table>{listing.entries.length === 0 && <p className="empty-state">{t("browser.empty")}</p>}</div>}
     {listing && !loading && multiple && <p className="browser-selection-count" role="status">{t("browser.selectedCount", { count: selectedEntries.length })}</p>}
-    {context && <BrowserContextMenu {...context} editDisabled={!editorReady} transfersDisabled={!writable} insertDisabledTitle={prepareInsertion(targetsFor(context.entry)).reason} renameDisabled={!writable} permissionsDisabled={!permissionsReady || ((context.count ?? 1) > 1 && targetsFor(context.entry).every(entry => entry.kind === "symlink"))} permissionsTitle={permissionsRoute === null && listing?.mode === "local" ? t("browser.unixPermissionsUnavailable") : t("browser.onlySftp")} markedName={markedSource ? markedSource.path.split(/[\\/]/).pop() : undefined} onAnswer={action => { const entry = context.entry; setContext(null); if ((action === "remember" || action === "compare") && tab && listing) onCompareFile?.({ tab, path: childPath(listing.path, entry.name) }, action === "remember"); else if (action === "rename") renameAfterMenu.current = entry; else if (action && action !== "remember" && action !== "compare") perform(action, entry); }} />}
+    {context && <BrowserContextMenu {...context} editDisabled={!editorReady} transfersDisabled={!writable} insertDisabledTitle={prepareInsertion(targetsFor(context.entry)).reason} renameDisabled={!writable} permissionsDisabled={!permissionsReady || ((context.count ?? 1) > 1 && targetsFor(context.entry).every(entry => entry.kind === "symlink"))} permissionsTitle={permissionsRoute === null && listing?.mode === "local" ? t("browser.unixPermissionsUnavailable") : t("browser.onlySftp")} markedName={markedSource ? markedSource.path.split(/[\\/]/).pop() : undefined} onAnswer={action => { const entry = context.entry; setContext(null); if ((action === "remember" || action === "compare") && tab && listing && editorReady) onCompareFile?.({ tab, path: childPath(listing.path, entry.name) }, action === "remember"); else if (action === "rename") renameAfterMenu.current = entry; else if (action && action !== "remember" && action !== "compare") perform(action, entry); }} />}
     {uploadMenu && <UploadMenu {...uploadMenu} onAnswer={choice => { setUploadMenu(null); if (choice) perform(choice); }} />}
     {prompt?.type === "sudo" ? <SecretDialog key={promptSequence} title={t("browser.sudoPasswordTitle", { label: prompt.label })} prompt={{ type: "secret", requestId: 0, kind: "password", label: prompt.label }} onAnswer={prompt.answer} />
       : prompt?.type === "permissions" ? <PermissionsDialog key={promptSequence} entry={prompt.entry} count={prompt.count} anyDir={prompt.anyDir} onAnswer={prompt.answer} />
-      : prompt?.type === "properties" ? <FilePropertiesDialog key={promptSequence} entry={prompt.entry} path={prompt.path} onClose={prompt.answer} />
+      : prompt?.type === "properties" ? <FilePropertiesDialog key={promptSequence} entry={prompt.entry} path={prompt.path} windowsPaths={prompt.windowsPaths} onClose={prompt.answer} />
       : prompt && <FileActionDialog key={promptSequence} prompt={prompt} />}
   </>;
 }
