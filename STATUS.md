@@ -93,9 +93,10 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.10` angelegt,
   Anhänge geprüft. Enthält zusätzlich #52 (PowerShell-LTS-MSIX für Admin-Tabs; nicht mit installiertem LTS-Paket geprüft)
   und #53 (doppelter Doppelpunkt bei Windows-Laufwerken). Pakete in `../werkterm-release-1.3.10`. Kandidat für 1.4.0.
-  Offen: Handprüfung #53 und Admin-Tab PowerShell 7 (Gegenprobe #52); 1.3.9 auf GitHub und Server entfernen (nach
-  Freigabe; Hinweise in #35, #48, #49 und #50 verweisen auf test-1.3.9).
-- Testbuild 1.3.9 (Branch test/1.3.9 = main bis 23287fb plus Versionscommit 9741f85, Run 46501226233, 2026-11-30, alle
+  Nutzer bestätigt (2026-11-30): 1.3.10 geprüft, alles in Ordnung. Offen: Rückmeldung zu #35 und #48, Server-Ordner
+  `downloads/1.3.9` entfernen und sperren (Nutzer). Hinweise in #35, #48, #49 und #50 verweisen auf test-1.3.10.
+- Testbuild 1.3.9 (abgelöst durch 1.3.10; Pre-release, Tag und Branch am 2026-11-30 auf GitHub gelöscht, war 9741f85;
+  Branch test/1.3.9 = main bis 23287fb plus Versionscommit 9741f85, Run 46501226233, 2026-11-30, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.9` angelegt, Anhänge
   geprüft. Enthält zusätzlich #50 (WSL-Dateibrowser auf Windows-Laufwerken; Auflistung live in zwei Distributionen
@@ -103,7 +104,7 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Handprüfung #50 im WSL-Tab (Ubuntu) unter `/mnt/c` bestanden (Nutzer, 2026-11-30): Editor speichert die richtige
   Datei, LF erhalten; Ordnervergleich rekursiv und Inhaltsvergleich in beiden Richtungen. Offen: Rückmeldung zu #35 und #48. Server-Ordner
   `downloads/1.3.8` entfernt und 1.3.8 gesperrt (Nutzer, 2026-11-30). Nicht geprüft: WSL1, virtiofs, Docker-Desktop-Integration.
-  Nebenbefund Symlinks: #51. Hinweise in #35, #48 und #49 verweisen auf test-1.3.9.
+  Nebenbefund Symlinks: #51.
 - Testbuild 1.3.8 (abgelöst durch 1.3.9; Pre-release, Tag und Branch am 2026-11-30 auf GitHub gelöscht, war afb08b7;
   Branch test/1.3.8 = main bis 4e914c5 plus Versionscommit afb08b7, Run 46475302611, 2026-11-30, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
