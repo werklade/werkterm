@@ -1216,6 +1216,8 @@
   "error.SSH_IDS_EXHAUSTED": "No SSH session numbers left",
   "error.SSH_TERMINAL_CLOSED": "SSH terminal closed during connection setup",
   "error.SFTP_OPEN_TIMEOUT": "Opening the SFTP channel timed out",
+  "error.SFTP_RESOLVE_FAILED": "Path {path} could not be resolved",
+  "error.SFTP_LIST_FAILED": "Folder {path} could not be read",
   "error.SSH_UNKNOWN_SESSION": "Unknown SSH session: {id}",
   "error.INVALID_PATH": "Invalid path",
   "error.SSH_EXEC_OPEN_TIMEOUT": "Opening the exec channel timed out",

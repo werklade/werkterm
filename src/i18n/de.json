@@ -1216,6 +1216,8 @@
   "error.SSH_IDS_EXHAUSTED": "SSH-Sitzungsnummern ausgeschöpft",
   "error.SSH_TERMINAL_CLOSED": "SSH-Terminal während des Verbindungsaufbaus geschlossen",
   "error.SFTP_OPEN_TIMEOUT": "Zeitüberschreitung beim Öffnen des SFTP-Kanals",
+  "error.SFTP_RESOLVE_FAILED": "Pfad {path} konnte nicht aufgelöst werden",
+  "error.SFTP_LIST_FAILED": "Ordner {path} konnte nicht gelesen werden",
   "error.SSH_UNKNOWN_SESSION": "Unbekannte SSH-Sitzung: {id}",
   "error.INVALID_PATH": "Ungültiger Pfad",
   "error.SSH_EXEC_OPEN_TIMEOUT": "Zeitüberschreitung beim Öffnen des Exec-Kanals",

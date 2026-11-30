@@ -9,6 +9,7 @@ pub use actions::TransferProgress;
 use crate::ui_error::{UiError, code_of, ui_code, ui_err};
 use russh::{ChannelMsg, ChannelWriteHalf, Disconnect, client, keys};
 use russh_sftp::client::SftpSession;
+use russh_sftp::{client::error::Error as SftpError, protocol::StatusCode};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -18,7 +19,7 @@ use std::{
     str::FromStr,
     sync::{
         Arc,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::Duration,
 };
@@ -291,6 +292,8 @@ struct Session {
     writer: Arc<ChannelWriteHalf<client::Msg>>,
     sftp: std::sync::OnceLock<Arc<SftpSession>>,
     sudo_sftp: Mutex<Option<Arc<SftpSession>>>,
+    /// A listing has succeeded (normal or sudo); from then on a failure is not retried.
+    sftp_listed: AtomicBool,
     stop: Mutex<Option<oneshot::Sender<()>>>,
     done: tokio::sync::Notify,
     finished: std::sync::atomic::AtomicBool,
@@ -609,6 +612,23 @@ async fn reply(channel: &mut russh::Channel<client::Msg>) -> Result<(), String> 
 fn ssh_error(error: impl std::fmt::Display) -> String {
     UiError::new("SSH_FAILED").detail(error).into()
 }
+fn sftp_listing_detail(error: &SftpError) -> String {
+    if let SftpError::Status(status) = error {
+        let code = status.status_code.to_string();
+        let message = &status.error_message;
+        if message.is_empty() || message.eq_ignore_ascii_case(&code) {
+            return code;
+        }
+    }
+    error.to_string()
+}
+
+fn retry_sftp_listing(error: &SftpError, listed: bool, retried: bool) -> bool {
+    !listed
+        && !retried
+        && matches!(error, SftpError::Status(status) if status.status_code == StatusCode::Failure)
+}
+
 /// Prefixes an error of a jump host hop; the frontend translates the nested error.
 fn jump_error(name: &str, error: String) -> String {
     UiError::new("SSH_JUMP_HOST")
@@ -1272,6 +1292,7 @@ impl SshManager {
             writer: Arc::new(writer),
             sftp: std::sync::OnceLock::new(),
             sudo_sftp: Mutex::new(None),
+            sftp_listed: AtomicBool::new(false),
             stop: Mutex::new(Some(stop)),
             done: tokio::sync::Notify::new(),
             finished: std::sync::atomic::AtomicBool::new(false),
@@ -1612,12 +1633,45 @@ impl SshManager {
         let sudo = elevated.is_some();
         let active_sftp = elevated.or_else(|| session.sftp.get().cloned());
         let (path, mode, mut entries) = if let Some(sftp) = active_sftp {
-            let path = sftp
-                .canonicalize(if home { "." } else { &path })
-                .await
-                .map_err(ssh_error)?;
+            let list = || async {
+                let resolved = sftp
+                    .canonicalize(if home { "." } else { &path })
+                    .await
+                    .map_err(|error| {
+                        (
+                            ui_err("SFTP_RESOLVE_FAILED")
+                                .arg("path", if home { "~" } else { &path }),
+                            error,
+                        )
+                    })?;
+                let entries = sftp
+                    .read_dir(resolved.clone())
+                    .await
+                    .map_err(|error| (ui_err("SFTP_LIST_FAILED").arg("path", &resolved), error))?;
+                Ok::<_, (UiError, SftpError)>((resolved, entries))
+            };
+            // Snapshot: a parallel listing that succeeds meanwhile must not cancel this retry.
+            let listed = session.sftp_listed.load(Ordering::Acquire);
+            let mut retried = false;
+            let (path, directory) = loop {
+                match list().await {
+                    Ok(listing) => break listing,
+                    Err((ui_error, error)) => {
+                        if retry_sftp_listing(&error, listed, retried) {
+                            tokio::time::sleep(Duration::from_millis(300)).await;
+                            if !session.monitor_closed.load(Ordering::Acquire)
+                                && !session.handle.is_closed()
+                            {
+                                retried = true;
+                                continue;
+                            }
+                        }
+                        return Err(ui_error.detail(sftp_listing_detail(&error)).into());
+                    }
+                }
+            };
             let mut entries = Vec::new();
-            for entry in sftp.read_dir(path.clone()).await.map_err(ssh_error)? {
+            for entry in directory {
                 let name = entry.file_name();
                 if name == "." || name == ".." {
                     continue;
@@ -1650,6 +1704,7 @@ impl SshManager {
                     target_is_dir,
                 });
             }
+            session.sftp_listed.store(true, Ordering::Release);
             (path, "sftp", entries)
         } else {
             let canonical = exec(
@@ -1794,6 +1849,52 @@ async fn check_bash(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sftp_status(status_code: StatusCode, message: &str) -> SftpError {
+        SftpError::Status(russh_sftp::protocol::Status {
+            id: 0,
+            status_code,
+            error_message: message.into(),
+            language_tag: String::new(),
+        })
+    }
+
+    #[test]
+    fn sftp_listing_detail_preserves_distinct_messages() {
+        for (message, expected) in [
+            ("", "Failure"),
+            ("Failure", "Failure"),
+            ("fAiLuRe", "Failure"),
+            ("server busy", "Failure: server busy"),
+        ] {
+            assert_eq!(
+                sftp_listing_detail(&sftp_status(StatusCode::Failure, message)),
+                expected
+            );
+        }
+        assert_eq!(sftp_listing_detail(&SftpError::Timeout), "Timeout");
+        assert_eq!(
+            sftp_listing_detail(&SftpError::IO("closed".into())),
+            "I/O: closed"
+        );
+    }
+
+    #[test]
+    fn sftp_listing_retries_only_initial_failure() {
+        let failure = sftp_status(StatusCode::Failure, "");
+        assert!(retry_sftp_listing(&failure, false, false));
+        assert!(!retry_sftp_listing(&failure, true, false));
+        assert!(!retry_sftp_listing(&failure, false, true));
+        for error in [
+            sftp_status(StatusCode::PermissionDenied, "Failure"),
+            sftp_status(StatusCode::NoSuchFile, ""),
+            SftpError::IO("Failure".into()),
+            SftpError::Timeout,
+        ] {
+            assert!(!retry_sftp_listing(&error, false, false));
+        }
+    }
+
     #[test]
     fn bash_version_detection() {
         for output in [
