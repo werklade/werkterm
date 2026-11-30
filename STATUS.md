@@ -90,9 +90,8 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.8` angelegt, Anhänge
   geprüft. Enthält zusätzlich #49 und #35. Pakete in `../werkterm-release-1.3.8`. Nutzer bestätigt (2026-11-30):
-  Version und Kanal stehen im Fenstertitel, Kanalwechsel in den Einstellungen wirkt sofort; Server-Ordner
-  `downloads/1.3.7` entfernt. Offen: Titel nach Sprachwechsel und unter Wayland, Rückmeldung zu #35 und #48,
-  Sperreintrag für 1.3.7 bestätigen.
+  Version und Kanal stehen im Fenstertitel (Windows MSI, Linux .deb und AppImage), Kanalwechsel in den Einstellungen wirkt sofort; Server-Ordner
+  `downloads/1.3.7` entfernt und 1.3.7 gesperrt. Offen: Titel nach Sprachwechsel und unter Wayland, Rückmeldung zu #35 und #48.
   Hinweis in #48 verweist auf test-1.3.8.
 - Testbuild 1.3.7 (abgelöst durch 1.3.8; Pre-release, Tag und Branch am 2026-11-30 auf GitHub gelöscht, war d08a27e;
   Branch test/1.3.7 = main bis cd85142 plus Versionscommit, Run 46461535154, 2026-11-30, alle Jobs
