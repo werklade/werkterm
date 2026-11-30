@@ -90,17 +90,18 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.9` angelegt, Anhänge
   geprüft. Enthält zusätzlich #50 (WSL-Dateibrowser auf Windows-Laufwerken; Auflistung live in zwei Distributionen
-  geprüft). Pakete in `../werkterm-release-1.3.9`. Offen: Handprüfung #50 in der App (Browser, Editor speichern,
-  Ordnervergleich); nicht geprüft: WSL1, virtiofs, Docker-Desktop-Integration. Nebenbefund Symlinks: #51. 1.3.8 auf
-  GitHub und Server entfernen (nach Freigabe; Hinweise in #35, #48 und #49 verweisen auf test-1.3.8).
-- Testbuild 1.3.8 (Branch test/1.3.8 = main bis 4e914c5 plus Versionscommit afb08b7, Run 46475302611, 2026-11-30, alle
+  geprüft). Pakete in `../werkterm-release-1.3.9`. Nutzer bestätigt (2026-11-30): Verzeichnisse und Dateien lesend ok.
+  Offen: Speichern einer Datei unter `/mnt/c` im Editor (nicht getestet), Rückmeldung zu #35 und #48, Server-Ordner
+  `downloads/1.3.8` entfernen und sperren (Nutzer). Nicht geprüft: WSL1, virtiofs, Docker-Desktop-Integration.
+  Nebenbefund Symlinks: #51. Hinweise in #35, #48 und #49 verweisen auf test-1.3.9.
+- Testbuild 1.3.8 (abgelöst durch 1.3.9; Pre-release, Tag und Branch am 2026-11-30 auf GitHub gelöscht, war afb08b7;
+  Branch test/1.3.8 = main bis 4e914c5 plus Versionscommit afb08b7, Run 46475302611, 2026-11-30, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.8` angelegt, Anhänge
   geprüft. Enthält zusätzlich #49 und #35. Pakete in `../werkterm-release-1.3.8`. Nutzer bestätigt (2026-11-30):
   Version und Kanal stehen im Fenstertitel (Windows MSI; Linux .deb und AppImage, Cinnamon X11), Kanalwechsel in den
   Einstellungen wirkt sofort; in der Wayland-Sitzung Titel, Kanal- und Sprachwechsel ok. Server-Ordner
   `downloads/1.3.7` entfernt und 1.3.7 gesperrt. Offen: Rückmeldung zu #35 und #48.
-  Hinweis in #48 verweist auf test-1.3.8.
 - Testbuild 1.3.7 (abgelöst durch 1.3.8; Pre-release, Tag und Branch am 2026-11-30 auf GitHub gelöscht, war d08a27e;
   Branch test/1.3.7 = main bis cd85142 plus Versionscommit, Run 46461535154, 2026-11-30, alle Jobs
   grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
