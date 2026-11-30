@@ -77,7 +77,7 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   #4067 – der DOM-Renderer schneidet jede Zeile ab, DejaVu Sans Mono zeichnet `_` unter die Zelle. Fix auf `main`
   (Zeilen dürfen nach unten überstehen, `src/App.css`); vom Tester mit 1.3.1 bestätigt, geschlossen.
 - #36 (OSC-7-Einzeiler nur nach Bash-Abfrage) und #37 (richtige Option in der Meldung): vom Tester mit 1.3.1
-  bestätigt, geschlossen; ausgeliefert mit dem nächsten Release. #8 bleibt auf „In review“ (AlmaLinux/Appliance-Probe offen).
+  bestätigt, geschlossen; ausgeliefert mit dem nächsten Release. #8 am 2026-11-30 vom Nutzer bestätigt und geschlossen.
 - #38 (AppImage: lokale Shells erben `LD_LIBRARY_PATH` usw. des AppImage-Starters, `findmnt`/`eza` scheitern unter
   CachyOS): Fix auf `main` in `src-tauri/src/child_env.rs` – Kindprozesse bekommen die Umgebung ohne AppImage-Einträge,
   eigene Einträge bleiben in ihrer Reihenfolge; auch für entpackte AppImages. Unit-Tests plus Test mit echtem
@@ -94,7 +94,8 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Anhänge geprüft. Enthält zusätzlich #52 (PowerShell-LTS-MSIX für Admin-Tabs; nicht mit installiertem LTS-Paket geprüft)
   und #53 (doppelter Doppelpunkt bei Windows-Laufwerken). Pakete in `../werkterm-release-1.3.10`. Kandidat für 1.4.0.
   Nutzer bestätigt (2026-11-30): 1.3.10 geprüft, alles in Ordnung. Server-Ordner `downloads/1.3.9` entfernt und
-  1.3.9 gesperrt (Nutzer, 2026-11-30). 1.4.0 wartet auf die Rückmeldung zu #48; offen auch #35. Hinweise in #35, #48, #49 und #50 verweisen auf test-1.3.10.
+  1.3.9 gesperrt (Nutzer, 2026-11-30). #8, #38, #42 und #45 vom Nutzer bestätigt und
+  geschlossen (Milestone 1.4.0). 1.4.0 wartet auf die Rückmeldung zu #48; offen auch #35. Hinweise in #35, #48, #49 und #50 verweisen auf test-1.3.10.
 - Testbuild 1.3.9 (abgelöst durch 1.3.10; Pre-release, Tag und Branch am 2026-11-30 auf GitHub gelöscht, war 9741f85;
   Branch test/1.3.9 = main bis 23287fb plus Versionscommit 9741f85, Run 46501226233, 2026-11-30, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
@@ -210,7 +211,7 @@ Hier nur, was nicht öffentlich geführt wird:
   Design bei Aktivität (< 1 s). Zeichnen und Abgangsphase ohne automatische Tests.
 - Im Meilenstein 1.1.0 ist nur noch #22 offen (ausgeliefert, wartet auf Bestätigung).
 - #22 (Meldung ohne grafische Sitzung): in WSL geprüft, geschlossen.
-- #8 OSC-7-Echo: Fix in 1.1.0 (Bash 5.2 geprüft), Test mit Bash 4.4/5.1 offen; zurückgestellt, `prio:P3`.
+- #8 OSC-7-Echo: geschlossen (2026-11-30, Nutzer bestätigt), ausgeliefert mit 1.4.0.
 - nouveau unter Wayland ungetestet.
 - Testkanal: Versionen 1.0.1–1.0.3 sind vergeben; ihre Branches sind nach dem Release 1.1.0 gelöscht. Regel: Nach
   einem Stable-Release fallen ältere Test-Builds weg, von Tests bleibt nur der neueste; Stable-Releases bleiben immer.
