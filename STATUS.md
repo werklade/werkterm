@@ -88,8 +88,13 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Branch test/1.3.1 gelöscht, Server-Ordner `downloads/1.3.1` entfernt und gesperrt (2026-11-24).
 - Testbuild 1.3.2: abgelöst durch 1.3.3; Branch test/1.3.2 gelöscht (2026-11-24), Server-Ordner `downloads/1.3.2`
   entfernen und sperren steht noch aus (Nutzer, Betriebshandbuch Abschnitt 4).
-- Auf `main`, noch in keinem Testbuild: #52 (PowerShell-LTS-MSIX für Admin-Tabs; nicht mit installiertem LTS-Paket
-  geprüft) und #53 (doppelter Doppelpunkt bei Windows-Laufwerken). Tests Windows und Linux grün, Reviews ohne Befund.
+- Testbuild 1.3.10 (Branch test/1.3.10 = main bis 4e182ce plus Versionscommit 70d9b52, Run 46513173753, 2026-11-30, alle
+  Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
+  byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.10` angelegt,
+  Anhänge geprüft. Enthält zusätzlich #52 (PowerShell-LTS-MSIX für Admin-Tabs; nicht mit installiertem LTS-Paket geprüft)
+  und #53 (doppelter Doppelpunkt bei Windows-Laufwerken). Pakete in `../werkterm-release-1.3.10`. Kandidat für 1.4.0.
+  Offen: Handprüfung #53 und Admin-Tab PowerShell 7 (Gegenprobe #52); 1.3.9 auf GitHub und Server entfernen (nach
+  Freigabe; Hinweise in #35, #48, #49 und #50 verweisen auf test-1.3.9).
 - Testbuild 1.3.9 (Branch test/1.3.9 = main bis 23287fb plus Versionscommit 9741f85, Run 46501226233, 2026-11-30, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.9` angelegt, Anhänge
