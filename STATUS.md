@@ -80,6 +80,11 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Branch test/1.3.1 gelöscht, Server-Ordner `downloads/1.3.1` entfernt und gesperrt (2026-11-24).
 - Testbuild 1.3.2: abgelöst durch 1.3.3; Branch test/1.3.2 gelöscht (2026-11-24), Server-Ordner `downloads/1.3.2`
   entfernen und sperren steht noch aus (Nutzer, Betriebshandbuch Abschnitt 4).
+- Testbuild 1.3.7 (Branch test/1.3.7 = main bis cd85142 plus Versionscommit, Run 46461535154, 2026-11-30, alle Jobs
+  grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
+  byte-gleich, AppImage/EXE/MSI samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.7`
+  angelegt, Anhänge geprüft. Enthält zusätzlich #48. Pakete in `../werkterm-release-1.3.7`. Offen: Rückmeldung zu #48,
+  Handprüfung in der App; Server-Ordner `downloads/1.3.6` entfernen und sperren (Nutzer), Branch test/1.3.6 löschen.
 - Testbuild 1.3.6 (Branch test/1.3.6 = main bis 8f5668e plus Versionscommit, Run 46301182416, 2026-11-29, alle Jobs
   grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json 1.3.6, SHA256SUMS
   byte-gleich mit dem Artefakt). Enthält #44 (PowerShell 7 aus MSIX als Administrator) und #45 (Pfad kopieren/einfügen,
