@@ -84,8 +84,8 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, AppImage/EXE/MSI samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.7`
   angelegt, Anhänge geprüft. Enthält zusätzlich #48. Pakete in `../werkterm-release-1.3.7`. Offen: Rückmeldung zu #48,
-  Handprüfung in der App; Server-Ordner `downloads/1.3.6` entfernen und sperren (Nutzer), Branch test/1.3.6 löschen.
-- Testbuild 1.3.6 (Branch test/1.3.6 = main bis 8f5668e plus Versionscommit, Run 46301182416, 2026-11-29, alle Jobs
+  Handprüfung in der App; Server-Ordner `downloads/1.3.6` entfernen und 1.3.5/1.3.6 sperren (Nutzer).
+- Testbuild 1.3.6 (abgelöst durch 1.3.7; Pre-release, Tag und Branch am 2026-11-30 auf GitHub gelöscht, war abd629f; Branch test/1.3.6 = main bis 8f5668e plus Versionscommit, Run 46301182416, 2026-11-29, alle Jobs
   grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json 1.3.6, SHA256SUMS
   byte-gleich mit dem Artefakt). Enthält #44 (PowerShell 7 aus MSIX als Administrator) und #45 (Pfad kopieren/einfügen,
   Eigenschaften). Pakete und Pre-release-Text in `../werkterm-release-1.3.6`. Offen: Handprüfung MSIX-pwsh-Admin-Tab,
