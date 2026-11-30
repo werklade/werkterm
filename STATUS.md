@@ -1,6 +1,6 @@
 # STATUS – Werkterm
 
-Stand: 2026-11-24
+Stand: 2026-11-30
 
 Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 
@@ -41,6 +41,10 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   für Fehler und Funktionswünsche auf GitHub.
 
 ## In Arbeit
+- #48 (Tab-Leiste: schrumpfende Tabs, Pfeile, Mausrad, Tab-Liste; Variante B vom Nutzer abgenommen): auf `main`
+  (2026-11-30). Reviews durch Codex und code-reviewer eingearbeitet; Komponente auf einer Testseite in Edge und
+  WebKitGTK 2.52 gemessen, Vitest und Build grün. Offen: Handprüfung in der App im nächsten Testbuild (Fokus zurück
+  ins Terminal, Touchpad, Oberflächengröße). Mindestbreite 120 statt 96 px, weil der Titel sonst unlesbar war.
 - #41, #39, #12: vom Nutzer im Testbuild 1.3.4 bestätigt, Issues am 2026-11-28 geschlossen; kommen mit 1.4.0.
 - #42 (Rückfrage vor dem Speichern einer Server-Datei): auf `main` (2026-11-28), Vitest und Rust-Tests grün, Review
   durch Codex und code-reviewer eingearbeitet (Enter auf „Abbrechen“ speichert nicht; sudo-Zeile kommt vom Backend je
