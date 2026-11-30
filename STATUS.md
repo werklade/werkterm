@@ -95,7 +95,8 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.9` angelegt, Anhänge
   geprüft. Enthält zusätzlich #50 (WSL-Dateibrowser auf Windows-Laufwerken; Auflistung live in zwei Distributionen
   geprüft). Pakete in `../werkterm-release-1.3.9`. Nutzer bestätigt (2026-11-30): Verzeichnisse und Dateien lesend ok.
-  Offen: Speichern einer Datei unter `/mnt/c` im Editor (nicht getestet), Rückmeldung zu #35 und #48. Server-Ordner
+  Handprüfung #50 im WSL-Tab (Ubuntu) unter `/mnt/c` bestanden (Nutzer, 2026-11-30): Editor speichert die richtige
+  Datei, LF erhalten; Ordnervergleich rekursiv und Inhaltsvergleich in beiden Richtungen. Offen: Rückmeldung zu #35 und #48. Server-Ordner
   `downloads/1.3.8` entfernt und 1.3.8 gesperrt (Nutzer, 2026-11-30). Nicht geprüft: WSL1, virtiofs, Docker-Desktop-Integration.
   Nebenbefund Symlinks: #51. Hinweise in #35, #48 und #49 verweisen auf test-1.3.9.
 - Testbuild 1.3.8 (abgelöst durch 1.3.9; Pre-release, Tag und Branch am 2026-11-30 auf GitHub gelöscht, war afb08b7;
