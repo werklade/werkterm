@@ -42,7 +42,7 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 
 ## In Arbeit
 - #49 (Version und wirksamer Update-Kanal im Fenstertitel): auf `main` (2026-11-30), Vitest, Build und Clippy grün,
-  Reviews durch Codex und code-reviewer. Nicht in 1.3.7 enthalten. Offen: Titel in der App (Windows und Linux) im
+  Reviews durch Codex und code-reviewer. In Testbuild 1.3.8 enthalten. Offen: Titel in der App (Windows und Linux) im
   nächsten Testbuild ansehen.
 - #48 (Tab-Leiste: schrumpfende Tabs, Pfeile, Mausrad, Tab-Liste; Variante B vom Nutzer abgenommen): auf `main`
   (2026-11-30). Reviews durch Codex und code-reviewer eingearbeitet; Komponente auf einer Testseite in Edge und
@@ -86,6 +86,12 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Branch test/1.3.1 gelöscht, Server-Ordner `downloads/1.3.1` entfernt und gesperrt (2026-11-24).
 - Testbuild 1.3.2: abgelöst durch 1.3.3; Branch test/1.3.2 gelöscht (2026-11-24), Server-Ordner `downloads/1.3.2`
   entfernen und sperren steht noch aus (Nutzer, Betriebshandbuch Abschnitt 4).
+- Testbuild 1.3.8 (Branch test/1.3.8 = main bis 4e914c5 plus Versionscommit afb08b7, Run 46475302611, 2026-11-30, alle
+  Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
+  byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.8` angelegt, Anhänge
+  geprüft. Enthält zusätzlich #49 und #35. Pakete in `../werkterm-release-1.3.8`. Offen: Fenstertitel unter Windows und
+  Wayland ansehen, Rückmeldung zu #35 und #48; 1.3.7 auf GitHub und Server entfernen (nach Freigabe; Hinweis in #48
+  verweist noch auf test-1.3.7).
 - Testbuild 1.3.7 (Branch test/1.3.7 = main bis cd85142 plus Versionscommit, Run 46461535154, 2026-11-30, alle Jobs
   grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, AppImage/EXE/MSI samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.7`
