@@ -59,7 +59,7 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   bildet den Pfad unter WindowsApps selbst und prüft streng; Menü-Vorprüfung überspringt nur den für normale Prozesse
   unlesbaren Ordner WindowsApps; Trust-Label-SIDs S-1-19-512/1024-4096/8192 als Schreiber zulässig. Review eingearbeitet
   (Version aus dem Ordnernamen statt aus dem Alias-Ziel). Nutzer bestätigt mit 1.3.9 (MSI,
-  2026-11-30): UAC kommt, Tab ist erhöht (Abfrage per Gruppe `Administratoren` = True), Start in System32, OSC 7 folgt.
+  2026-11-30): UAC kommt, Tab ist erhöht (Abfrage per Gruppe `Administratoren` = True), Start in System32 (auch im Dateibrowser).
   LTS-Paketfamilie `Microsoft.PowerShell-LTS` wird nicht erkannt: #52. Alias wird nur genutzt, wenn kein anderes
   pwsh.exe gefunden wird. MSI von PowerShell 7 gibt es nur noch bis 7.6; dieser Weg ist nicht von Hand geprüft.
 - #19/#40 (PowerShell/cmd als Administrator): auf `main` (2026-11-28). Eigener Helfer `werkterm-elevate.exe` (Crate
