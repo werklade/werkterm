@@ -86,6 +86,9 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Branch test/1.3.1 gelöscht, Server-Ordner `downloads/1.3.1` entfernt und gesperrt (2026-11-24).
 - Testbuild 1.3.2: abgelöst durch 1.3.3; Branch test/1.3.2 gelöscht (2026-11-24), Server-Ordner `downloads/1.3.2`
   entfernen und sperren steht noch aus (Nutzer, Betriebshandbuch Abschnitt 4).
+- Auf `main`, noch in keinem Testbuild: #50 (WSL-Dateibrowser auf Windows-Laufwerken). Automatisch geprüft unter Windows
+  und Linux, Auflistung live in zwei Distributionen; Handprüfung in der App (Browser, Editor speichern, Ordnervergleich)
+  offen. Nicht geprüft: WSL1, virtiofs, Docker-Desktop-Integration. Nebenbefund Symlinks: #51.
 - Testbuild 1.3.8 (Branch test/1.3.8 = main bis 4e914c5 plus Versionscommit afb08b7, Run 46475302611, 2026-11-30, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.8` angelegt, Anhänge

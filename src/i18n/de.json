@@ -769,7 +769,7 @@
   "folderDiff.searchPlaceholder": "Name suchen…",
   "folderDiff.files.one": "{count} Datei",
   "folderDiff.files.other": "{count} Dateien",
-  "folderDiff.truncated": "gekürzt (max. {max} Einträge / Tiefe 64); fehlende Einträge sind unbestätigt",
+  "folderDiff.truncated": "gekürzt (max. {max} Einträge / Tiefe 64 oder Ordner ohne Zugriff); fehlende Einträge sind unbestätigt",
   "folderDiff.limited": "2-GB-Grenze überschritten: nur Größe/Zeit verglichen",
   "folderDiff.timeHint": "Zeitstempel unterschiedlich; Inhalt entscheidet",
   "folderDiff.result.same": "gleich",

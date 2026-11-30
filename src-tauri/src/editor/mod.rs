@@ -517,16 +517,21 @@ pub async fn editor_open_local(
     path: String,
     wsl_distro: Option<String>,
 ) -> Result<EditorDocument, String> {
-    let local_path = match wsl_distro {
-        Some(distro) => {
-            if !cfg!(windows) {
-                return Err(ui_err("WSL_WINDOWS_ONLY").into());
+    let (path, local_path) = tauri::async_runtime::spawn_blocking(move || {
+        let local_path = match wsl_distro {
+            Some(distro) => {
+                if !cfg!(windows) {
+                    return Err(ui_err("WSL_WINDOWS_ONLY").into());
+                }
+                crate::local_fs::wsl_local_path(&distro, &path)?
             }
-            crate::local_fs::wsl_unc_path(&distro, &path)?
-        }
-        None => PathBuf::from(&path),
-    };
-    let local_path = local_path.canonicalize().map_err(io_error)?;
+            None => PathBuf::from(&path),
+        };
+        let local_path = local_path.canonicalize().map_err(io_error)?;
+        Ok::<_, String>((path, local_path))
+    })
+    .await
+    .map_err(io_error)??;
     let mut docs = docs.documents.lock().await;
     let doc_id = next_id(&mut docs)?;
     let mut entry = DocumentEntry {

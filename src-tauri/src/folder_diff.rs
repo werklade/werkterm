@@ -1,5 +1,5 @@
 use crate::ui_error::{UiError, code_of, ui_err};
-use crate::{local_fs::wsl_unc_path, ssh::SshManager};
+use crate::{local_fs::wsl_local_path, ssh::SshManager};
 use russh_sftp::{
     client::{RawSftpSession, SftpSession, error::Error as SftpError},
     protocol::StatusCode,
@@ -9,7 +9,7 @@ use std::{
     collections::HashMap,
     fs,
     io::Read,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -71,10 +71,19 @@ fn check(cancel: &AtomicBool) -> Result<(), String> {
 impl Source {
     fn local(&self) -> Result<PathBuf, String> {
         match &self.wsl_distro {
-            Some(d) if cfg!(windows) => wsl_unc_path(d, &self.path),
+            Some(d) if cfg!(windows) => wsl_local_path(d, &self.path),
             Some(_) => Err(ui_err("WSL_WINDOWS_ONLY").into()),
             None => Ok(PathBuf::from(&self.path)),
         }
+    }
+    async fn local_root(&self) -> Result<Option<PathBuf>, String> {
+        if self.session_id.is_some() {
+            return Ok(None);
+        }
+        let source = self.clone();
+        tauri::async_runtime::spawn_blocking(move || source.local().map(Some))
+            .await
+            .map_err(err)?
     }
     async fn sftp(&self, ssh: &SshManager) -> Result<Option<Arc<SftpSession>>, String> {
         match self.session_id {
@@ -97,21 +106,31 @@ impl Source {
     }
 }
 fn local_list(
-    source: &Source,
+    root: &Path,
+    wsl: bool,
     recursive: bool,
     cancel: &AtomicBool,
     limit: usize,
     depth_limit: usize,
 ) -> Result<Listing, String> {
-    let root = source.local()?;
-    if !fs::symlink_metadata(&root).map_err(err)?.is_dir() {
+    if !fs::symlink_metadata(root).map_err(err)?.is_dir() {
         return Err(ui_err("FOLDER_DIFF_NOT_DIR").into());
     }
     let mut result = Listing::default();
     let mut stack = vec![(PathBuf::new(), 0)];
     while let Some((relative, depth)) = stack.pop() {
         check(cancel)?;
-        for item in fs::read_dir(root.join(&relative)).map_err(err)? {
+        let items = match fs::read_dir(root.join(&relative)) {
+            Ok(items) => items,
+            Err(error)
+                if wsl && depth > 0 && error.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                result.truncated = true;
+                continue;
+            }
+            Err(error) => return Err(err(error)),
+        };
+        for item in items {
             check(cancel)?;
             if result.entries.len() >= limit {
                 result.truncated = true;
@@ -119,7 +138,10 @@ fn local_list(
             }
             let item = item.map_err(err)?;
             let path = relative.join(item.file_name());
-            let meta = fs::symlink_metadata(item.path()).map_err(err)?;
+            // Windows denies opening drive mounts in the WSL share (/mnt/c); the listing itself has the data.
+            let meta = fs::symlink_metadata(item.path())
+                .or_else(|error| if wsl { item.metadata() } else { Err(error) })
+                .map_err(err)?;
             let kind = if meta.is_symlink() {
                 "symlink"
             } else if meta.is_dir() {
@@ -156,18 +178,20 @@ fn local_list(
 }
 async fn list(
     source: &Source,
+    local_root: Option<PathBuf>,
     sftp: Option<&RawSftpSession>,
     recursive: bool,
     cancel: Arc<AtomicBool>,
 ) -> Result<Listing, String> {
-    let Some(sftp) = sftp else {
-        let source = source.clone();
+    if let Some(root) = local_root {
+        let wsl = source.wsl_distro.is_some();
         return tauri::async_runtime::spawn_blocking(move || {
-            local_list(&source, recursive, &cancel, MAX_ENTRIES, MAX_DEPTH)
+            local_list(&root, wsl, recursive, &cancel, MAX_ENTRIES, MAX_DEPTH)
         })
         .await
         .map_err(err)?;
-    };
+    }
+    let sftp = sftp.ok_or_else(|| err("Missing folder diff source"))?;
     let root = sftp.lstat(source.path.clone()).await.map_err(err)?.attrs;
     if root.is_symlink() || !root.is_dir() {
         return Err(ui_err("FOLDER_DIFF_NOT_DIR").into());
@@ -248,6 +272,7 @@ async fn list(
 
 async fn list_source(
     source: &Source,
+    local_root: Option<PathBuf>,
     ssh: &SshManager,
     recursive: bool,
     cancel: Arc<AtomicBool>,
@@ -258,14 +283,19 @@ async fn list_source(
     } else {
         None
     };
-    list(source, remote.as_ref(), recursive, cancel).await
+    list(source, local_root, remote.as_ref(), recursive, cancel).await
 }
 
 enum Reader {
     Local(fs::File),
     Remote(Box<russh_sftp::client::fs::File>),
 }
-async fn reader(source: &Source, sftp: Option<&SftpSession>, path: &str) -> Result<Reader, String> {
+async fn reader(
+    source: &Source,
+    local_root: Option<&Path>,
+    sftp: Option<&SftpSession>,
+    path: &str,
+) -> Result<Reader, String> {
     if let Some(sftp) = sftp {
         let path = source.remote_path(path);
         if !sftp
@@ -280,11 +310,17 @@ async fn reader(source: &Source, sftp: Option<&SftpSession>, path: &str) -> Resu
             sftp.open(path).await.map_err(err)?,
         )))
     } else {
-        let path = source.local()?.join(path);
-        if !fs::symlink_metadata(&path).map_err(err)?.is_file() {
+        let mut local_path = local_root
+            .ok_or_else(|| err("Missing folder diff source"))?
+            .to_path_buf();
+        // Entry paths use forward slashes, including on Windows.
+        for component in path.split('/') {
+            local_path.push(component);
+        }
+        if !fs::symlink_metadata(&local_path).map_err(err)?.is_file() {
             return Err(ui_err("FOLDER_DIFF_TYPE_CHANGED").into());
         }
-        Ok(Reader::Local(fs::File::open(path).map_err(err)?))
+        Ok(Reader::Local(fs::File::open(local_path).map_err(err)?))
     }
 }
 impl Reader {
@@ -374,7 +410,11 @@ pub async fn folder_diff_kind(
         }
         .into())
     } else {
-        let meta = fs::symlink_metadata(source.local()?).map_err(err)?;
+        let meta = tauri::async_runtime::spawn_blocking(move || {
+            fs::symlink_metadata(source.local()?).map_err(err)
+        })
+        .await
+        .map_err(err)??;
         Ok(if meta.is_symlink() {
             "symlink"
         } else if meta.is_dir() {
@@ -411,8 +451,10 @@ pub async fn folder_diff_compare(
     let operation = async {
         let a = left.sftp(&ssh).await?;
         let b = right.sftp(&ssh).await?;
-        let l = list_source(&left, &ssh, recursive, cancel.clone()).await?;
-        let r = list_source(&right, &ssh, recursive, cancel.clone()).await?;
+        let left_root = left.local_root().await?;
+        let right_root = right.local_root().await?;
+        let l = list_source(&left, left_root.clone(), &ssh, recursive, cancel.clone()).await?;
+        let r = list_source(&right, right_root.clone(), &ssh, recursive, cancel.clone()).await?;
         let mut content = HashMap::new();
         let mut progress = Progress::default();
         let right_entries: HashMap<_, _> = r.entries.iter().map(|e| (e.path.as_str(), e)).collect();
@@ -434,8 +476,9 @@ pub async fn folder_diff_compare(
         if contents && !limited {
             for (entry, _) in pairs {
                 check(&cancel)?;
-                let mut ra = reader(&left, a.as_deref(), &entry.path).await?;
-                let mut rb = reader(&right, b.as_deref(), &entry.path).await?;
+                let mut ra = reader(&left, left_root.as_deref(), a.as_deref(), &entry.path).await?;
+                let mut rb =
+                    reader(&right, right_root.as_deref(), b.as_deref(), &entry.path).await?;
                 let same = equal(
                     &mut ra,
                     &mut rb,
@@ -503,9 +546,9 @@ mod tests {
         fs::write(temp.0.join("dir").join("nested"), b"abc").unwrap();
         fs::write(temp.0.join("root"), b"hello").unwrap();
         let cancel = AtomicBool::new(false);
-        let flat = local_list(&temp.source(), false, &cancel, MAX_ENTRIES, MAX_DEPTH).unwrap();
+        let flat = local_list(&temp.0, false, false, &cancel, MAX_ENTRIES, MAX_DEPTH).unwrap();
         assert_eq!(flat.entries.len(), 2);
-        let all = local_list(&temp.source(), true, &cancel, MAX_ENTRIES, MAX_DEPTH).unwrap();
+        let all = local_list(&temp.0, false, true, &cancel, MAX_ENTRIES, MAX_DEPTH).unwrap();
         assert_eq!(all.entries.len(), 3);
         assert!(!all.truncated);
         let nested = all.entries.iter().find(|e| e.path == "dir/nested").unwrap();
@@ -513,18 +556,62 @@ mod tests {
         assert_eq!(nested.kind, "file");
         assert!(nested.mtime.is_some());
         assert!(
-            local_list(&temp.source(), true, &cancel, 1, MAX_DEPTH)
+            local_list(&temp.0, false, true, &cancel, 1, MAX_DEPTH)
                 .unwrap()
                 .truncated
         );
         assert!(
-            local_list(&temp.source(), true, &cancel, MAX_ENTRIES, 1)
+            local_list(&temp.0, false, true, &cancel, MAX_ENTRIES, 1)
                 .unwrap()
                 .truncated
         );
         cancel.store(true, Ordering::Relaxed);
-        assert!(local_list(&temp.source(), true, &cancel, MAX_ENTRIES, MAX_DEPTH).is_err());
+        assert!(local_list(&temp.0, false, true, &cancel, MAX_ENTRIES, MAX_DEPTH).is_err());
     }
+    #[cfg(unix)]
+    #[test]
+    fn wsl_listing_skips_unreadable_subdirectories() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = Temp::new();
+        let unreadable = temp.0.join("unreadable");
+        fs::create_dir(&unreadable).unwrap();
+        fs::write(temp.0.join("visible"), b"abc").unwrap();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+
+        // A privileged test process can still read this directory.
+        if fs::read_dir(&unreadable).is_ok() {
+            return;
+        }
+
+        let cancel = AtomicBool::new(false);
+        let listing = local_list(&temp.0, true, true, &cancel, MAX_ENTRIES, MAX_DEPTH).unwrap();
+        assert!(listing.truncated);
+        assert!(listing.entries.iter().any(|entry| entry.path == "visible"));
+        assert!(
+            listing
+                .entries
+                .iter()
+                .any(|entry| entry.path == "unreadable")
+        );
+        assert!(local_list(&temp.0, false, true, &cancel, MAX_ENTRIES, MAX_DEPTH).is_err());
+        assert!(local_list(&unreadable, true, true, &cancel, MAX_ENTRIES, MAX_DEPTH).is_err());
+    }
+
+    #[tokio::test]
+    async fn opens_nested_entry_under_canonical_root() {
+        let temp = Temp::new();
+        fs::create_dir(temp.0.join("dir")).unwrap();
+        fs::write(temp.0.join("dir").join("file"), b"abc").unwrap();
+        let root = temp.0.canonicalize().unwrap();
+        let mut reader = reader(&temp.source(), Some(&root), None, "dir/file")
+            .await
+            .unwrap();
+        let mut bytes = [0; 3];
+        assert_eq!(reader.block(&mut bytes).await.unwrap(), 3);
+        assert_eq!(&bytes, b"abc");
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlinks_are_listed_without_following() {
@@ -532,7 +619,8 @@ mod tests {
         fs::create_dir(temp.0.join("dir")).unwrap();
         std::os::unix::fs::symlink(&temp.0, temp.0.join("dir").join("loop")).unwrap();
         let list = local_list(
-            &temp.source(),
+            &temp.0,
+            false,
             true,
             &AtomicBool::new(false),
             MAX_ENTRIES,
@@ -562,8 +650,8 @@ mod tests {
         let mut progress = Progress::default();
         assert!(
             equal(
-                &mut reader(&source, None, "a").await.unwrap(),
-                &mut reader(&source, None, "b").await.unwrap(),
+                &mut reader(&source, Some(&temp.0), None, "a").await.unwrap(),
+                &mut reader(&source, Some(&temp.0), None, "b").await.unwrap(),
                 bytes.len() as u64,
                 &cancel,
                 &mut progress,
@@ -579,8 +667,8 @@ mod tests {
         progress.bytes = 0;
         assert!(
             !equal(
-                &mut reader(&source, None, "a").await.unwrap(),
-                &mut reader(&source, None, "b").await.unwrap(),
+                &mut reader(&source, Some(&temp.0), None, "a").await.unwrap(),
+                &mut reader(&source, Some(&temp.0), None, "b").await.unwrap(),
                 bytes.len() as u64,
                 &cancel,
                 &mut progress,
@@ -593,8 +681,8 @@ mod tests {
         cancel.store(true, Ordering::Relaxed);
         assert!(
             equal(
-                &mut reader(&source, None, "a").await.unwrap(),
-                &mut reader(&source, None, "b").await.unwrap(),
+                &mut reader(&source, Some(&temp.0), None, "a").await.unwrap(),
+                &mut reader(&source, Some(&temp.0), None, "b").await.unwrap(),
                 bytes.len() as u64,
                 &cancel,
                 &mut progress,
@@ -621,8 +709,8 @@ mod tests {
         let mut progress = Progress::default();
         assert!(
             equal(
-                &mut reader(&source, None, "a").await.unwrap(),
-                &mut reader(&source, None, "b").await.unwrap(),
+                &mut reader(&source, Some(&temp.0), None, "a").await.unwrap(),
+                &mut reader(&source, Some(&temp.0), None, "b").await.unwrap(),
                 0,
                 &cancel,
                 &mut progress,
@@ -634,8 +722,8 @@ mod tests {
         fs::write(temp.0.join("a"), b"grown").unwrap();
         assert!(
             equal(
-                &mut reader(&source, None, "a").await.unwrap(),
-                &mut reader(&source, None, "b").await.unwrap(),
+                &mut reader(&source, Some(&temp.0), None, "a").await.unwrap(),
+                &mut reader(&source, Some(&temp.0), None, "b").await.unwrap(),
                 0,
                 &cancel,
                 &mut progress,
@@ -656,8 +744,8 @@ mod tests {
         progress.bytes = 0;
         assert!(
             equal(
-                &mut reader(&source, None, "a").await.unwrap(),
-                &mut reader(&source, None, "b").await.unwrap(),
+                &mut reader(&source, Some(&temp.0), None, "a").await.unwrap(),
+                &mut reader(&source, Some(&temp.0), None, "b").await.unwrap(),
                 bytes.len() as u64,
                 &cancel,
                 &mut progress,
