@@ -1,4 +1,5 @@
 {
+  "window.title": "Werkterm v{version} [Kanal: {channel}]",
   "menu.edit": "Bearbeiten",
   "menu.terminal": "Terminal",
   "menu.sessions": "Sitzungen",

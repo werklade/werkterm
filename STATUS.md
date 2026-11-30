@@ -41,6 +41,9 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   für Fehler und Funktionswünsche auf GitHub.
 
 ## In Arbeit
+- #49 (Version und wirksamer Update-Kanal im Fenstertitel): auf `main` (2026-11-30), Vitest, Build und Clippy grün,
+  Reviews durch Codex und code-reviewer. Nicht in 1.3.7 enthalten. Offen: Titel in der App (Windows und Linux) im
+  nächsten Testbuild ansehen.
 - #48 (Tab-Leiste: schrumpfende Tabs, Pfeile, Mausrad, Tab-Liste; Variante B vom Nutzer abgenommen): auf `main`
   (2026-11-30). Reviews durch Codex und code-reviewer eingearbeitet; Komponente auf einer Testseite in Edge und
   WebKitGTK 2.52 gemessen, Vitest und Build grün. Offen: Handprüfung in der App im nächsten Testbuild (Fokus zurück
@@ -83,8 +86,8 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 - Testbuild 1.3.7 (Branch test/1.3.7 = main bis cd85142 plus Versionscommit, Run 46461535154, 2026-11-30, alle Jobs
   grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, AppImage/EXE/MSI samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.7`
-  angelegt, Anhänge geprüft. Enthält zusätzlich #48. Pakete in `../werkterm-release-1.3.7`. Offen: Rückmeldung zu #48,
-  Handprüfung in der App; Server-Ordner `downloads/1.3.6` entfernen und 1.3.5/1.3.6 sperren (Nutzer).
+  angelegt, Anhänge geprüft. Enthält zusätzlich #48. Pakete in `../werkterm-release-1.3.7`. Erste Tests des Nutzers in
+  der App gut (2026-11-30); Server-Ordner 1.3.6 entfernt, 1.3.5 und 1.3.6 gesperrt. Offen: Rückmeldung zu #48.
 - Testbuild 1.3.6 (abgelöst durch 1.3.7; Pre-release, Tag und Branch am 2026-11-30 auf GitHub gelöscht, war abd629f; Branch test/1.3.6 = main bis 8f5668e plus Versionscommit, Run 46301182416, 2026-11-29, alle Jobs
   grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json 1.3.6, SHA256SUMS
   byte-gleich mit dem Artefakt). Enthält #44 (PowerShell 7 aus MSIX als Administrator) und #45 (Pfad kopieren/einfügen,

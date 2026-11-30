@@ -32,6 +32,8 @@ import { HelpDialog } from "./components/HelpDialog";
 import { UpdateDialog } from "./components/UpdateDialog";
 import { UpdateTransfersDialog } from "./components/UpdateTransfersDialog";
 import { updateCheck, updateInfo, updateInstall } from "./lib/update";
+import { applyWindowTitle } from "./lib/windowTitle";
+import { getVersion } from "@tauri-apps/api/app";
 import { createStartupChecker, isRestartRequired, markerVersion, startCheckEnabled, withStoppedNote, type InstallRequest, type UpdateProgress } from "./lib/updateState";
 import { chooseSessionExport } from "./lib/sessionExport";
 import { WerktermImportDialog } from "./components/WerktermImportDialog";
@@ -238,6 +240,15 @@ export default function App() {
   const [settings, setSettings] = useState(loadSettings);
   // main.tsx applies the cached language before the first render; this follows later changes (settings.json load, dialog).
   useLayoutEffect(() => { setLanguage(resolveLanguage(settings.language)); }, [settings.language]);
+  useEffect(() => {
+    let cancelled = false;
+    void applyWindowTitle(settings.updateChannel, {
+      getVersion,
+      updateInfo,
+      setTitle: title => getCurrentWindow().setTitle(title),
+    }, () => !cancelled);
+    return () => { cancelled = true; };
+  }, [settings.updateChannel, language]);
   // Interface size (webview zoom): main.tsx applies the cached value before the first render; a size already set is not
   // requested again. On failure the setting returns to the size actually shown, so selection and display agree.
   useLayoutEffect(() => {
