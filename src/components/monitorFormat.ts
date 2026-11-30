@@ -9,6 +9,9 @@ export function users(lines: string[]) {
   const names = [...counts].map(([name, n]) => n > 1 ? `${name} (x${n})` : name);
   return names.length ? `${names.slice(0, 2).join(", ")}${names.length > 2 ? ` +${names.length - 2}` : ""}` : "–";
 }
+export function diskLabel(mount: string): string {
+  return mount.endsWith(":") ? mount : `${mount}:`;
+}
 /** Bar order: system mounts first, then user mounts (/mnt, /media, /srv), then the rest. */
 const diskRank = (mount: string) => {
   const fixed = ["/", "/boot", "/boot/efi", "/home", "/var", "/tmp"].indexOf(mount);

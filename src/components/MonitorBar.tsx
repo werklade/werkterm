@@ -3,7 +3,7 @@ import { errorText } from "../lib/backendError";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { Icon } from "./Icon";
 import { MonitorTooltip as Tip } from "./MonitorTooltip";
-import { decimal, rate, size, uptime, users, distro, distroBadges, history, dfTable, orderDisks, fittingCount, type Disk } from "./monitorFormat";
+import { decimal, rate, size, uptime, users, distro, distroBadges, history, dfTable, diskLabel, orderDisks, fittingCount, type Disk } from "./monitorFormat";
 import { currentLocale, useT } from "../i18n";
 import "./MonitorBar.css";
 interface Network { name: string; rx: number; tx: number; rxErrors: number; txErrors: number; rxDrop: number; txDrop: number }
@@ -83,7 +83,7 @@ export function MonitorBar({ source }: { source: MonitorSource }) {
     <Tip content={<><div>{t("monitor.uptime", { value: uptime(sample.uptimeSecs, true) })}</div><div>{t("monitor.started", { value: new Date(Date.now() - sample.uptimeSecs * 1000).toLocaleString(currentLocale()) })}</div></>}>◷ {uptime(sample.uptimeSecs)}</Tip>
     <Tip content={<><strong>{t("monitor.whoOutput")}</strong><pre>{sample.who.join("\n") || "–"}</pre></>}>♙ {users(sample.who)}</Tip>
     <div className="monitor-disks" ref={diskBox}>
-      {visible.map(d => <span key={d.device + d.mount} data-mount={d.mount} className="monitor-disk"><Tip content={df}><span className={d.usedPercent >= 90 ? "monitor-critical" : undefined}>{d.mount}: {decimal(d.usedPercent)} %</span> <Meter value={d.usedPercent} /></Tip></span>)}
+      {visible.map(d => <span key={d.device + d.mount} data-mount={d.mount} className="monitor-disk"><Tip content={df}><span className={d.usedPercent >= 90 ? "monitor-critical" : undefined}>{diskLabel(d.mount)} {decimal(d.usedPercent)} %</span> <Meter value={d.usedPercent} /></Tip></span>)}
       {hidden.length > 0 && <Tip content={<><strong>{t("monitor.moreDisks")}</strong><Table rows={hidden.map(d => [d.mount, t("monitor.diskUsage", { percent: decimal(d.usedPercent), size: size(d.sizeBytes) })] as [string, string])} /></>}>+{hidden.length}</Tip>}
     </div>
   </div>;

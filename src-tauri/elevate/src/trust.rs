@@ -288,30 +288,35 @@ mod tests {
 
     #[test]
     fn parses_app_execution_aliases() {
-        let target = r"C:\Program Files\WindowsApps\Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe\pwsh.exe";
-        let buffer = link_buffer(
-            3,
-            &[
+        for (family, target) in [
+            (
                 "Microsoft.PowerShell_8wekyb3d8bbwe",
-                "Microsoft.PowerShell_8wekyb3d8bbwe!App",
-                target,
-                "0",
-            ],
-        );
-        assert_eq!(
-            parse_app_exec_link(&buffer),
-            Some(AppExecLink {
-                package_family: "Microsoft.PowerShell_8wekyb3d8bbwe".into(),
-                app_id: "Microsoft.PowerShell_8wekyb3d8bbwe!App".into(),
-                target: target.into(),
-            })
-        );
+                r"C:\Program Files\WindowsApps\Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe\pwsh.exe",
+            ),
+            (
+                "Microsoft.PowerShell-LTS_8wekyb3d8bbwe",
+                r"C:\Program Files\WindowsApps\Microsoft.PowerShell-LTS_7.6.10.0_x64__8wekyb3d8bbwe\pwsh.exe",
+            ),
+        ] {
+            let app_id = format!("{family}!App");
+            let buffer = link_buffer(3, &[family, &app_id, target, "0"]);
+            let link = parse_app_exec_link(&buffer).unwrap();
+            assert!(crate::shell::MSIX_FAMILIES.contains(&link.package_family.as_str()));
+            assert_eq!(
+                link,
+                AppExecLink {
+                    package_family: family.into(),
+                    app_id,
+                    target: target.into(),
+                }
+            );
+            let mut other_tag = buffer.clone();
+            other_tag[0] = 0x0c;
+            assert_eq!(parse_app_exec_link(&other_tag), None);
+            assert_eq!(parse_app_exec_link(&buffer[..buffer.len() - 4]), None);
+        }
         assert_eq!(parse_app_exec_link(&link_buffer(2, &["a", "b", "c"])), None);
         assert_eq!(parse_app_exec_link(&link_buffer(3, &["a", "b"])), None);
-        let mut other_tag = buffer.clone();
-        other_tag[0] = 0x0c;
-        assert_eq!(parse_app_exec_link(&other_tag), None);
-        assert_eq!(parse_app_exec_link(&buffer[..buffer.len() - 4]), None);
         assert_eq!(parse_app_exec_link(&[]), None);
     }
 

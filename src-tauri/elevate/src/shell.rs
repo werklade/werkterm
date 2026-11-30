@@ -83,20 +83,24 @@ pub enum ShellId {
 }
 
 /// Package family names (name + Microsoft publisher id) of the PowerShell MSIX packages.
-pub const MSIX_FAMILIES: [&str; 2] = [
+pub const MSIX_FAMILIES: [&str; 3] = [
     "Microsoft.PowerShell_8wekyb3d8bbwe",
     "Microsoft.PowerShellPreview_8wekyb3d8bbwe",
+    "Microsoft.PowerShell-LTS_8wekyb3d8bbwe",
 ];
 
-/// Exactly `Microsoft.PowerShell[Preview]_<n>.<n>.<n>.<n>_<x64|arm64>__8wekyb3d8bbwe`
+/// Exactly `Microsoft.PowerShell[Preview|-LTS]_<n>.<n>.<n>.<n>_<x64|arm64>__8wekyb3d8bbwe`
 /// (each `<n>` 1-5 digits); no other characters, so no path separators or traversal.
 pub fn valid_msix_folder(folder: &str) -> bool {
-    let Some(rest) = folder
-        .strip_prefix("Microsoft.PowerShellPreview_")
-        .or_else(|| folder.strip_prefix("Microsoft.PowerShell_"))
-    else {
+    let Some((name, rest)) = folder.split_once('_') else {
         return false;
     };
+    if !MSIX_FAMILIES
+        .iter()
+        .any(|family| family.strip_suffix("_8wekyb3d8bbwe") == Some(name))
+    {
+        return false;
+    }
     let Some(rest) = rest.strip_suffix("__8wekyb3d8bbwe") else {
         return false;
     };
@@ -276,6 +280,8 @@ mod tests {
             "Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe",
             "Microsoft.PowerShell_7.10.12345.0_arm64__8wekyb3d8bbwe",
             "Microsoft.PowerShellPreview_7.8.0.1_x64__8wekyb3d8bbwe",
+            "Microsoft.PowerShell-LTS_7.6.10.0_x64__8wekyb3d8bbwe",
+            "Microsoft.PowerShell-LTS_7.6.10.0_arm64__8wekyb3d8bbwe",
         ] {
             let text = format!("pwsh-msix:{folder}");
             let id = ShellId::parse(&text).unwrap();
@@ -292,8 +298,19 @@ mod tests {
             msix_version("Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe"),
             Some("7.7.0.0")
         );
+        assert_eq!(
+            msix_version("Microsoft.PowerShell-LTS_7.6.10.0_x64__8wekyb3d8bbwe"),
+            Some("7.6.10.0")
+        );
         for folder in [
             "",
+            "Microsoft.PowerShell-lts_7.6.10.0_x64__8wekyb3d8bbwe",
+            "Microsoft.PowerShellLTS_7.6.10.0_x64__8wekyb3d8bbwe",
+            "Microsoft.PowerShell-LTS-_7.6.10.0_x64__8wekyb3d8bbwe",
+            "Microsoft.PowerShell-LTSPreview_7.6.10.0_x64__8wekyb3d8bbwe",
+            "Microsoft.PowerShell-_7.6.10.0_x64__8wekyb3d8bbwe",
+            "Microsoft.PowerShell-LTS_7.6.10.0_x64__otherpublisher",
+            "Microsoft.PowerShell-LTS_7.6.10.0_x86__8wekyb3d8bbwe",
             "Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwf",
             "Microsoft.PowerShell_7.7.0.0_x64__evilpublisher1",
             "Microsoft.PowerShell_7.7.0.0_x86__8wekyb3d8bbwe",

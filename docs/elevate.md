@@ -75,7 +75,7 @@ Lese-/Schreibrechten.
      (`<Ordner>`: Buchstaben, Ziffern, `.`, `-`, `_`, nicht mit `.` beginnend, höchstens 32 Zeichen)
    - `<Program Files>\WindowsApps\<Paketordner>\pwsh.exe` (MSIX-Paket aus winget oder Store,
      Issue #44); `<Paketordner>` exakt
-     `Microsoft.PowerShell[Preview]_<n>.<n>.<n>.<n>_<x64|arm64>__8wekyb3d8bbwe`
+     `Microsoft.PowerShell[Preview|-LTS]_<n>.<n>.<n>.<n>_<x64|arm64>__8wekyb3d8bbwe`
    - für den Helfer: irgendwo unter `<Program Files>` bzw. `<Program Files (x86)>`;
 2. der Pfad nach Auflösen von Links und Junctions derselbe bleibt;
 3. die Datei und jeder Ordner bis einschließlich der Laufwerkswurzel TrustedInstaller, SYSTEM
@@ -106,9 +106,11 @@ Seit 7.7 gibt es PowerShell offiziell nur noch als MSIX (winget, Store) oder Zip
 das Paket über den App-Ausführungsalias `%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe`: Es liest
 dessen Reparse-Daten (Paketfamilie und Zielpfad), ohne ihn zu öffnen oder zu starten. Diese Daten
 sind vom Benutzer änderbar und dienen nur dazu, den Paketordner für den Menüeintrag (mit Version)
-zu benennen; akzeptiert werden nur die Familien `Microsoft.PowerShell_8wekyb3d8bbwe` und
-`Microsoft.PowerShellPreview_8wekyb3d8bbwe` und ein Ziel direkt unter
-`<Program Files>\WindowsApps`. Erhöht gestartet wird nie der Alias, sondern immer
+zu benennen. Akzeptiert werden die Familien `Microsoft.PowerShell_8wekyb3d8bbwe`,
+`Microsoft.PowerShellPreview_8wekyb3d8bbwe` und `Microsoft.PowerShell-LTS_8wekyb3d8bbwe`,
+jeweils mit einem Ziel direkt unter `<Program Files>\WindowsApps`.
+Das LTS-Paket (7.6, winget) hat eine eigene Paketfamilie. Die Unterstützung wurde nicht mit
+einem installierten LTS-Paket getestet. Erhöht gestartet wird nie der Alias, sondern immer
 `<Program Files>\WindowsApps\<Paketordner>\pwsh.exe`, das der Helfer selbst bildet und prüft.
 PowerShell läuft so ohne Paketidentität; nach einem Update ändert sich der Ordnername mit der
 Version, der Menüeintrag folgt beim nächsten Öffnen des Menüs.

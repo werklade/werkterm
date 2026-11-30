@@ -60,7 +60,7 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   unlesbaren Ordner WindowsApps; Trust-Label-SIDs S-1-19-512/1024-4096/8192 als Schreiber zulässig. Review eingearbeitet
   (Version aus dem Ordnernamen statt aus dem Alias-Ziel). Nutzer bestätigt mit 1.3.9 (MSI,
   2026-11-30): UAC kommt, Tab ist erhöht (Abfrage per Gruppe `Administratoren` = True), Start in System32 (auch im Dateibrowser).
-  LTS-Paketfamilie `Microsoft.PowerShell-LTS` wird nicht erkannt: #52. Alias wird nur genutzt, wenn kein anderes
+  LTS-Paketfamilie `Microsoft.PowerShell-LTS`: #52 (auf `main`). Alias wird nur genutzt, wenn kein anderes
   pwsh.exe gefunden wird. MSI von PowerShell 7 gibt es nur noch bis 7.6; dieser Weg ist nicht von Hand geprüft.
 - #19/#40 (PowerShell/cmd als Administrator): auf `main` (2026-11-28). Eigener Helfer `werkterm-elevate.exe` (Crate
   `src-tauri/elevate`, Sidecar in NSIS/MSI), Named Pipe nur für den Benutzer, PID- und Token-Prüfung, Allowlist der
@@ -88,6 +88,8 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Branch test/1.3.1 gelöscht, Server-Ordner `downloads/1.3.1` entfernt und gesperrt (2026-11-24).
 - Testbuild 1.3.2: abgelöst durch 1.3.3; Branch test/1.3.2 gelöscht (2026-11-24), Server-Ordner `downloads/1.3.2`
   entfernen und sperren steht noch aus (Nutzer, Betriebshandbuch Abschnitt 4).
+- Auf `main`, noch in keinem Testbuild: #52 (PowerShell-LTS-MSIX für Admin-Tabs; nicht mit installiertem LTS-Paket
+  geprüft) und #53 (doppelter Doppelpunkt bei Windows-Laufwerken). Tests Windows und Linux grün, Reviews ohne Befund.
 - Testbuild 1.3.9 (Branch test/1.3.9 = main bis 23287fb plus Versionscommit 9741f85, Run 46501226233, 2026-11-30, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.9` angelegt, Anhänge
