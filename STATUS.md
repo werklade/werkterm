@@ -93,8 +93,8 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.10` angelegt,
   Anhänge geprüft. Enthält zusätzlich #52 (PowerShell-LTS-MSIX für Admin-Tabs; nicht mit installiertem LTS-Paket geprüft)
   und #53 (doppelter Doppelpunkt bei Windows-Laufwerken). Pakete in `../werkterm-release-1.3.10`. Kandidat für 1.4.0.
-  Nutzer bestätigt (2026-11-30): 1.3.10 geprüft, alles in Ordnung. Offen: Rückmeldung zu #35 und #48, Server-Ordner
-  `downloads/1.3.9` entfernen und sperren (Nutzer). Hinweise in #35, #48, #49 und #50 verweisen auf test-1.3.10.
+  Nutzer bestätigt (2026-11-30): 1.3.10 geprüft, alles in Ordnung. Server-Ordner `downloads/1.3.9` entfernt und
+  1.3.9 gesperrt (Nutzer, 2026-11-30). 1.4.0 wartet auf die Rückmeldung zu #48; offen auch #35. Hinweise in #35, #48, #49 und #50 verweisen auf test-1.3.10.
 - Testbuild 1.3.9 (abgelöst durch 1.3.10; Pre-release, Tag und Branch am 2026-11-30 auf GitHub gelöscht, war 9741f85;
   Branch test/1.3.9 = main bis 23287fb plus Versionscommit 9741f85, Run 46501226233, 2026-11-30, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
