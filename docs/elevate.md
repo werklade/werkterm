@@ -228,7 +228,8 @@ Voraussetzung: MSI installiert (`C:\Program Files\Werkterm`).
    System-Codepage.
 4. PowerShell 5.1, PowerShell 7 (MSIX aus winget) und, falls vorhanden, PowerShell 7 (MSI)
    als Administrator:
-   `[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')`
+   `[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)`
+   (nicht den Gruppennamen als Text: er ist übersetzt, auf deutschem Windows liefert `'Administrators'` immer `False`)
    ergibt `True`; Ordner folgen (OSC 7) wie im normalen Tab.
 5. UAC ablehnen: Meldung „Administratorrechte … abgelehnt“ im Tab, kein Absturz.
 6. Helfer direkt aufrufen: `Start-Process "C:\Program Files\Werkterm\werkterm-elevate.exe" -Verb RunAs -ArgumentList '-- C:\Windows\notepad.exe'`
