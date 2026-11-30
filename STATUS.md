@@ -122,7 +122,9 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 ## Offen
 Den Stand eines Issues zeigt der GitHub-Status (Backlog, In progress, In review, Done), nicht mehr die Labels
 `in progress` und `testing` (gelöscht 2026-11-30).
-Geplantes und gemeldete Fehler stehen als GitHub-Issues (ohne Meilenstein: #8–#10, #13, #32, #35, #38; Meilenstein 1.4.0: #12, #19, #39, #40).
+Geplantes und gemeldete Fehler stehen als GitHub-Issues (aktueller Stand und Meilensteine dort).
+- #9 (Systemsprachwechsel im laufenden Programm) am 2026-11-30 als „Not planned“ geschlossen: Windows und GNOME verlangen
+  eine Neuanmeldung, unter Mint ebenso beobachtet; Werkterm startet danach neu und liest die Sprache dabei ein.
 Hier nur, was nicht öffentlich geführt wird:
 - Setup-Skript `install/werklade-apt-setup.sh` als root auf frischem System testen.
 - Von Hand prüfen: Datenordner (Ersteinrichtung, Wechsel, nicht erreichbar, zwei Geräte mit Cloud-Ordner, UNC unter
