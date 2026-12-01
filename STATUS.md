@@ -92,8 +92,8 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.11` angelegt,
   Anhänge geprüft. Enthält zusätzlich #54 (Scrollen mit Auswahl). Pakete in `../werkterm-release-1.3.11`. Nutzer
-  bestätigt (2026-12-01): 1.3.11 geprüft, alles in Ordnung. Offen: Rückmeldung des Testers zu #54 und #48, Server-Ordner
-  `downloads/1.3.10` entfernen und sperren (Nutzer). Hinweise in #35, #48, #49, #50, #52 und #53 verweisen auf
+  bestätigt (2026-12-01): 1.3.11 geprüft, alles in Ordnung. Offen: Rückmeldung des Testers zu #54 und #48. Server-Ordner
+  `downloads/1.3.10` entfernt und 1.3.10 gesperrt (Nutzer, 2026-12-01). Hinweise in #35, #48, #49, #50, #52 und #53 verweisen auf
   test-1.3.11. 1.4.0 wartet auf #48 und #54.
 - Issues (2026-12-01): Type (Bug/Feature) und Priority ersetzen die Labels `bug`, `enhancement` und `prio:*`; Vorlagen
   setzen `type:`. Alte Zuordnung in `../werkterm-issue-labels-backup-2026-12-01.json`.
