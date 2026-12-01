@@ -88,6 +88,10 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Branch test/1.3.1 gelöscht, Server-Ordner `downloads/1.3.1` entfernt und gesperrt (2026-11-24).
 - Testbuild 1.3.2: abgelöst durch 1.3.3; Branch test/1.3.2 gelöscht (2026-11-24), Server-Ordner `downloads/1.3.2`
   entfernen und sperren steht noch aus (Nutzer, Betriebshandbuch Abschnitt 4).
+- #54 (Scrollen mit Auswahl springt zurück, Tester, 1.3.10 AppImage CachyOS): Fix auf `main` (2026-12-01). Im Labor mit
+  WebKitGTK nachgestellt (verlorenes mouseup lässt den xterm-Zeitgeber laufen), mit Fix frei unter X11 und Wayland. Ob
+  das beim Tester die Ursache ist, ist offen (Rückfrage in #54). Von Hand prüfen: in ein inaktives Fenster drücken und
+  direkt ziehen (Windows, Linux).
 - Testbuild 1.3.10 (Branch test/1.3.10 = main bis 4e182ce plus Versionscommit 70d9b52, Run 46513173753, 2026-11-30, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.10` angelegt,

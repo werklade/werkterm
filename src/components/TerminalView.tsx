@@ -21,6 +21,7 @@ import { createPromptCommandSender } from "../lib/promptCommand";
 import { createSessionEnd, endedText } from "../lib/sessionEnd";
 import { accumulateZoomWheel, effectiveFontSize, initialZoomWheel, nextZoomOffset, offsetAfterResetToken } from "../lib/fontZoom";
 import { registerPinchTarget } from "../lib/pinchZoom";
+import { guardSelectionDrag } from "../lib/selectionDrag";
 
 import { selectedTheme, type Settings } from "../lib/settings";
 import { ensureFontLoaded, fontsChangedEvent } from "../lib/fonts";
@@ -151,6 +152,7 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
       const fit = new FitAddon();
       terminal.loadAddon(fit);
       terminal.open(element);
+      const cleanupSelectionDrag = guardSelectionDrag(element);
       runtime.current = { terminal, fit };
       setTuxTerminal(terminal);
       const permissionShell = kind === "local" && serialFixCommands.has(id);
@@ -263,6 +265,9 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
       const otherEvents = ["mousedown", "mouseup", "mousemove", "wheel", "focusout"];
       textEvents.forEach(type => element.addEventListener(type, markTextInput, true));
       otherEvents.forEach(type => element.addEventListener(type, markOtherInput, true));
+      // A release outside the terminal and the one sent by guardSelectionDrag go to the document only; without this,
+      // xterm's mouse report would count as keyboard input and be distributed by MultiExec.
+      window.addEventListener("mouseup", markOtherInput, true);
       const canDistribute = () => !permissionShell && shownRef.current && element.contains(document.activeElement);
       const requestPaste = (text: string, onlyThisTab = false) => { if (permissionShell) { terminal.paste(text); return; } if (!cancelled && !exited && inputRef.current) inputRef.current(id, text, true, onlyThisTab); };
       terminalPasteRequests.set(id, () => { void readClipboardText().then(requestPaste).catch(report); });
@@ -402,6 +407,7 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
         unregisterPinch();
         textEvents.forEach(type => element.removeEventListener(type, markTextInput, true));
         otherEvents.forEach(type => element.removeEventListener(type, markOtherInput, true));
+        window.removeEventListener("mouseup", markOtherInput, true);
         terminalWriters.delete(id);
         clearTimeout(selectionTimer); selection.dispose();
         provenance.dispose(); observer.disconnect(); window.removeEventListener(uiScaleEvent, fitVisible); input.dispose(); resize.dispose(); osc.dispose(); permissionReady.dispose(); promptCommand.dispose();
@@ -410,6 +416,7 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
         onPromptChannel.onmessage = rejectPrompt;
         if (sessionId !== undefined) void close(sessionId).catch(() => undefined);
         runtime.current = null; wireSession.current = undefined;
+        cleanupSelectionDrag();
         terminal.dispose();
       };
     });
