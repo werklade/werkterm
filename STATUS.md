@@ -91,23 +91,25 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 - Testbuild 1.3.11 (Branch test/1.3.11 = main bis e9cd312 plus Versionscommit 6d7e9b5, Run 46738416935, 2026-12-01, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.11` angelegt,
-  Anhänge geprüft. Enthält zusätzlich #54 (Scrollen mit Auswahl). Pakete in `../werkterm-release-1.3.11`. Offen:
-  Rückmeldung zu #54 und #48; von Hand: in ein inaktives Fenster drücken und direkt ziehen (Windows, Linux); 1.3.10 auf
-  GitHub und Server entfernen (nach Freigabe; Hinweise in #35, #48, #49, #50, #52 und #53 verweisen auf test-1.3.10).
+  Anhänge geprüft. Enthält zusätzlich #54 (Scrollen mit Auswahl). Pakete in `../werkterm-release-1.3.11`. Nutzer
+  bestätigt (2026-12-01): 1.3.11 geprüft, alles in Ordnung. Offen: Rückmeldung des Testers zu #54 und #48, Server-Ordner
+  `downloads/1.3.10` entfernen und sperren (Nutzer). Hinweise in #35, #48, #49, #50, #52 und #53 verweisen auf
+  test-1.3.11. 1.4.0 wartet auf #48 und #54.
 - Issues (2026-12-01): Type (Bug/Feature) und Priority ersetzen die Labels `bug`, `enhancement` und `prio:*`; Vorlagen
   setzen `type:`. Alte Zuordnung in `../werkterm-issue-labels-backup-2026-12-01.json`.
 - #54 (Scrollen mit Auswahl springt zurück, Tester, 1.3.10 AppImage CachyOS): Fix in 1.3.11. Im Labor mit
   WebKitGTK nachgestellt (verlorenes mouseup lässt den xterm-Zeitgeber laufen), mit Fix frei unter X11 und Wayland. Ob
   das beim Tester die Ursache ist, ist offen (Rückfrage in #54). Von Hand prüfen: in ein inaktives Fenster drücken und
   direkt ziehen (Windows, Linux).
-- Testbuild 1.3.10 (Branch test/1.3.10 = main bis 4e182ce plus Versionscommit 70d9b52, Run 46513173753, 2026-11-30, alle
+- Testbuild 1.3.10 (abgelöst durch 1.3.11; Pre-release, Tag und Branch am 2026-12-01 auf GitHub gelöscht, war 70d9b52;
+  Branch test/1.3.10 = main bis 4e182ce plus Versionscommit 70d9b52, Run 46513173753, 2026-11-30, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.10` angelegt,
   Anhänge geprüft. Enthält zusätzlich #52 (PowerShell-LTS-MSIX für Admin-Tabs; nicht mit installiertem LTS-Paket geprüft)
   und #53 (doppelter Doppelpunkt bei Windows-Laufwerken). Pakete in `../werkterm-release-1.3.10`. Kandidat für 1.4.0.
   Nutzer bestätigt (2026-11-30): 1.3.10 geprüft, alles in Ordnung. Server-Ordner `downloads/1.3.9` entfernt und
   1.3.9 gesperrt (Nutzer, 2026-11-30). #8, #38, #42 und #45 vom Nutzer bestätigt und
-  geschlossen (Milestone 1.4.0). 1.4.0 wartet auf die Rückmeldung zu #48; offen auch #35. Hinweise in #35, #48, #49 und #50 verweisen auf test-1.3.10.
+  geschlossen (Milestone 1.4.0). 1.4.0 wartet auf die Rückmeldung zu #48; offen auch #35.
 - Testbuild 1.3.9 (abgelöst durch 1.3.10; Pre-release, Tag und Branch am 2026-11-30 auf GitHub gelöscht, war 9741f85;
   Branch test/1.3.9 = main bis 23287fb plus Versionscommit 9741f85, Run 46501226233, 2026-11-30, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
