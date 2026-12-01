@@ -1,6 +1,6 @@
 name: Bug report / Fehler melden
 description: Something does not work as expected. / Etwas funktioniert nicht wie erwartet.
-labels: ["bug"]
+type: Bug
 body:
   - type: markdown
     attributes:

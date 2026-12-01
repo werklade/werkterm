@@ -1,6 +1,6 @@
 name: Feature request / Funktionswunsch
 description: Suggest a new feature or an improvement. / Neue Funktion oder Verbesserung vorschlagen.
-labels: ["enhancement"]
+type: Feature
 body:
   - type: markdown
     attributes:
