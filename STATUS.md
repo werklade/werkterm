@@ -88,17 +88,19 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Branch test/1.3.1 gelöscht, Server-Ordner `downloads/1.3.1` entfernt und gesperrt (2026-11-24).
 - Testbuild 1.3.2: abgelöst durch 1.3.3; Branch test/1.3.2 gelöscht (2026-11-24), Server-Ordner `downloads/1.3.2`
   entfernen und sperren steht noch aus (Nutzer, Betriebshandbuch Abschnitt 4).
-- #55 (Terminal-Tabs umbenennen, Tester-Wunsch): auf `main` (2026-12-02). Nur für die offene Sitzung, nicht gespeichert.
-  Im Browser bedient (Doppelklick, F2, Enter, Escape, Verlassen, Kontextmenü, Zurücksetzen, Mittelklick im Feld), Reviews
-  durch Codex und code-reviewer eingearbeitet. Offen: Handprüfung in der App (Fokus nach Klick ins Terminal, Aussehen des
-  Feldes in Dunkel/Hell).
+- Testbuild 1.3.12 (Branch test/1.3.12 = main bis c9e00d3 plus Versionscommit 8a08593, Run 46872066023, 2026-12-02, alle
+  Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
+  byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.12` angelegt,
+  Anhänge geprüft. Enthält zusätzlich #55 (Tabs umbenennen, nur für die offene Sitzung). Pakete in
+  `../werkterm-release-1.3.12`. Offen: Handprüfung #55 (Fokus nach Klick ins Terminal, Feld in Dunkel/Hell,
+  Strg+Umschalt+W im Feld), Rückmeldung des Testers zu #55; 1.3.11 auf GitHub und Server entfernen (nach Freigabe).
 - Testbuild 1.3.11 (Branch test/1.3.11 = main bis e9cd312 plus Versionscommit 6d7e9b5, Run 46738416935, 2026-12-01, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.11` angelegt,
   Anhänge geprüft. Enthält zusätzlich #54 (Scrollen mit Auswahl). Pakete in `../werkterm-release-1.3.11`. Nutzer
   bestätigt (2026-12-01): 1.3.11 geprüft, alles in Ordnung. Offen: Rückmeldung des Testers zu #54 und #48. Server-Ordner
-  `downloads/1.3.10` entfernt und 1.3.10 gesperrt (Nutzer, 2026-12-01). Hinweise in #35, #48, #49, #50, #52 und #53 verweisen auf
-  test-1.3.11. 1.4.0 wartet auf #48 und #54.
+  `downloads/1.3.10` entfernt und 1.3.10 gesperrt (Nutzer, 2026-12-01). #48 und #54 vom Tester bestätigt und
+  geschlossen (2026-12-02). Hinweise in #35, #48, #49, #50, #52 und #53 verweisen auf test-1.3.11.
 - Issues (2026-12-01): Type (Bug/Feature) und Priority ersetzen die Labels `bug`, `enhancement` und `prio:*`; Vorlagen
   setzen `type:`. Alte Zuordnung in `../werkterm-issue-labels-backup-2026-12-01.json`.
 - #54 (Scrollen mit Auswahl springt zurück, Tester, 1.3.10 AppImage CachyOS): Fix in 1.3.11. Im Labor mit
