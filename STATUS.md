@@ -45,6 +45,8 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   `main`, Umsetzung Codex, Reviews Codex und code-reviewer eingearbeitet; Windows- und Linux-Clippy, Rust- und
   Vitest-Tests grün. Herausziehen unter Linux mit eigener GTK-Umsetzung (drag-rs kodiert URIs nicht). Offen: Messung
   in der App unter Windows, X11 und Wayland (Testbuild 1.4.2).
+- Testbuild 1.4.2 (Branch test/1.4.2 = main bis de2eb0e plus Versionscommit, Run 46944076361)
+  am 2026-12-02 im Testkanal und in APT `test`, von außen geprüft; Pre-release `test-1.4.2` angelegt. Enthält #32.
 - #51 (Symlinks auf Ordner im WSL-Dateibrowser): auf `main` (9184e96, 2026-12-02), Umsetzung Codex, Review Codex.
   Unter Windows gegen echte WSL-Links gemessen (absolut, relativ, Kette, nach /mnt/c, defekt, Datei-Link). Mit
   Testbuild 1.4.1 vom Nutzer geprüft (2026-12-02), geschlossen.
