@@ -94,7 +94,10 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   latest.json (1.3.0) in `%LOCALAPPDATA%\werkterm-publish\backups\werkterm-updates-1.3.0.json`. Pakete in
   `../werkterm-release-1.4.0`. Issues #19, #44, #49, #50, #52, #53 geschlossen (Milestone 1.4.0 vollständig); #35 nach
   1.5.0 verschoben (Fix ausgeliefert, Ursache unbestätigt). GitHub-Release `v1.4.0` auf Wunsch des Nutzers per gh angelegt
-  (Latest, Text `github/RELEASE-TEXT-github.md`, Anhänge geprüft). Offen: 1.3.12 auf GitHub und Server ablösen (nach Freigabe). Release-Text nennt den
+  (Latest, Text `github/RELEASE-TEXT-github.md`, Anhänge geprüft). Aufräumen nach der Regel (aktueller und voriger Stable,
+  neuester Testbuild bleiben): Server-Ordner `downloads/1.2.0` entfernt und 1.2.0 gesperrt (Nutzer); Pre-release und Tag
+  `test-1.3.12` auf GitHub gelöscht (auf Wunsch des Nutzers, war 8a08593), Branch `test/1.3.12` und `downloads/1.3.12`
+  bleiben. Kommentare in #35, #48, #49, #50, #52, #53, #54, #55 verweisen auf v1.4.0. Release-Text nennt den
   deutschen Menüpfad: #56. Tag-Regel „Protect version tags“ wurde beim Push per Admin-Ausnahme umgangen.
 - Testbuild 1.3.12 (Branch test/1.3.12 = main bis c9e00d3 plus Versionscommit 8a08593, Run 46872066023, 2026-12-02, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
