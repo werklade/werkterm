@@ -3,6 +3,7 @@ mod commands;
 mod data_dir;
 mod designs;
 mod dnd_debug;
+mod drag_out;
 pub mod editor;
 mod folder_diff;
 mod fonts;
@@ -67,6 +68,8 @@ pub fn run() {
         .manage(Arc::new(keygen::KeygenState::default()))
         .manage(Arc::new(editor::EditorDocs::default()))
         .setup(|app| {
+            // Dragging out is optional: without a staging folder the commands report an error.
+            let _ = drag_out::init_cache(app.handle());
             editor::init_cache(app.handle()).map_err(std::io::Error::other)?;
             #[cfg(target_os = "linux")]
             pinch::install(app.handle());
@@ -86,6 +89,10 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(updater_plugin())
         .invoke_handler(tauri::generate_handler![
+            drag_out::drag_out_check_names,
+            drag_out::drag_out_prepare,
+            drag_out::drag_out_discard,
+            drag_out::drag_out_start,
             data_dir::data_dir_status,
             data_dir::data_dir_inspect,
             data_dir::data_dir_set,

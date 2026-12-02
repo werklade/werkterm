@@ -1,20 +1,20 @@
 import { backendErrorText, localFileName, transferText, type TransferProgress } from "./transferFormat";
 import { errorCode } from "./backendError";
 import { t, tp } from "../i18n";
-import { parentPath } from "./paths";
+import { localChild, parentPath } from "./paths";
 
-export type TransferJob =
+export type TransferJob = { group?: string } & (
   | { kind: "download"; sessionId: number; remotePath: string; localPath: string; overwrite?: boolean }
   | { kind: "upload"; sessionId: number; localPath: string; remoteDir: string; overwrite?: boolean }
   /** Downloads the remote folder into a new or existing folder of the same name inside `localParent`. */
   | { kind: "downloadFolder"; sessionId: number; remotePath: string; localParent: string }
   /** Uploads the local folder into a new or existing folder of the same name inside `remoteDir`. */
-  | { kind: "uploadFolder"; sessionId: number; localPath: string; remoteDir: string };
+  | { kind: "uploadFolder"; sessionId: number; localPath: string; remoteDir: string });
 export type ConflictResolution = "overwrite" | "skip" | "overwriteAll" | "cancel";
 /** progress: share 0..1 of the current file, or of the folder by files; null while unknown. */
 export type QueueState = { text: string; queued: number; progress: number | null } | null;
 type Direction = "upload" | "download";
-export interface TransferFinished { sessionId: number; dir: string; kind: Direction; error?: string; cancelled?: boolean; summary?: string }
+export interface TransferFinished { group?: string; sessionId: number; dir: string; kind: Direction; error?: string; cancelled?: boolean; summary?: string }
 export interface TreeListing { dirs: string[]; files: { path: string; size: number; executable: boolean }[]; skippedSymlinks: number; skippedOther: number; skippedInvalid: number }
 export interface TransferDependencies<C> {
   download: (sessionId: number, remotePath: string, localPath: string, overwrite: boolean, transferId: number, channel: C) => Promise<void>;
@@ -34,12 +34,12 @@ export interface TransferDependencies<C> {
 }
 interface Batch { overwriteAll: boolean }
 /** One expanded folder; its files run as separate queue entries. */
-interface Folder { name: string; kind: Direction; sessionId: number; dir: string; total: number; processed: number; transferred: number; failedPaths: string[]; skippedLinks: number; skippedOther: number; skippedInvalid: number; closed: boolean }
+interface Folder { group?: string; name: string; kind: Direction; sessionId: number; dir: string; total: number; processed: number; transferred: number; failedPaths: string[]; skippedLinks: number; skippedOther: number; skippedInvalid: number; closed: boolean }
 interface Entry { job: TransferJob; batch: Batch; folder?: Folder; /** Path of a folder file relative to the folder. */ relative?: string }
 type FolderEnd = { state: "done" } | { state: "cancelled" } | { state: "failed"; reason: string };
-interface Active extends Entry { controller: AbortController; transferId?: number; text: string; progress?: number | null; cancellation?: Promise<void> }
+interface Active extends Entry { controller: AbortController; transferId?: number; text: string; progress?: number | null; cancellation?: Promise<void>; settled: Promise<void> }
 type Outcome = "done" | "skipped" | "expanded";
-export type TransferQueueHandle = Pick<TransferQueue<unknown>, "enqueue" | "onFinished">;
+export type TransferQueueHandle = Pick<TransferQueue<unknown>, "enqueue" | "onFinished" | "cancelGroup">;
 
 const direction = (job: TransferJob): Direction => job.kind === "upload" || job.kind === "uploadFolder" ? "upload" : "download";
 const remoteName = (path: string) => path.replace(/\/+$/, "").split("/").pop() ?? path;
@@ -74,7 +74,10 @@ export class TransferQueue<C> {
 
   enqueue(jobs: TransferJob[]): void {
     const batch: Batch = { overwriteAll: false };
-    this.pending.push(...jobs.filter(job => !this.cancelledSessions.has(job.sessionId)).map(job => ({ job: { ...job }, batch })));
+    for (const job of jobs) {
+      if (!this.cancelledSessions.has(job.sessionId)) this.pending.push({ job: { ...job }, batch });
+      else if (job.group !== undefined) this.finishJob(job, undefined, true);
+    }
     this.emit();
     void this.drain();
   }
@@ -95,6 +98,14 @@ export class TransferQueue<C> {
     this.abort(active);
     this.emit();
   }
+  /** Cancels the group and waits for the active job to stop writing. */
+  async cancelGroup(group: string): Promise<void> {
+    const active = this.active?.job.group === group ? this.active : null;
+    this.drop(entry => entry.job.group === group);
+    if (active) this.abort(active);
+    this.emit();
+    await active?.settled;
+  }
   /** Session IDs identify a connection; closed sessions also reject late native-dialog selections. */
   cancelSession(sessionId: number): void {
     if (this.cancelledSessions.has(sessionId)) return;
@@ -114,12 +125,22 @@ export class TransferQueue<C> {
     return this.active ? { text: this.active.text, queued: this.pending.length, progress: this.active.progress ?? null } : null;
   }
   private emit(): void { for (const listener of this.listeners) listener(this.state()); }
-  private notify(event: TransferFinished): void { for (const listener of this.finished) listener(event); }
+  private notify(event: TransferFinished, group?: string): void {
+    const finished = group === undefined ? event : { ...event, group };
+    for (const listener of this.finished) listener(finished);
+  }
+  private finishJob(job: TransferJob, error: string | undefined, cancelled: boolean): void {
+    const dir = job.kind === "upload" || job.kind === "uploadFolder" ? job.remoteDir : parentPath(job.remotePath);
+    this.notify({ sessionId: job.sessionId, dir, kind: direction(job), ...(error === undefined ? {} : { error }), ...(cancelled ? { cancelled: true } : {}) }, job.group);
+  }
   /** Removes waiting entries; folders that lose files end as cancelled (the active one when it settles). */
   private drop(remove: (entry: Entry) => boolean): void {
     const removed = this.pending.filter(remove);
     this.pending = this.pending.filter(entry => !remove(entry));
-    for (const entry of removed) if (entry.folder && entry.folder !== this.active?.folder) this.closeFolder(entry.folder, { state: "cancelled" });
+    for (const entry of removed) {
+      if (entry.folder && entry.folder !== this.active?.folder) this.closeFolder(entry.folder, { state: "cancelled" });
+      else if (!entry.folder && entry.job.group !== undefined) this.finishJob(entry.job, undefined, true);
+    }
   }
   private abort(active: Active): void {
     if (active.controller.signal.aborted) return;
@@ -171,7 +192,7 @@ export class TransferQueue<C> {
     const name = upload ? localFileName(job.localPath) : remoteName(job.remotePath);
     if (!validName(name)) throw "INVALID_NAME";
     const separator = this.dependencies.localSeparator();
-    const localJoin = (base: string, relative: string) => relative ? `${base.replace(/[\\/]+$/, "")}${separator}${relative.split("/").join(separator)}` : base;
+    const localJoin = (base: string, relative: string) => relative ? localChild(base.replace(/[\\/]+$/, ""), relative.split("/").join(separator), separator === "\\") : base;
     const localRoot = upload ? job.localPath : localJoin(job.localParent, name);
     const remoteRoot = upload ? remoteJoin(job.remoteDir, name) : job.remotePath;
     active.text = t("transfer.folderReading", { name });
@@ -191,14 +212,14 @@ export class TransferQueue<C> {
       else await this.dependencies.ensureLocalDir(localJoin(localRoot, relative));
     }
     if (signal.aborted) return "done";
-    const folder: Folder = { name, kind: direction(job), sessionId: job.sessionId, dir: upload ? job.remoteDir : parentPath(job.remotePath), total: tree.files.length, processed: 0, transferred: 0, failedPaths: [], skippedLinks: tree.skippedSymlinks, skippedOther: tree.skippedOther, skippedInvalid: tree.skippedInvalid, closed: false };
+    const folder: Folder = { group: job.group, name, kind: direction(job), sessionId: job.sessionId, dir: upload ? job.remoteDir : parentPath(job.remotePath), total: tree.files.length, processed: 0, transferred: 0, failedPaths: [], skippedLinks: tree.skippedSymlinks, skippedOther: tree.skippedOther, skippedInvalid: tree.skippedInvalid, closed: false };
     const entries: Entry[] = tree.files.map(file => ({
       batch: active.batch,
       folder,
       relative: file.path,
       job: upload
-        ? { kind: "upload", sessionId: job.sessionId, localPath: localJoin(localRoot, file.path), remoteDir: remoteJoin(remoteRoot, relativeParent(file.path)), overwrite: false }
-        : { kind: "download", sessionId: job.sessionId, remotePath: remoteJoin(remoteRoot, file.path), localPath: localJoin(localRoot, file.path), overwrite: false },
+        ? { kind: "upload", group: job.group, sessionId: job.sessionId, localPath: localJoin(localRoot, file.path), remoteDir: remoteJoin(remoteRoot, relativeParent(file.path)), overwrite: false }
+        : { kind: "download", group: job.group, sessionId: job.sessionId, remotePath: remoteJoin(remoteRoot, file.path), localPath: localJoin(localRoot, file.path), overwrite: false },
     }));
     this.pending.unshift(...entries);
     if (entries.length === 0) this.closeFolder(folder, { state: "done" });
@@ -212,7 +233,7 @@ export class TransferQueue<C> {
     catch (reason: unknown) {
       if (active.controller.signal.aborted) return "done";
       // Dropped folders arrive as plain uploads; the backend tells them apart.
-      if (job.kind === "upload" && !active.folder && errorCode(reason) === "DIRECTORY") return this.expand(active, { kind: "uploadFolder", sessionId: job.sessionId, localPath: job.localPath, remoteDir: job.remoteDir });
+      if (job.kind === "upload" && !active.folder && errorCode(reason) === "DIRECTORY") return this.expand(active, { kind: "uploadFolder", group: job.group, sessionId: job.sessionId, localPath: job.localPath, remoteDir: job.remoteDir });
       if (errorCode(reason) !== "EXISTS") throw reason;
       const signal = active.controller.signal;
       // Cancellation releases the queue even if an injected dialog never answers.
@@ -249,7 +270,7 @@ export class TransferQueue<C> {
     if (folder.skippedInvalid) parts.push(tp("transfer.folderSkippedInvalid", folder.skippedInvalid));
     const summary = parts.join(", ");
     const error = end.state === "failed" ? end.reason : failed ? tp("transfer.folderFailed", failed) : undefined;
-    this.notify({ sessionId: folder.sessionId, dir: folder.dir, kind: folder.kind, summary, ...(end.state === "cancelled" ? { cancelled: true } : {}), ...(error === undefined ? {} : { error }) });
+    this.notify({ sessionId: folder.sessionId, dir: folder.dir, kind: folder.kind, summary, ...(end.state === "cancelled" ? { cancelled: true } : {}), ...(error === undefined ? {} : { error }) }, folder.group);
   }
   private settle(active: Active, outcome: Outcome, error: string | undefined, code: string | undefined): void {
     const { job, folder } = active;
@@ -257,6 +278,7 @@ export class TransferQueue<C> {
     if (folder) {
       folder.processed++;
       if (error !== undefined) folder.failedPaths.push(active.relative ?? "?");
+      else if (outcome === "skipped" && job.group !== undefined) folder.failedPaths.push(active.relative ?? "?");
       else if (outcome === "done" && !aborted) folder.transferred++;
       if (aborted) this.closeFolder(folder, { state: "cancelled" });
       else if (code !== undefined && SESSION_ERRORS.has(code)) {
@@ -267,8 +289,7 @@ export class TransferQueue<C> {
       return;
     }
     if (outcome === "expanded") return;
-    const dir = job.kind === "upload" || job.kind === "uploadFolder" ? job.remoteDir : parentPath(job.remotePath);
-    this.notify({ sessionId: job.sessionId, dir, kind: direction(job), ...(error === undefined ? {} : { error }), ...(aborted ? { cancelled: true } : {}) });
+    this.finishJob(job, error, aborted || (outcome === "skipped" && job.group !== undefined));
   }
   private async drain(): Promise<void> {
     if (this.running) return;
@@ -276,7 +297,9 @@ export class TransferQueue<C> {
     try {
       let entry: Entry | undefined;
       while ((entry = this.pending.shift()) !== undefined) {
-        const active: Active = { ...entry, controller: new AbortController(), text: t("transfer.preparing") };
+        let markSettled!: () => void;
+        const settled = new Promise<void>(resolve => { markSettled = resolve; });
+        const active: Active = { ...entry, controller: new AbortController(), text: t("transfer.preparing"), settled };
         this.active = active;
         this.emit();
         let error: string | undefined;
@@ -293,6 +316,7 @@ export class TransferQueue<C> {
         await active.cancellation;
         this.settle(active, outcome, error, code);
         this.active = null;
+        markSettled();
         this.emit();
       }
     } finally { this.running = false; }

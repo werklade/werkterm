@@ -195,14 +195,14 @@ pub struct SaveResult {
     pub size: u64,
     pub mtime: Option<u64>,
 }
-struct InstanceCache {
-    path: PathBuf,
+pub(crate) struct InstanceCache {
+    pub(crate) path: PathBuf,
     _lock: fs::File,
 }
 static INSTANCE_CACHE: StdMutex<Option<InstanceCache>> = StdMutex::new(None);
 
 // Locks protect live instances regardless of age. Unknown entries are left alone.
-fn clean_stale_instances(root: &Path) -> std::io::Result<()> {
+pub(crate) fn clean_stale_instances(root: &Path) -> std::io::Result<()> {
     fs::create_dir_all(root)?;
     for entry in fs::read_dir(root)? {
         let Ok(entry) = entry else {
@@ -257,7 +257,7 @@ pub fn init_cache(app: &tauri::AppHandle) -> Result<(), String> {
     *INSTANCE_CACHE.lock().map_err(io_error)? = Some(create_instance_cache(&root)?);
     Ok(())
 }
-fn create_instance_cache(root: &Path) -> Result<InstanceCache, String> {
+pub(crate) fn create_instance_cache(root: &Path) -> Result<InstanceCache, String> {
     let started = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(io_error)?

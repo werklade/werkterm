@@ -29,7 +29,8 @@ import { formatSize } from "../lib/formatSize";
 import { loadFileSort, saveFileSort, sortFileEntries, type FileSortColumn } from "../lib/fileSort";
 import type { Settings } from "../lib/settings";
 import { countEntries, createFile, deleteEntry, makeDirectory, moveEntries, remoteChild, renameEntry } from "../lib/transfers";
-import type { TransferQueueHandle } from "../lib/transferQueue";
+import { checkDragOutNames, discardDragOut, localChild, prepareDragOut, startDragOut } from "../lib/dragOut";
+import type { TransferJob, TransferQueueHandle } from "../lib/transferQueue";
 import { backendErrorText } from "../lib/transferFormat";
 import { currentLocale, tp, useT, type TextKey } from "../i18n";
 import { collapseToFocus, EMPTY_SELECTION, focusOnly, isSelected, moveFocus, prune, selectAll, selectRange, selectSingle, toggle, type Selection } from "../lib/browserSelection";
@@ -84,7 +85,7 @@ type BrowserPress = {
   y: number;
   names: string[] | null;
 };
-type Action = "sudo" | "chmod" | "up" | "refresh" | "download" | "upload" | "uploadFolder" | "mkdir" | "create" | "delete" | "rename" | "edit" | "copyPath" | "insertPath" | "properties";
+type Action = "sudo" | "chmod" | "up" | "refresh" | "download" | "dragOut" | "upload" | "uploadFolder" | "mkdir" | "create" | "delete" | "rename" | "edit" | "copyPath" | "insertPath" | "properties";
 // Module-level lists hold keys only; they are translated while rendering.
 const actions: { icon: IconName; label: TextKey; action?: Action }[] = [
   { icon: "folder-up", label: "browser.action.up", action: "up" },
@@ -178,7 +179,14 @@ export function FileBrowser({ markedSource, onCompareFile, tab, settings, onSett
   const [promptSequence, setPromptSequence] = useState(0);
   const movePress = useRef<BrowserPress | null>(null);
   const suppressRowClick = useRef(false);
-  const [moveDrag, setMoveDrag] = useState<{ x: number; y: number; label: string; target: string | null } | null>(null);
+  const [moveDrag, setMoveDrag] = useState<{ x: number; y: number; label: string; target: string | null; outside?: boolean } | null>(null);
+  const [dragOut, setDragOut] = useState<{ paths?: string[]; name: string } | null>(null);
+  const preparation = useRef<{
+    queue: TransferQueueHandle;
+    dir?: string;
+    dragging: boolean;
+    unsubscribe?: () => void;
+  } | null>(null);
   const upButton = useRef<HTMLButtonElement>(null);
   const promptRef = useRef<BrowserPrompt | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -324,6 +332,94 @@ export function FileBrowser({ markedSource, onCompareFile, tab, settings, onSett
       if (mounted.current) { setBusy(false); refresh(); }
     }
   };
+  const discard = (dir: string) => {
+    void discardDragOut(dir).catch(() => undefined);
+  };
+  const clearPreparation = () => {
+    const pending = preparation.current;
+    preparation.current = null;
+    pending?.unsubscribe?.();
+    const dir = pending?.dir;
+    if (dir && !pending.dragging) {
+      void pending.queue.cancelGroup(dir).then(() => discard(dir));
+    }
+  };
+  const dismissPreparation = () => {
+    clearPreparation();
+    setDragOut(null);
+  };
+  useEffect(() => {
+    setDragOut(null);
+    return clearPreparation;
+  }, [id, sessionId, ready, transferQueue]);
+
+  const prepareOut = async (entries: DirEntry[]) => {
+    if (!writable || busy || !listing || sessionId === undefined) return;
+    const items = entries.filter(entry => entry.kind !== "other");
+    if (items.length === 0) return;
+    clearPreparation();
+    setDragOut({ name: items[0].name });
+    const pending: NonNullable<typeof preparation.current> = { queue: transferQueue, dragging: false };
+    preparation.current = pending;
+    const parent = listing.path;
+    try {
+      await checkDragOutNames(items.map(entry => entry.name));
+      if (preparation.current !== pending) return;
+      const dir = await prepareDragOut();
+      if (preparation.current !== pending) {
+        discard(dir);
+        return;
+      }
+      pending.dir = dir;
+      const windows = sep() === "\\";
+      const paths = items.map(entry => localChild(dir, entry.name, windows));
+      const jobs = items.map((entry, index): TransferJob => {
+        const common = { sessionId, remotePath: remoteChild(parent, entry.name), group: dir };
+        return isDirectory(entry)
+          ? { ...common, kind: "downloadFolder", localParent: dir }
+          : { ...common, kind: "download", localPath: paths[index], overwrite: false };
+      });
+      let remaining = jobs.length;
+      pending.unsubscribe = transferQueue.onFinished(event => {
+        if (event.group !== dir || preparation.current !== pending) return;
+        if (event.error !== undefined || event.cancelled) {
+          dismissPreparation();
+          fail(event.error ?? "CANCELLED");
+          return;
+        }
+        if (--remaining > 0) return;
+        pending.unsubscribe?.();
+        pending.unsubscribe = undefined;
+        setDragOut({ paths, name: items[0].name });
+      });
+      transferQueue.enqueue(jobs);
+    } catch (reason) {
+      if (preparation.current === pending) {
+        dismissPreparation();
+        fail(reason);
+      }
+    }
+  };
+
+  const dragPrepared = async (paths: string[]) => {
+    const pending = preparation.current;
+    if (!pending?.dir || pending.dragging) return;
+    pending.dragging = true;
+    try {
+      await startDragOut(paths);
+    } catch (reason) {
+      if (preparation.current === pending) {
+        dismissPreparation();
+        if (mounted.current) callbacks.current.onStatus(backendErrorText(reason));
+      }
+    } finally {
+      pending.dragging = false;
+      if (preparation.current !== pending) discard(pending.dir);
+    }
+  };
+
+  const outsideWindow = ({ clientX, clientY }: PointerEvent) =>
+    clientX < 0 || clientY < 0 || clientX >= window.innerWidth || clientY >= window.innerHeight;
   const canStartMove = writable && !busy && renaming === null && !prompt;
   const startMovePress = (event: ReactPointerEvent<HTMLTableRowElement>, name: string) => {
     if (!canStartMove || event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey ||
@@ -367,6 +463,10 @@ export function FileBrowser({ markedSource, onCompareFile, tab, settings, onSett
       if (Math.abs(event.clientY - top) <= 24) list.scrollTop -= 12;
       else if (Math.abs(event.clientY - bottom) <= 24) list.scrollTop += 12;
     }
+    if (outsideWindow(event)) {
+      setMoveDrag({ x: event.clientX, y: event.clientY, label: t("browser.dragOutHint"), target: null, outside: true });
+      return;
+    }
     const names = press.names;
     const label = names.length === 1 ? names[0] : t("browser.dragCount", { count: names.length.toLocaleString(currentLocale()) });
     setMoveDrag({ x: event.clientX, y: event.clientY, label, target: moveTarget(event, listing.path, names) });
@@ -376,7 +476,12 @@ export function FileBrowser({ markedSource, onCompareFile, tab, settings, onSett
     if (!press || press.pointerId !== event.pointerId) return;
     cancelMove();
     if (!press.names || !canStartMove || !listing || sessionId === undefined) return;
-    const names = press.names, parent = listing.path, target = moveTarget(event, parent, names);
+    const names = press.names, parent = listing.path;
+    if (outsideWindow(event)) {
+      void prepareOut(sortedEntries.filter(entry => names.includes(entry.name)));
+      return;
+    }
+    const target = moveTarget(event, parent, names);
     if (target === null) return;
     const count = names.length;
     const limit = 1000;
@@ -433,12 +538,13 @@ export function FileBrowser({ markedSource, onCompareFile, tab, settings, onSett
     transferQueue.enqueue(paths.map(localPath => ({ kind: "upload", sessionId, localPath, remoteDir: listing.path })));
   };
   useEffect(() => transferQueue.onFinished(event => {
-    if (event.sessionId === sessionId && event.dir === (listing?.path ?? path)) setRevision(value => value + 1);
+    if (event.group === undefined && event.sessionId === sessionId && event.dir === (listing?.path ?? path)) setRevision(value => value + 1);
   }), [transferQueue, sessionId, listing?.path, path]);
   const perform = (action: Action | undefined, contextEntry?: DirEntry) => {
     if (action === "up") { navigate(upPath); return; }
     if (action === "refresh") { refresh(); return; }
     const targets = targetsFor(contextEntry);
+    if (action === "dragOut") { void prepareOut(targets); return; }
     if (action === "copyPath") {
       if (!listing || !targets.length) return;
       void writeClipboardText(targets.map(entry => entryPath(listing.path, entry)).join(isWindows ? "\r\n" : "\n"))
@@ -728,9 +834,24 @@ export function FileBrowser({ markedSource, onCompareFile, tab, settings, onSett
       ? <InlineRename name={entry.name} file={!isDirectory(entry)} label={t("browser.renameLabel", { name: entry.name })} onDone={value => commitRename(entry, value)} />
       : <span title={entry.name}>{entry.name}</span>}</span></td><td>{isDirectory(entry) ? "—" : formatSize(entry.size)}</td><td>{entry.modified === null ? "—" : new Date(entry.modified * 1000).toLocaleString(currentLocale(), { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", "")}</td></tr>;
     })}</tbody></table>{listing.entries.length === 0 && <p className="empty-state">{t("browser.empty")}</p>}</div>}
-    {moveDrag && <div aria-hidden="true" className="browser-drag-label" style={{ left: moveDrag.x + 12, top: moveDrag.y + 12 }}>{moveDrag.label}</div>}
+    {moveDrag && <div aria-hidden="true" className="browser-drag-label" style={moveDrag.outside ? {
+      left: `clamp(4px, ${moveDrag.x + 12}px, max(4px, calc(100vw - 280px)))`,
+      top: `clamp(4px, ${moveDrag.y + 12}px, max(4px, calc(100vh - 40px)))`,
+      maxWidth: "calc(100vw - 8px)",
+    } : { left: moveDrag.x + 12, top: moveDrag.y + 12 }}>{moveDrag.label}</div>}
     {listing && !loading && multiple && <p className="browser-selection-count" role="status">{t("browser.selectedCount", { count: selectedEntries.length })}</p>}
-    {context && <BrowserContextMenu {...context} editDisabled={!editorReady} transfersDisabled={!writable} insertDisabledTitle={prepareInsertion(targetsFor(context.entry)).reason} renameDisabled={!writable} permissionsDisabled={!permissionsReady || ((context.count ?? 1) > 1 && targetsFor(context.entry).every(entry => entry.kind === "symlink"))} permissionsTitle={permissionsRoute === null && listing?.mode === "local" ? t("browser.unixPermissionsUnavailable") : t("browser.onlySftp")} markedName={markedSource ? markedSource.path.split(/[\\/]/).pop() : undefined} onAnswer={action => { const entry = context.entry; setContext(null); if ((action === "remember" || action === "compare") && tab && listing && editorReady) onCompareFile?.({ tab, path: childPath(listing.path, entry.name) }, action === "remember"); else if (action === "rename") renameAfterMenu.current = entry; else if (action && action !== "remember" && action !== "compare") perform(action, entry); }} />}
+    {dragOut && <div className="browser-dragout-chip" role="group">
+      {dragOut.paths ? <div className="browser-dragout-body" onPointerDown={event => {
+        if (event.button !== 0 || !dragOut.paths) return;
+        event.preventDefault();
+        void dragPrepared(dragOut.paths);
+      }}>
+        <Icon name="download" />
+        <span>{tp("browser.dragOutReady", dragOut.paths.length, { name: dragOut.name })}</span>
+      </div> : <span role="status">{t("transfer.preparing")}</span>}
+      <button type="button" aria-label={t("browser.dragOutDismiss")} onClick={dismissPreparation}>×</button>
+    </div>}
+    {context && <BrowserContextMenu {...context} editDisabled={!editorReady} transfersDisabled={!writable} dragOutDisabled={!writable || busy} insertDisabledTitle={prepareInsertion(targetsFor(context.entry)).reason} renameDisabled={!writable} permissionsDisabled={!permissionsReady || ((context.count ?? 1) > 1 && targetsFor(context.entry).every(entry => entry.kind === "symlink"))} permissionsTitle={permissionsRoute === null && listing?.mode === "local" ? t("browser.unixPermissionsUnavailable") : t("browser.onlySftp")} markedName={markedSource ? markedSource.path.split(/[\\/]/).pop() : undefined} onAnswer={action => { const entry = context.entry; setContext(null); if ((action === "remember" || action === "compare") && tab && listing && editorReady) onCompareFile?.({ tab, path: childPath(listing.path, entry.name) }, action === "remember"); else if (action === "rename") renameAfterMenu.current = entry; else if (action && action !== "remember" && action !== "compare") perform(action, entry); }} />}
     {uploadMenu && <UploadMenu {...uploadMenu} onAnswer={choice => { setUploadMenu(null); if (choice) perform(choice); }} />}
     {prompt?.type === "sudo" ? <SecretDialog key={promptSequence} title={t("browser.sudoPasswordTitle", { label: prompt.label })} prompt={{ type: "secret", requestId: 0, kind: "password", label: prompt.label }} onAnswer={prompt.answer} />
       : prompt?.type === "permissions" ? <PermissionsDialog key={promptSequence} entry={prompt.entry} count={prompt.count} anyDir={prompt.anyDir} onAnswer={prompt.answer} />

@@ -74,6 +74,7 @@ libc = "=0.2.191"
 gtk = "0.18"
 
 [target.'cfg(windows)'.dependencies]
+drag = "=2.1.1"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",

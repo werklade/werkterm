@@ -1,10 +1,10 @@
 import { useModal } from "./useModal";
 import type { DirEntry } from "../lib/fs";
 import { useT } from "../i18n";
-export type ContextAction = "edit" | "download" | "chmod" | "rename" | "delete" | "remember" | "compare" | "copyPath" | "insertPath" | "properties";
+export type ContextAction = "edit" | "download" | "dragOut" | "chmod" | "rename" | "delete" | "remember" | "compare" | "copyPath" | "insertPath" | "properties";
 interface MenuItem<A extends string> { action: A; label: string; disabled?: boolean; title?: string; shortcut?: string }
 /** `count` > 1: the menu acts on the whole multi-selection; single-entry actions are disabled. */
-export function BrowserContextMenu({ entry, x, y, onAnswer, markedName, permissionsDisabled, permissionsTitle, renameDisabled, editDisabled, transfersDisabled, insertDisabledTitle, count = 1 }: { editDisabled?: boolean; transfersDisabled?: boolean; insertDisabledTitle?: string; renameDisabled?: boolean; permissionsDisabled?: boolean; permissionsTitle?: string; markedName?: string; entry: DirEntry; x: number; y: number; count?: number; onAnswer: (action: ContextAction | null) => void }) {
+export function BrowserContextMenu({ entry, x, y, onAnswer, markedName, permissionsDisabled, permissionsTitle, renameDisabled, editDisabled, transfersDisabled, dragOutDisabled, insertDisabledTitle, count = 1 }: { editDisabled?: boolean; transfersDisabled?: boolean; dragOutDisabled?: boolean; insertDisabledTitle?: string; renameDisabled?: boolean; permissionsDisabled?: boolean; permissionsTitle?: string; markedName?: string; entry: DirEntry; x: number; y: number; count?: number; onAnswer: (action: ContextAction | null) => void }) {
   const t = useT();
   const file = entry.kind === "file" || (entry.kind === "symlink" && !entry.targetIsDir);
   const many = count > 1;
@@ -14,6 +14,7 @@ export function BrowserContextMenu({ entry, x, y, onAnswer, markedName, permissi
     ...(entry.kind === "file" || entry.kind === "dir" ? [{ action: "remember" as const, label: t("browser.ctx.remember"), disabled: editDisabled, ...singleOnly }, ...(markedName ? [{ action: "compare" as const, label: t("browser.ctx.compare", { name: markedName }), disabled: editDisabled, ...singleOnly }] : [])] : []),
     // Folders download recursively; links to folders are followed for the selected folder only.
     { action: "download", label: t("browser.action.download"), disabled: transfersDisabled || (!many && entry.kind !== "file" && entry.kind !== "dir" && entry.kind !== "symlink") },
+    { action: "dragOut", label: t("browser.action.dragOut"), disabled: dragOutDisabled || (!many && entry.kind === "other") },
     { action: "copyPath", label: t("browser.action.copyPath") },
     { action: "insertPath", label: t("browser.action.insertPath"), disabled: !!insertDisabledTitle, title: insertDisabledTitle, shortcut: t("browser.middleClick") },
     { action: "properties", label: t("browser.action.properties"), ...singleOnly },

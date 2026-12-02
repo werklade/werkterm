@@ -70,6 +70,66 @@ describe("TransferQueue", () => {
       { sessionId: 1, dir: "/remote", kind: "upload" },
     ]);
   });
+  it("reports the group once per file and folder job", async () => {
+    const f = setup();
+    const group = "staging";
+    f.listRemoteTree.mockResolvedValue({
+      dirs: [], files: [{ path: "child", size: 1, executable: false }],
+      skippedSymlinks: 0, skippedOther: 0, skippedInvalid: 0,
+    });
+    f.queue.enqueue([
+      { ...download("file"), group },
+      { kind: "downloadFolder", sessionId: 1, remotePath: "/remote/folder", localParent: "C:\\staging", group },
+    ]);
+    f.attempt(0).work.resolve();
+    await tick();
+    expect(f.finished).toHaveBeenCalledExactlyOnceWith({ sessionId: 1, dir: "/remote", kind: "download", group });
+    f.attempt(1).work.resolve();
+    await tick();
+    expect(f.finished).toHaveBeenCalledTimes(2);
+    expect(f.finished).toHaveBeenLastCalledWith({
+      sessionId: 1, dir: "/remote", kind: "download", summary: expect.any(String), group,
+    });
+  });
+  it("cancels the active folder child and queued jobs in only the requested group", async () => {
+    const f = setup();
+    const group = "staging";
+    f.listRemoteTree.mockResolvedValue({
+      dirs: [], files: ["first", "second"].map(path => ({ path, size: 1, executable: false })),
+      skippedSymlinks: 0, skippedOther: 0, skippedInvalid: 0,
+    });
+    f.queue.enqueue([
+      { kind: "downloadFolder", sessionId: 1, remotePath: "/remote/folder", localParent: "/local", group },
+      { ...download("queued"), group },
+      { ...download("unrelated"), group: "other" },
+    ]);
+    await tick();
+    const child = f.attempt(0);
+    expect(child.name).toBe("/remote/folder/first");
+    const settled = vi.fn();
+    const cancellation = f.queue.cancelGroup(group).then(settled);
+    await tick();
+    expect(f.cancel).toHaveBeenCalledExactlyOnceWith(child.id);
+    expect(settled).not.toHaveBeenCalled();
+    child.work.resolve();
+    await cancellation;
+    expect(f.attempts.map(attempt => attempt.name)).toEqual(["/remote/folder/first", "/remote/unrelated"]);
+    expect(f.finished.mock.calls.map(([event]) => [event.group, event.cancelled])).toEqual([[group, true], [group, true]]);
+    f.attempt(1).work.resolve();
+  });
+
+  it("reports cancellation of grouped jobs that never started", async () => {
+    const f = setup();
+    const group = "staging";
+    f.queue.enqueue([{ ...download("active"), group }, { ...download("waiting"), group }]);
+    f.queue.cancelCurrent();
+    f.attempt(0).work.resolve();
+    await tick();
+    expect(f.finished.mock.calls).toEqual([
+      [{ sessionId: 1, dir: "/remote", kind: "download", cancelled: true, group }],
+      [{ sessionId: 1, dir: "/remote", kind: "download", cancelled: true, group }],
+    ]);
+  });
   it.each(["overwrite", "skip", "overwriteAll", "cancel"] as const)("handles conflict answer %s", async answer => {
     const f = setup(); f.conflict.mockResolvedValue(answer);
     f.queue.enqueue([upload("a"), upload("b")]);

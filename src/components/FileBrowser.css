@@ -25,6 +25,22 @@
 .browser-list tr.browser-drop-target, .browser-toolbar button.browser-drop-target { outline: 2px solid var(--accent); outline-offset: -2px; }
 .browser-drag-label { position: fixed; z-index: 20; pointer-events: none; user-select: none; padding: 3px 6px; border-radius: 4px; background: var(--bg-panel); box-shadow: 0 2px 6px var(--shadow); font-size: 11px; }
 .browser-selection-count { margin: 4px 0 0; color: var(--fg-secondary); font-size: 11px; }
+.browser-dragout-chip {
+  display: flex;
+  align-items: center;
+  align-self: flex-start;
+  max-width: 100%;
+  margin: 4px 0 0;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 11px;
+}
+.browser-dragout-chip:hover, .browser-dragout-chip:focus-within { outline: 1px solid var(--accent); }
+.browser-dragout-body { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 6px; cursor: grab; user-select: none; }
+.browser-dragout-body .icon { flex: none; }
+.browser-dragout-body span { overflow-wrap: anywhere; }
+.browser-dragout-chip button { border: 0; background: transparent; color: inherit; }
 .browser-drop-active { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--bg-active); }
 .file-action-dialog { min-width: min(360px, calc(100vw - 32px)); }
 

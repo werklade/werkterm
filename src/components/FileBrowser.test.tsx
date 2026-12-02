@@ -11,11 +11,12 @@ import { InlineRename } from "./InlineRename";
 import { BrowserContextMenu } from "./BrowserContextMenu";
 import type { DirListing } from "../lib/fs";
 import { defaultSettings } from "../lib/settings";
+import type { TransferFinished } from "../lib/transferQueue";
 import type { Selection } from "../lib/browserSelection";
 
 // useState call order in FileBrowser: widths, sudoActive, browserMode, listing, input, loading, error, revision,
 // selection, renaming, context, uploadMenu, sort, busy, dragOver, prompt, ...
-const LISTING = 3, SELECTED = 8, RENAMING = 9, CONTEXT = 10, BUSY = 13;
+const LISTING = 3, SELECTED = 8, RENAMING = 9, CONTEXT = 10, BUSY = 13, DRAG_OUT = 18;
 const host = vi.hoisted(() => ({ index: 0, refIndex: 0, state: {} as Record<number, unknown>, setters: {} as Record<number, ReturnType<typeof vi.fn>>, refs: {} as Record<number, { current: unknown }> }));
 vi.mock("react", async importOriginal => ({
   ...await importOriginal<typeof import("react")>(),
@@ -60,15 +61,18 @@ function browser(state: Record<number, unknown>, browserTab: BrowserTab = tab) {
   host.index = 0; host.refIndex = 0;
   host.state = { [LISTING]: listing, ...state };
   const onStatus = vi.fn(), onPath = vi.fn(), onOpenFile = vi.fn(), enqueue = vi.fn();
+  const unsubscribe = vi.fn();
+  const cancelGroup = vi.fn<(group: string) => Promise<void>>().mockResolvedValue(undefined);
+  const onFinished = vi.fn<(listener: (event: TransferFinished) => void) => () => void>().mockReturnValue(unsubscribe);
   const tree = FileBrowser({
     tab: browserTab, settings: defaultSettings, onSettings() {}, onPath, onAccess() {}, onStatus, onOpenFile,
-    transferQueue: { enqueue, onFinished: () => () => {} } as never,
+    transferQueue: { enqueue, onFinished, cancelGroup },
   });
   const all = elements(tree);
   const renameButton = all.find(item => item.type === "button" && item.props["aria-label"] === "Umbenennen")!;
   const row = (name: string) => all.find(item => item.type === "tr" && String(item.key).endsWith("$" + name))!;
   const button = (label: string) => all.find(item => item.type === "button" && item.props["aria-label"] === label)!;
-  return { all, renameButton, button, row, onStatus, onPath, onOpenFile, enqueue };
+  return { all, renameButton, button, row, onStatus, onPath, onOpenFile, enqueue, onFinished, unsubscribe, cancelGroup };
 }
 const key = (key: string) => ({ key, preventDefault: vi.fn(), currentTarget: { getBoundingClientRect: () => ({ left: 0, bottom: 0 }) } });
 beforeEach(() => { terminalInsertRequests.clear(); vi.mocked(writeText).mockClear(); vi.mocked(invoke).mockReset(); vi.mocked(invoke).mockResolvedValue(undefined); host.refs = {}; });
@@ -397,13 +401,67 @@ it("orders the new actions after Download and disables Properties for multiple e
   terminalInsertRequests.set(tab.id, vi.fn());
   const single = pathMenu(["a link"]).items;
   const index = single.findIndex(item => item.action === "download");
-  expect(single.slice(index + 1, index + 5).map(item => item.action)).toEqual(["copyPath", "insertPath", "properties", "chmod"]);
-  expect(single[index + 2]).toMatchObject({ disabled: false, shortcut: "Mittlere Maustaste" });
-  expect(single[index + 3].disabled).toBeFalsy();
+  expect(single.slice(index + 1, index + 6).map(item => item.action)).toEqual(["dragOut", "copyPath", "insertPath", "properties", "chmod"]);
+  expect(single[index + 3]).toMatchObject({ disabled: false, shortcut: "Mittlere Maustaste" });
+  expect(single[index + 4].disabled).toBeFalsy();
   const multiple = pathMenu(["a link", "notes.txt"]).items;
   expect(multiple[index + 1].disabled).toBeFalsy();
-  expect(multiple[index + 2].disabled).toBe(false);
-  expect(multiple[index + 3].disabled).toBe(true);
+  expect(multiple[index + 2].disabled).toBeFalsy();
+  expect(multiple[index + 3].disabled).toBe(false);
+  expect(multiple[index + 4].disabled).toBe(true);
+});
+
+it("prepares mixed context targets and starts dragging from the chip on pointer down", async () => {
+  const view = pathMenu(["notes.txt", "www"], tab, listing);
+  const group = "/cache/drag-out/staging";
+  vi.mocked(invoke).mockResolvedValueOnce(undefined).mockResolvedValueOnce(group);
+  view.choose("dragOut");
+  await vi.waitFor(() => expect(view.enqueue).toHaveBeenCalledOnce());
+  expect(view.enqueue).toHaveBeenCalledWith([
+    { kind: "downloadFolder", sessionId: 7, remotePath: "/srv/www", localParent: group, group },
+    { kind: "download", sessionId: 7, remotePath: "/srv/notes.txt", localPath: `${group}/notes.txt`, overwrite: false, group },
+  ]);
+  const finish = view.onFinished.mock.calls[0][0];
+  const result = { sessionId: 7, dir: "/srv", kind: "download" as const, group };
+  const setChip = host.setters[DRAG_OUT];
+  finish({ ...result, group: "/cache/drag-out/old" });
+  finish(result);
+  expect(setChip).toHaveBeenCalledExactlyOnceWith({ name: "www" });
+  finish(result);
+  const chip = { paths: [`${group}/www`, `${group}/notes.txt`], name: "www" };
+  expect(setChip).toHaveBeenLastCalledWith(chip);
+  expect(view.unsubscribe).toHaveBeenCalledOnce();
+
+  expect(invoke).toHaveBeenNthCalledWith(1, "drag_out_check_names", { names: ["www", "notes.txt"] });
+  let finishDrag!: () => void;
+  vi.mocked(invoke).mockReturnValueOnce(new Promise<void>(resolve => { finishDrag = resolve; }));
+  const ready = browser({ [DRAG_OUT]: chip });
+  const body = ready.all.find(item => item.props.className === "browser-dragout-body")!;
+  (body.props.onPointerDown as Handler)({ button: 0, preventDefault: vi.fn() });
+  expect(invoke).toHaveBeenLastCalledWith("drag_out_start", { paths: chip.paths });
+  (ready.button("Bereitstellung verwerfen").props.onClick as Handler)({});
+  expect(invoke).not.toHaveBeenCalledWith("drag_out_discard", { dir: group });
+  finishDrag();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("drag_out_discard", { dir: group }));
+});
+
+it("prepares a symlink to a directory as a folder and cancels its group on dismissal", async () => {
+  const view = pathMenu(["a link"], tab, { ...listing, entries: [{ ...link, targetIsDir: true }] });
+  const group = "/cache/drag-out/staging";
+  vi.mocked(invoke).mockResolvedValueOnce(undefined).mockResolvedValueOnce(group);
+  view.choose("dragOut");
+  await vi.waitFor(() => expect(view.enqueue).toHaveBeenCalledWith([
+    { kind: "downloadFolder", sessionId: 7, remotePath: "/srv/a link", localParent: group, group },
+  ]));
+
+  let finishCancellation!: () => void;
+  view.cancelGroup.mockReturnValueOnce(new Promise<void>(resolve => { finishCancellation = resolve; }));
+  const preparing = browser({ [DRAG_OUT]: { name: "a link" } });
+  (preparing.button("Bereitstellung verwerfen").props.onClick as Handler)({});
+  expect(view.cancelGroup).toHaveBeenCalledExactlyOnceWith(group);
+  expect(invoke).not.toHaveBeenCalledWith("drag_out_discard", { dir: group });
+  finishCancellation();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("drag_out_discard", { dir: group }));
 });
 
 it.each([
