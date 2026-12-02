@@ -70,6 +70,40 @@ fn rename_paths(parent: &str, name: &str, new_name: &str) -> Result<(String, Str
     let to = remote_join(parent, new_name)?;
     Ok((from, to))
 }
+fn move_paths(parent: &str, name: &str, target: &str) -> Result<(String, String), String> {
+    let parent = action_path(parent)?;
+    let from = remote_join(&parent, name)?;
+    let target = action_path(target)?;
+    let parent_parts = parent.split('/').filter(|part| !part.is_empty());
+    let mut target_parts = target.split('/').filter(|part| !part.is_empty());
+    if parent.starts_with('/') == target.starts_with('/') && parent_parts.eq(target_parts.clone()) {
+        return Err(ui_err("MOVE_SAME_FOLDER").into());
+    }
+    if from.starts_with('/') == target.starts_with('/')
+        && from
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .all(|part| target_parts.next() == Some(part))
+    {
+        return Err(ui_err("MOVE_INTO_ITSELF").into());
+    }
+    let to = remote_join(&target, name)?;
+    Ok((from, to))
+}
+fn move_plan(
+    parent: &str,
+    names: &[String],
+    target: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let mut seen = HashSet::with_capacity(names.len());
+    if names.iter().any(|name| !seen.insert(name)) {
+        return Err(ui_err("INVALID_NAME").into());
+    }
+    names
+        .iter()
+        .map(|name| move_paths(parent, name, target))
+        .collect()
+}
 fn validate_path(path: &str) -> Result<(), String> {
     if path.contains('\0') {
         Err(ui_err("INVALID_PATH").into())
@@ -564,6 +598,44 @@ impl SshManager {
         }
         sftp.rename(from, to).await.map_err(ssh_error)
     }
+    pub async fn move_entries(
+        &self,
+        id: u32,
+        parent: String,
+        names: Vec<String>,
+        target: String,
+    ) -> Result<(), String> {
+        const LIMIT: usize = 1000;
+        if names.len() > LIMIT {
+            return Err(ui_err("MOVE_TOO_MANY")
+                .arg("limit", LIMIT.to_string())
+                .into());
+        }
+        if names.is_empty() {
+            return Ok(());
+        }
+        let plan = move_plan(&parent, &names, &target)?;
+        let sftp = self.action_sftp(id).await?;
+        for (name, (_, to)) in names.iter().zip(&plan) {
+            if existing(&sftp, to).await?.is_some() {
+                return Err(ui_err("EXISTS").arg("name", name.as_str()).into());
+            }
+        }
+        for (moved, (name, (from, to))) in names.into_iter().zip(plan).enumerate() {
+            if let Err(error) = sftp.rename(from, to).await {
+                let reason = ssh_error(error);
+                if moved == 0 {
+                    return Err(reason);
+                }
+                return Err(ui_err("MOVE_PARTIAL")
+                    .arg("moved", moved.to_string())
+                    .arg("name", name)
+                    .arg("reason", reason)
+                    .into());
+            }
+        }
+        Ok(())
+    }
     pub async fn count_entries(&self, id: u32, path: String) -> Result<u64, String> {
         let path = action_path(&path)?;
         let sftp = self.action_sftp(id).await?;
@@ -670,6 +742,48 @@ mod tests {
         assert_eq!(rename_paths("/sr\0v", "a", "b"), Err("INVALID_PATH".into()));
         // Backslashes, spaces and non-ASCII are valid on POSIX servers.
         assert!(rename_paths("/srv", "a", "b\\c ä").is_ok());
+    }
+    #[test]
+    fn move_paths_validate_names_and_targets() {
+        assert_eq!(
+            move_paths("/x/../a", "b", "/dest"),
+            Err("INVALID_PATH".into())
+        );
+        assert_eq!(
+            move_paths("/a/", "b", "/dest"),
+            Ok(("/a/b".into(), "/dest/b".into()))
+        );
+        for name in ["", ".", "..", "sub/file", "a\0b"] {
+            assert_eq!(move_paths("/a", name, "/dest"), Err("INVALID_NAME".into()));
+        }
+        for target in ["", "/a/../b", "/a/./b", "/a\0b"] {
+            assert_eq!(move_paths("/a", "b", target), Err("INVALID_PATH".into()));
+        }
+        for (parent, target) in [("/a/", "/a"), ("/", "///"), ("/a/b", "/a//b/")] {
+            assert_eq!(
+                move_paths(parent, "b", target),
+                Err("MOVE_SAME_FOLDER".into())
+            );
+        }
+        for target in ["/a/b", "/a/b/", "/a//b/sub/"] {
+            assert_eq!(
+                move_paths("/a", "b", target),
+                Err("MOVE_INTO_ITSELF".into())
+            );
+        }
+        assert_eq!(
+            move_paths("/a/", "b", "/a/bc/"),
+            Ok(("/a/b".into(), "/a/bc/b".into()))
+        );
+        assert_eq!(move_paths("/a", "b", "/"), Ok(("/a/b".into(), "/b".into())));
+    }
+    #[test]
+    fn move_plan_rejects_duplicate_names() {
+        let names = ["a".into(), "b".into(), "a".into()];
+        assert_eq!(
+            move_plan("/src", &names, "/dest"),
+            Err("INVALID_NAME".into())
+        );
     }
     #[test]
     fn remote_paths_use_posix_separator() {

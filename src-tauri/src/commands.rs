@@ -772,6 +772,16 @@ pub async fn ssh_rename(
     state.rename(id, parent, name, new_name).await
 }
 #[tauri::command]
+pub async fn ssh_move(
+    state: State<'_, Arc<SshManager>>,
+    id: u32,
+    parent: String,
+    names: Vec<String>,
+    target: String,
+) -> Result<(), String> {
+    state.move_entries(id, parent, names, target).await
+}
+#[tauri::command]
 pub async fn ssh_count_entries(
     state: State<'_, Arc<SshManager>>,
     id: u32,

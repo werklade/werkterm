@@ -91,6 +91,21 @@ it("places the rename button right after delete and enables it only with a selec
   expect(browser({ [SELECTED]: sel("notes.txt"), [LISTING]: { ...listing, mode: "local" } }, { ...tab, kind: "local" }).renameButton.props.disabled).toBe(true);
 });
 
+it("offers drop targets only on SFTP folders and the up button below root", () => {
+  const withLink = { ...listing, entries: [...listing.entries, {
+    name: "link", kind: "symlink", size: 0, permissions: 0o777, modified: null, targetIsDir: true,
+  }] };
+  const view = browser({ [LISTING]: withLink });
+  expect(view.row("www").props["data-browser-drop"]).toBe("/srv/www");
+  expect(view.row("notes.txt").props["data-browser-drop"]).toBeUndefined();
+  expect(view.row("link").props["data-browser-drop"]).toBeUndefined();
+  expect(view.button("Ordner hoch").props["data-browser-drop"]).toBe("/");
+  expect(browser({ [LISTING]: { ...withLink, path: "/" } }).button("Ordner hoch").props["data-browser-drop"]).toBeUndefined();
+  const fallback = browser({ [LISTING]: { ...withLink, mode: "exec" } });
+  expect(fallback.row("www").props["data-browser-drop"]).toBeUndefined();
+  expect(fallback.button("Ordner hoch").props["data-browser-drop"]).toBeUndefined();
+});
+
 it("starts editing in place from the toolbar button and from F2 on the row", () => {
   const view = browser({ [SELECTED]: sel("notes.txt") });
   (view.renameButton.props.onClick as Handler)({});

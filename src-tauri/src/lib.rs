@@ -194,6 +194,7 @@ pub fn run() {
             commands::ssh_mkdir,
             commands::ssh_create_file,
             commands::ssh_rename,
+            commands::ssh_move,
             commands::ssh_count_entries,
             commands::ssh_delete,
             commands::local_list_dir,
