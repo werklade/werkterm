@@ -5,6 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- WSL file browser on Windows: symbolic links to folders can be opened. Windows cannot follow links inside the `\wsl.localhost` share, so Werkterm resolves them inside the distribution (`realpath`, one `find` call per folder that contains links) and shows the folder the link points to; links to files open in the editor. Delete and rename still act on the link itself, not on its target (issue #51).
+- Release text: the English text names the English menu path "Help > Check for updates" (issue #56).
+
 ## [1.4.0] – 2026-12-02
 
 ### Added

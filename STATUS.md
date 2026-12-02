@@ -1,6 +1,6 @@
 # STATUS – Werkterm
 
-Stand: 2026-11-30
+Stand: 2026-12-02
 
 Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 
@@ -41,6 +41,11 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   für Fehler und Funktionswünsche auf GitHub.
 
 ## In Arbeit
+- #51 (Symlinks auf Ordner im WSL-Dateibrowser): auf `main` (9184e96, 2026-12-02), Umsetzung Codex, Review Codex.
+  Unter Windows gegen echte WSL-Links gemessen (absolut, relativ, Kette, nach /mnt/c, defekt, Datei-Link). Offen:
+  Handprüfung in der App im nächsten Testbuild.
+- #56 (englischer Menüpfad im Release-Text): auf `main` (8a7f592), geschlossen; sichtbar ab dem nächsten Release-Text.
+- Vorbereitung als Issue-Kommentar (2026-12-02): #32, #10 (1.5.0), #47, #13 (2.0.0). #46 ohne Milestone im Backlog.
 - #49 (Version und wirksamer Update-Kanal im Fenstertitel): auf `main` (2026-11-30), Vitest, Build und Clippy grün,
   Reviews durch Codex und code-reviewer. In Testbuild 1.3.8 enthalten. Offen: Titel in der App (Windows und Linux) im
   nächsten Testbuild ansehen.
