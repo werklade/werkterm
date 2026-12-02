@@ -40,6 +40,7 @@ export interface BrowserTab {
   terminalId?: number;
   kind: "local" | "wsl" | "ssh" | "telnet" | "serial" | "editor" | "diff" | "folderDiff";
   title: string;
+  customTitle?: string;
   /** Built-in titles: translated at render time from this key; `title` stays the plain-text fallback. */
   titleKey?: TextKey;
   titleParams?: Record<string, string | number>;

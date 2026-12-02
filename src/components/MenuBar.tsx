@@ -46,6 +46,8 @@ export function MenuBar({ menus, onAction, onOpen, toolbarIcon, iconOnly = false
     const outside = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) close(false); };
     const key = (e: KeyboardEvent) => {
       if (toolbarIcon || document.querySelector("dialog[open]")) return;
+      // Typing a new name (tab or file browser entry) must not trigger menus or shortcuts such as Ctrl+Shift+W.
+      if (e.target instanceof Element && e.target.closest(".browser-rename")) return;
       if (e.key === "F10" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         e.preventDefault(); e.stopPropagation();
         previous.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;

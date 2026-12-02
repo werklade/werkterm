@@ -88,6 +88,10 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Branch test/1.3.1 gelöscht, Server-Ordner `downloads/1.3.1` entfernt und gesperrt (2026-11-24).
 - Testbuild 1.3.2: abgelöst durch 1.3.3; Branch test/1.3.2 gelöscht (2026-11-24), Server-Ordner `downloads/1.3.2`
   entfernen und sperren steht noch aus (Nutzer, Betriebshandbuch Abschnitt 4).
+- #55 (Terminal-Tabs umbenennen, Tester-Wunsch): auf `main` (2026-12-02). Nur für die offene Sitzung, nicht gespeichert.
+  Im Browser bedient (Doppelklick, F2, Enter, Escape, Verlassen, Kontextmenü, Zurücksetzen, Mittelklick im Feld), Reviews
+  durch Codex und code-reviewer eingearbeitet. Offen: Handprüfung in der App (Fokus nach Klick ins Terminal, Aussehen des
+  Feldes in Dunkel/Hell).
 - Testbuild 1.3.11 (Branch test/1.3.11 = main bis e9cd312 plus Versionscommit 6d7e9b5, Run 46738416935, 2026-12-01, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.11` angelegt,

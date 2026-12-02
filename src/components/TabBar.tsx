@@ -1,26 +1,34 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { KindIcon } from "./KindIcon";
 import { Icon } from "./Icon";
+import { InlineRename } from "./InlineRename";
 import { MenuBar } from "./MenuBar";
 import type { ShellKind, ShellProfile } from "../lib/pty";
 import { isElevatedProfile, profileFromAction, profileKind, profileMenuItems } from "../lib/shellProfiles";
 import type { ConnectionKind } from "../lib/kindIcon";
 import { pageTarget, revealTarget, tabScrollState, wheelTarget } from "../lib/tabScroll";
+import { cleanTabTitle, displayTitle, isTerminalTab } from "../lib/tabTitle";
 import { useT } from "../i18n";
 
-export interface TerminalTab { profile?: string; startCommand?: string; recording?: boolean; id: number; kind: ConnectionKind; title: string; exited: boolean; tooltip?: string; dirty?: boolean; shell?: string; logPath?: string; connected?: boolean }
+export interface TerminalTab { profile?: string; startCommand?: string; recording?: boolean; id: number; kind: ConnectionKind; title: string; customTitle?: string; exited: boolean; tooltip?: string; dirty?: boolean; shell?: string; logPath?: string; connected?: boolean }
 interface Props {
   onLogToggle?(id: number): void; onOpenLogFolder?(): void;
   showNumbers?: boolean; showClose?: boolean;
   tabs: TerminalTab[]; activeId: number | null; hasWsl: boolean;
   /** Installed shells (Windows); the shell menu lists them when there is more than one. */
   profiles?: ShellProfile[]; /** Explain missing administrator entries (per-user install). */ adminHint?: boolean; onMenuOpen?: () => void;
+  onRename: (id: number, title: string | undefined) => void;
   onSelect: (id: number) => void; onClose: (id: number) => void; onOpen: (kind: ShellKind, startCommand?: undefined, profile?: string) => void;
 }
 function tabIcon(tab: TerminalTab) {
   if (tab.startCommand === "hardware") return <Icon name="tools"/>;
   if (tab.startCommand === "processes") return <Icon name="view"/>;
   return <KindIcon kind={tab.kind} shell={tab.shell} profile={tab.profile}/>;
+}
+
+function tabTooltip(tab: TerminalTab) {
+  if (tab.customTitle === undefined) return tab.tooltip ?? tab.title;
+  return [...new Set([tab.customTitle, tab.tooltip ?? tab.title])].join("\n");
 }
 
 function navigationIcon(path: string) {
@@ -34,17 +42,27 @@ function revealActiveTab(viewport: HTMLDivElement, activeChanged = false) {
   if (target !== null || activeChanged) viewport.scrollTo({ left: target ?? viewport.scrollLeft, behavior: "instant" });
 }
 
-export function TabBar({ onLogToggle, onOpenLogFolder, tabs, activeId, hasWsl, profiles = [], adminHint = false, onMenuOpen, onSelect, onClose, onOpen, showNumbers = false, showClose = true }: Props) {
+export function TabBar({ onLogToggle, onOpenLogFolder, tabs, activeId, hasWsl, profiles = [], adminHint = false, onMenuOpen, onSelect, onClose, onOpen, onRename, showNumbers = false, showClose = true }: Props) {
   const t = useT();
   const [context, setContext] = useState<{ id: number; x: number; y: number } | null>(null);
+  const [renamingId, setRenamingId] = useState<number | null>(null);
+  const renameFocusId = useRef<number>(null);
+  useLayoutEffect(() => {
+    if (renamingId !== null || renameFocusId.current === null) return;
+    const id = renameFocusId.current; renameFocusId.current = null;
+    // Enter/Escape leave the focus nowhere: return it to the tab. After Tab or a click into the terminal the new
+    // target takes the focus only after the blur, so wait a frame and leave it there.
+    const frame = requestAnimationFrame(() => { if (!document.activeElement || document.activeElement === document.body) document.getElementById(`tab-${id}`)?.focus(); });
+    return () => cancelAnimationFrame(frame);
+  }, [renamingId]);
   const menu = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const navigation = useRef<HTMLDivElement>(null);
   const viewportWidth = useRef<number>(null);
   const activeVisible = useRef(true);
   const previousActiveId = useRef(activeId);
-  const signature = JSON.stringify([showNumbers, showClose, tabs.map(tab => [
-    tab.id, tab.title, tab.exited, !!tab.dirty, !!tab.recording, !!tab.logPath, tab.profile, tab.startCommand,
+  const signature = JSON.stringify([showNumbers, showClose, renamingId, tabs.map(tab => [
+    tab.id, displayTitle(tab), tab.exited, !!tab.dirty, !!tab.recording, !!tab.logPath, tab.profile, tab.startCommand,
   ])]);
   const [scroll, setScroll] = useState({ overflow: false, canLeft: false, canRight: false });
   const measuredScroll = useRef(scroll);
@@ -128,25 +146,45 @@ export function TabBar({ onLogToggle, onOpenLogFolder, tabs, activeId, hasWsl, p
     return () => document.removeEventListener("pointerdown", dismiss);
   }, [context]);
   const contextTab = tabs.find(tab => tab.id === context?.id);
+  const canRenameContextTab = contextTab !== undefined && isTerminalTab(contextTab);
+  const contextMenuHeight = 140 + (canRenameContextTab ? contextTab.customTitle === undefined ? 32 : 64 : 0);
+  const startRename = (tab: TerminalTab) => {
+    if (!isTerminalTab(tab)) return;
+    setContext(null);
+    setRenamingId(tab.id);
+  };
+  const finishRename = (tab: TerminalTab, value: string | null) => {
+    if (value !== null) {
+      // An unchanged name keeps the automatic (translated) title; typing the original name resets.
+      const cleaned = cleanTabTitle(value);
+      if (cleaned !== displayTitle(tab)) onRename(tab.id, cleaned === tab.title ? undefined : cleaned);
+    }
+    renameFocusId.current = tab.id;
+    setRenamingId(null);
+  };
   const tabTitle = (tab: TerminalTab, index: number) =>
-    `${showNumbers ? `${index + 1}. ` : ""}${tab.dirty ? "● " : ""}${tab.title}${tab.exited ? ` (${t("tab.exited")})` : ""}`;
+    `${showNumbers ? `${index + 1}. ` : ""}${tab.dirty ? "● " : ""}${displayTitle(tab)}${tab.exited ? ` (${t("tab.exited")})` : ""}`;
 
   return <div className="tabbar">
     <div ref={viewport} className="tabs" role="tablist" aria-label={t("tabs.label")}>
       <div className={`tab tab-home ${activeId === 0 ? "active" : ""}`}><button type="button" role="tab" id="tab-home" aria-controls="home-panel" aria-selected={activeId === 0} onClick={() => selectTab(0)} title={t("tab.home")}><Icon name="home"/><span>{t("tab.home")}</span></button></div>
-      {tabs.map((tab, index) => <div key={tab.id} className={`tab ${tab.id === activeId ? "active" : ""}`}
-        onContextMenu={event => { event.preventDefault(); setContext({ id: tab.id, x: event.clientX, y: event.clientY }); }}
-        onAuxClick={event => { if (event.button === 1) { event.preventDefault(); onClose(tab.id); } }}
-        onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}>
-        <button type="button" role="tab" id={`tab-${tab.id}`} aria-controls={`${tab.kind === "editor" ? "editor" : tab.kind === "folderDiff" ? "folderDiff" : tab.kind === "diff" ? "diff" : "terminal"}-${tab.id}`} aria-selected={tab.id === activeId} onClick={() => selectTab(tab.id)} title={tab.tooltip ?? tab.title}>
-          {tabIcon(tab)}
-          {isElevatedProfile(tab.profile) && <span className="elevated-indicator" role="img" title={t("tab.elevated")} aria-label={t("tab.elevated")}><Icon name="shield"/></span>}
-          {tab.recording && <span className="record-indicator" aria-label={t("tab.recording")}>●</span>}
-          <span className="tab-title">{tabTitle(tab, index)}</span>
-          {tab.logPath && !tab.exited && <span className="log-indicator" title={t("tab.logIndicator", { path: tab.logPath })} aria-label={t("tab.logIndicator", { path: tab.logPath })}>●</span>}
-        </button>
-        {showClose && <button type="button" className="tab-close" aria-label={t("tab.closeNamed", { title: tab.title })} title={t("menu.terminal.close")} onClick={() => onClose(tab.id)}>×</button>}
-      </div>)}
+      {tabs.map((tab, index) => {
+        const editing = renamingId === tab.id;
+        const TabControl = editing ? "div" : "button";
+        return <div key={tab.id} className={`tab ${tab.id === activeId ? "active" : ""}`}
+            onContextMenu={event => { event.preventDefault(); setContext({ id: tab.id, x: event.clientX, y: event.clientY }); }}
+            onAuxClick={event => { if (event.button === 1) { event.preventDefault(); onClose(tab.id); } }}
+            onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}>
+          <TabControl type={editing ? undefined : "button"} role="tab" id={`tab-${tab.id}`} aria-controls={`${tab.kind === "editor" ? "editor" : tab.kind === "folderDiff" ? "folderDiff" : tab.kind === "diff" ? "diff" : "terminal"}-${tab.id}`} aria-selected={tab.id === activeId} aria-label={editing ? tabTitle(tab, index) : undefined} onClick={editing ? undefined : () => selectTab(tab.id)} onDoubleClick={editing ? undefined : () => startRename(tab)} onKeyDown={event => { if (!editing && event.key === "F2" && isTerminalTab(tab)) { event.preventDefault(); event.stopPropagation(); startRename(tab); } }} onAuxClick={editing ? event => event.stopPropagation() : undefined} onMouseDown={editing ? event => event.stopPropagation() : undefined} title={tabTooltip(tab)}>
+            {tabIcon(tab)}
+            {isElevatedProfile(tab.profile) && <span className="elevated-indicator" role="img" title={t("tab.elevated")} aria-label={t("tab.elevated")}><Icon name="shield"/></span>}
+            {tab.recording && <span className="record-indicator" aria-label={t("tab.recording")}>●</span>}
+            {editing ? <InlineRename name={displayTitle(tab)} file={false} label={t("tab.renameLabel", { title: displayTitle(tab) })} onDone={value => finishRename(tab, value)}/> : <span className="tab-title">{tabTitle(tab, index)}</span>}
+            {tab.logPath && !tab.exited && <span className="log-indicator" title={t("tab.logIndicator", { path: tab.logPath })} aria-label={t("tab.logIndicator", { path: tab.logPath })}>●</span>}
+          </TabControl>
+          {showClose && <button type="button" className="tab-close" aria-label={t("tab.closeNamed", { title: displayTitle(tab) })} title={t("menu.terminal.close")} onClick={() => onClose(tab.id)}>×</button>}
+        </div>;
+      })}
     </div>
     <div ref={navigation} className="tab-nav">
       {scroll.overflow && <>
@@ -157,7 +195,7 @@ export function TabBar({ onLogToggle, onOpenLogFolder, tabs, activeId, hasWsl, p
         id: "tab-list", label: t("tab.list"), mnemonic: 0,
         items: tabs.map((tab, index) => ({
           radio: true, checked: tab.id === activeId, hideCheck: true,
-          icon: tabIcon(tab), label: tabTitle(tab, index), tooltip: tab.tooltip ?? tab.title,
+          icon: tabIcon(tab), label: tabTitle(tab, index), tooltip: tabTooltip(tab),
           action: `tab:${tab.id}`,
         })),
       }]} toolbarIcon={navigationIcon("M9 6h11M9 12h11M9 18h11M5 6v.01M5 12v.01M5 18v.01")} iconOnly focusChecked
@@ -169,9 +207,9 @@ export function TabBar({ onLogToggle, onOpenLogFolder, tabs, activeId, hasWsl, p
     </div>
     <div className="new-tab"><button type="button" aria-label={t("tab.newLocal")} title={t("tab.newLocal")} onClick={() => onOpen("local")}>+</button>{profiles.length > 1 ? <MenuBar menus={[{ id: "shell", label: t("tab.chooseShell"), mnemonic: 0, items: profileMenuItems(profiles, "profiles", adminHint) }]} toolbarIcon={<span aria-hidden="true">▾</span>} iconOnly onOpen={onMenuOpen} onAction={action => { const profile = profileFromAction(action); if (profile) onOpen(profileKind(profile), undefined, profile); }}/>
       : hasWsl && <MenuBar menus={[{ id: "shell", label: t("tab.chooseShell"), mnemonic: 0, items: [{ label: t("menu.terminal.local"), action: "local" },{ label: "WSL", action: "wsl" }] }]} toolbarIcon={<span aria-hidden="true">▾</span>} iconOnly onOpen={onMenuOpen} onAction={action => onOpen(action === "wsl" ? "wsl" : "local")}/>}</div>
-    {context && contextTab && <div ref={menu} role="menu" className="session-context" style={{ left: Math.min(context.x, window.innerWidth - 240), top: Math.min(context.y, window.innerHeight - 140) }} onKeyDown={event => {
+    {context && contextTab && <div ref={menu} role="menu" className="session-context" style={{ left: Math.min(context.x, window.innerWidth - 240), top: Math.min(context.y, window.innerHeight - contextMenuHeight) }} onKeyDown={event => {
       if (event.key === "Escape") { setContext(null); document.getElementById(`tab-${context.id}`)?.focus(); }
       if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); const buttons = Array.from(menu.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []); const index = buttons.indexOf(document.activeElement as HTMLButtonElement); buttons[(index + (event.key === "ArrowDown" ? 1 : buttons.length - 1)) % buttons.length]?.focus(); }
-    }}><button role="menuitem" disabled={contextTab.kind === "editor" || contextTab.kind === "diff" || contextTab.kind === "folderDiff" || contextTab.exited || contextTab.connected === false} onClick={() => { onLogToggle?.(context.id); setContext(null); }}>{contextTab.logPath ? t("menu.terminal.logStop") : t("menu.terminal.logStart")}</button><button role="menuitem" onClick={() => { onOpenLogFolder?.(); setContext(null); }}>{t("menu.terminal.logFolder")}</button><button role="menuitem" onClick={() => { onClose(context.id); setContext(null); }}>{t("menu.terminal.close")}</button></div>}
+    }}>{canRenameContextTab && <><button role="menuitem" aria-keyshortcuts="F2" onClick={() => startRename(contextTab)}>{t("tab.rename")}</button>{contextTab.customTitle !== undefined && <button role="menuitem" onClick={() => { onRename(contextTab.id, undefined); setContext(null); document.getElementById(`tab-${contextTab.id}`)?.focus(); }}>{t("tab.resetName")}</button>}</>}<button role="menuitem" disabled={!canRenameContextTab || contextTab.exited || contextTab.connected === false} onClick={() => { onLogToggle?.(context.id); setContext(null); }}>{contextTab.logPath ? t("menu.terminal.logStop") : t("menu.terminal.logStart")}</button><button role="menuitem" onClick={() => { onOpenLogFolder?.(); setContext(null); }}>{t("menu.terminal.logFolder")}</button><button role="menuitem" onClick={() => { onClose(context.id); setContext(null); }}>{t("menu.terminal.close")}</button></div>}
   </div>;
 }

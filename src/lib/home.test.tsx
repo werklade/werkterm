@@ -29,7 +29,7 @@ describe("Home search", () => {
     expect(html).toContain('disabled=""');
   });
   it("always renders the first Home tab without a close control", () => {
-    const html = renderToStaticMarkup(<TabBar tabs={[]} activeId={0} hasWsl={false} onSelect={noop} onClose={noop} onOpen={noop}/>);
+    const html = renderToStaticMarkup(<TabBar tabs={[]} activeId={0} hasWsl={false} onRename={noop} onSelect={noop} onClose={noop} onOpen={noop}/>);
     expect(html).toContain('id="tab-home"'); expect(html).toContain('aria-selected="true"'); expect(html).not.toContain('tab-close');
   });
 });
