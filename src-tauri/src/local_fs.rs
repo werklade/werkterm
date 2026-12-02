@@ -2,7 +2,7 @@ use crate::ssh::{DirEntry, DirListing};
 use crate::ui_error::{UiError, ui_err};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
 fn wsl_path_parts<'a>(distro: &str, path: &'a str) -> Result<Vec<&'a str>, String> {
@@ -256,6 +256,95 @@ pub fn wsl_local_path(distro: &str, path: &str) -> Result<PathBuf, String> {
     Ok(wsl_unc_from_parts(distro, &parts))
 }
 
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn parse_realpath_output(stdout: &[u8]) -> Option<String> {
+    let path = std::str::from_utf8(stdout).ok()?;
+    let path = path.strip_suffix('\n').unwrap_or(path);
+    if path.starts_with('/') && !path.contains(['\n', '\0', '\\']) {
+        Some(path.to_owned())
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn parse_symlink_dir_names(stdout: &[u8]) -> HashSet<String> {
+    stdout
+        .split(|&byte| byte == 0)
+        .filter_map(|name| std::str::from_utf8(name).ok())
+        .filter(|name| !matches!(*name, "" | "." | "..") && !name.contains('/'))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(windows)]
+fn wsl_exec(distro: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let mut command = Command::new("wsl.exe");
+    command
+        .creation_flags(0x0800_0000)
+        .stdin(Stdio::null())
+        .args(["-d", distro, "--exec"]);
+    command
+}
+
+#[cfg(windows)]
+fn wsl_realpath(distro: &str, path: &str) -> Option<String> {
+    wsl_path_parts(distro, path).ok()?;
+    let output = wsl_exec(distro)
+        .args(["realpath", "-e", "--", path])
+        .output()
+        .ok()?;
+    if output.status.success() {
+        parse_realpath_output(&output.stdout)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+fn wsl_realpath(_distro: &str, _path: &str) -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+fn wsl_symlink_dirs(distro: &str, dir: &str) -> HashSet<String> {
+    if wsl_path_parts(distro, dir).is_err() {
+        return HashSet::new();
+    }
+    match wsl_exec(distro)
+        .args([
+            "find",
+            dir,
+            "-mindepth",
+            "1",
+            "-maxdepth",
+            "1",
+            "-type",
+            "l",
+            "-xtype",
+            "d",
+            "-printf",
+            "%f\\0",
+        ])
+        .output()
+    {
+        Ok(output) if output.status.success() => parse_symlink_dir_names(&output.stdout),
+        _ => HashSet::new(),
+    }
+}
+
+#[cfg(not(windows))]
+fn wsl_symlink_dirs(_distro: &str, _dir: &str) -> HashSet<String> {
+    HashSet::new()
+}
+
+pub fn wsl_resolved_local_path(distro: &str, path: &str) -> Option<PathBuf> {
+    wsl_local_path(distro, &wsl_realpath(distro, path)?).ok()
+}
+
 /// Drop the Windows verbatim prefix that `canonicalize` adds (`\\?\C:\x`, `\\?\UNC\srv\x`).
 fn display_local_path(path: &str) -> String {
     if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
@@ -268,11 +357,11 @@ fn display_local_path(path: &str) -> String {
 }
 
 pub fn list_local_dir(path: String, wsl_distro: Option<String>) -> Result<DirListing, String> {
-    let (directory, display_path) = if let Some(distro) = wsl_distro {
+    let (directory, mut display_path) = if let Some(distro) = &wsl_distro {
         if !cfg!(windows) {
             return Err(ui_err("WSL_WINDOWS_ONLY").into());
         }
-        let directory = wsl_local_path(&distro, &path)?;
+        let directory = wsl_local_path(distro, &path)?;
         (directory, path)
     } else {
         let directory = if path.is_empty() {
@@ -288,10 +377,22 @@ pub fn list_local_dir(path: String, wsl_distro: Option<String>) -> Result<DirLis
         let display_path = display_local_path(&directory.to_string_lossy());
         (directory, display_path)
     };
+    let directory_entries = std::fs::read_dir(&directory)
+        .or_else(|original_error| {
+            if let Some(distro) = &wsl_distro
+                && let Some(resolved) = wsl_realpath(distro, &display_path)
+                && resolved != display_path
+                && let Ok(directory) = wsl_local_path(distro, &resolved)
+                && let Ok(directory_entries) = std::fs::read_dir(directory)
+            {
+                display_path = resolved;
+                return Ok(directory_entries);
+            }
+            Err(original_error)
+        })
+        .map_err(|error| String::from(UiError::new("LOCAL_FS_READ_DIR").detail(error)))?;
     let mut entries = Vec::new();
-    for entry in std::fs::read_dir(&directory)
-        .map_err(|error| String::from(UiError::new("LOCAL_FS_READ_DIR").detail(error)))?
-    {
+    for entry in directory_entries {
         let entry =
             entry.map_err(|error| String::from(UiError::new("LOCAL_FS_READ_DIR").detail(error)))?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -331,8 +432,18 @@ pub fn list_local_dir(path: String, wsl_distro: Option<String>) -> Result<DirLis
                 .ok()
                 .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                 .map(|time| time.as_secs()),
-            target_is_dir: metadata.is_symlink() && Path::new(&entry.path()).is_dir(),
+            target_is_dir: wsl_distro.is_none() && metadata.is_symlink() && entry.path().is_dir(),
         });
+    }
+    if let Some(distro) = &wsl_distro
+        && entries.iter().any(|entry| entry.kind == "symlink")
+    {
+        let symlink_dirs = wsl_symlink_dirs(distro, &display_path);
+        for entry in &mut entries {
+            if entry.kind == "symlink" {
+                entry.target_is_dir = symlink_dirs.contains(&entry.name);
+            }
+        }
     }
     entries.sort_by(|a, b| {
         (a.kind != "dir")
@@ -367,6 +478,44 @@ fn permissions(metadata: &std::fs::Metadata) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_realpath_output() {
+        for (output, expected) in [
+            (&b"/"[..], "/"),
+            (b"/home/alice", "/home/alice"),
+            ("/home/alice/café\n".as_bytes(), "/home/alice/café"),
+        ] {
+            assert_eq!(parse_realpath_output(output).as_deref(), Some(expected));
+        }
+        for output in [
+            &b""[..],
+            b"\n",
+            b"home/alice\n",
+            b"/home\n/alice",
+            b"/home\n\n",
+            b"/home\0alice",
+            b"/home\\alice",
+            b"/home/\xff",
+        ] {
+            assert_eq!(parse_realpath_output(output), None);
+        }
+    }
+
+    #[test]
+    fn parses_symlink_dir_names() {
+        assert!(parse_symlink_dir_names(b"").is_empty());
+        assert_eq!(
+            parse_symlink_dir_names(
+                b"first\0\0.\0..\0nested/name\0\xff\0with\nnewline\0first\0last\0"
+            ),
+            HashSet::from([
+                "first".to_owned(),
+                "with\nnewline".to_owned(),
+                "last".to_owned()
+            ])
+        );
+    }
 
     #[test]
     fn display_path_drops_verbatim_prefix() {

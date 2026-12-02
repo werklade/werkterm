@@ -523,11 +523,16 @@ pub async fn editor_open_local(
                 if !cfg!(windows) {
                     return Err(ui_err("WSL_WINDOWS_ONLY").into());
                 }
-                crate::local_fs::wsl_local_path(&distro, &path)?
+                let local_path = crate::local_fs::wsl_local_path(&distro, &path)?;
+                local_path.canonicalize().or_else(|original_error| {
+                    crate::local_fs::wsl_resolved_local_path(&distro, &path)
+                        .and_then(|resolved| resolved.canonicalize().ok())
+                        .ok_or(original_error)
+                })
             }
-            None => PathBuf::from(&path),
+            None => PathBuf::from(&path).canonicalize(),
         };
-        let local_path = local_path.canonicalize().map_err(io_error)?;
+        let local_path = local_path.map_err(io_error)?;
         Ok::<_, String>((path, local_path))
     })
     .await
