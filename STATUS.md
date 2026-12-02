@@ -93,8 +93,8 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.12` angelegt,
   Anhänge geprüft. Enthält zusätzlich #55 (Tabs umbenennen, nur für die offene Sitzung). Pakete in
   `../werkterm-release-1.3.12`. Nutzer bestätigt (2026-12-02): 1.3.12 geprüft,
-  alles in Ordnung. Offen: Rückmeldung des Testers zu #55, Server-Ordner `downloads/1.3.11` entfernen und sperren
-  (Nutzer). Hinweise in #35, #48, #49, #50, #52, #53 und #54 verweisen auf test-1.3.12.
+  alles in Ordnung. Offen: Rückmeldung des Testers zu #55, Server-Ordner `downloads/1.3.11` entfernt und 1.3.11
+  gesperrt (Nutzer, 2026-12-02). Hinweise in #35, #48, #49, #50, #52, #53 und #54 verweisen auf test-1.3.12.
 - Testbuild 1.3.11 (abgelöst durch 1.3.12; Pre-release, Tag und Branch am 2026-12-02 auf GitHub gelöscht, war 6d7e9b5;
   Branch test/1.3.11 = main bis e9cd312 plus Versionscommit 6d7e9b5, Run 46738416935, 2026-12-01, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
