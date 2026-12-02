@@ -354,7 +354,7 @@ function step(number, total, text) {
 }
 
 /** Runs a program; resolves { code, stdout }. stdin from inputPath, stderr is shown as is. */
-function run(program, args, { inputPath, capture = false } = {}) {
+export function run(program, args, { inputPath, capture = false } = {}) {
   return new Promise(resolvePromise => {
     const child = spawn(program, args, { stdio: [inputPath ? "pipe" : "ignore", capture ? "pipe" : "inherit", "inherit"] });
     let stdout = "";

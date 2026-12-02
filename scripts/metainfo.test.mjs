@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { parseMetainfoScreenshots, readScreenshotFiles } from "./appstream-data.mjs";
 
 // Checks the AppStream metainfo shipped in the .deb against tauri.conf.json and package.json.
 // Full schema validation runs in CI with appstreamcli (.github/workflows/release.yml).
@@ -118,6 +119,13 @@ describe("AppStream metainfo", () => {
     } else {
       expect(head).toMatch(/type="development"/);
     }
+  });
+
+  it("references valid local screenshot PNGs and marks one as the default when present", () => {
+    const screenshots = parseMetainfoScreenshots(xml);
+    if (!screenshots.length) return;
+    expect(screenshots.filter(screenshot => screenshot.default)).toHaveLength(1);
+    expect(() => readScreenshotFiles(screenshots, join(root, "docs", "appstream"))).not.toThrow();
   });
 
   it("is installed by the .deb from an existing source file", () => {

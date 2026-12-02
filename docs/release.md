@@ -215,6 +215,19 @@ Scheitert `release`/`release-test` nach einem erfolgreichen `deb`/`deb-test`, is
 `latest.json` aber unverändert. Denselben Aufruf wiederholen: `deb`, `deb-test` und `release` sind für denselben
 Inhalt idempotent.
 
+## AppStream-Daten und Screenshots
+
+Nach jedem stabilen Release `npm run publish-appstream -- --dist stable` ausführen.
+Dafür einen sauberen Checkout des stabilen Tags oder von `main` auf der stabilen Version verwenden.
+Nach jedem Testbuild mit geänderter Metainfo oder geänderten [Screenshots](appstream/README.md)
+`npm run publish-appstream -- --dist test` ausführen.
+
+Der Server ergänzt bei Medien-Uploads die vorhandenen Dateien. Alte Screenshots bleiben auf dem
+Server, bis sie von Hand entfernt werden.
+
+Der Paketserver benötigt die neuen SSH-Kommandos `media werkterm` und
+`appstream werkterm <stable|test>` aus dem Repo `werklade/packages`.
+
 ## Hinweis für Tests unter Windows
 
 NSIS- und MSI-Installation nie auf demselben Rechner mischen. Das MSI übernimmt einen vorhandenen NSIS-Ordner

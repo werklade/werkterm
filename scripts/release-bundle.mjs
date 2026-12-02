@@ -368,7 +368,7 @@ export function findInputs(dir, wanted) {
 }
 
 function runTar(args, cwd) {
-  const result = spawnSync("tar", args, { cwd, encoding: "utf8" });
+  const result = spawnSync("tar", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   if (result.error) throw new Error(`tar nicht ausführbar: ${result.error.message}`);
   if (result.status !== 0) throw new Error(`tar meldet Exit ${result.status}: ${(result.stderr || "").trim()}`);
   return result.stdout;
