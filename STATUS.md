@@ -91,7 +91,7 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 - Release 1.4.0 (2026-12-02): Tag `v1.4.0` auf b981db2 (Release-Commit), Run 46887086993, alle Jobs grün. Erst im Testkanal,
   nach Freigabe des Nutzers im Kanal `stable` und APT `stable` veröffentlicht; von außen geprüft (updates/ und
   updates-test/latest.json byte-gleich, Pakete samt .sig, .deb-Prüfsumme im APT-Index stable). Sicherung der vorigen
-  latest.json (1.3.0) in `%LOCALAPPDATA%\werkterm-publishackups\werkterm-updates-1.3.0.json`. Pakete in
+  latest.json (1.3.0) in `%LOCALAPPDATA%\werkterm-publish\backups\werkterm-updates-1.3.0.json`. Pakete in
   `../werkterm-release-1.4.0`. Issues #19, #44, #49, #50, #52, #53 geschlossen (Milestone 1.4.0 vollständig); #35 nach
   1.5.0 verschoben (Fix ausgeliefert, Ursache unbestätigt). Offen: GitHub-Release `v1.4.0` (Nutzer, Text
   `github/RELEASE-TEXT-github.md`), 1.3.12 auf GitHub und Server ablösen (nach Freigabe). Release-Text nennt den
