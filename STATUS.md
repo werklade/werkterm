@@ -48,7 +48,7 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 - Testbuild 1.4.2 (Branch test/1.4.2 = main bis de2eb0e plus Versionscommit, Run 46944076361)
   am 2026-12-02 im Testkanal und in APT `test`, von außen geprüft; Pre-release `test-1.4.2` angelegt. Enthält #32.
   Testbuild 1.4.1 abgelöst: Pre-release, Tag und Branch gelöscht, Link in #51 auf test-1.4.2 umgestellt;
-  Server-Download 1.4.1 entfernt der Nutzer (Betriebshandbuch Abschnitt 4).
+  `downloads/1.4.1` entfernt und 1.4.1 gesperrt (Nutzer).
 - #51 (Symlinks auf Ordner im WSL-Dateibrowser): auf `main` (9184e96, 2026-12-02), Umsetzung Codex, Review Codex.
   Unter Windows gegen echte WSL-Links gemessen (absolut, relativ, Kette, nach /mnt/c, defekt, Datei-Link). Mit
   Testbuild 1.4.1 vom Nutzer geprüft (2026-12-02), geschlossen.
