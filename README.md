@@ -42,11 +42,11 @@ Werkterm is an independent project with no affiliation to Mobatek. It has not be
 
 ## Features
 
-- **Terminals:** local Bash/configured shell on Linux; PowerShell, cmd and WSL on Windows. Hardware overview on Linux and Windows, root terminal and processes on Linux; SSH, Telnet and serial sessions. Tabs, split views, MultiExec, font/cursor/scrollback/color settings. Context menu: copy, copy all, clear, save as TXT/HTML/RTF. Editable paste confirmation that can remember the choice per tab, per saved session or permanently, session logging and close confirmation. Session-end menu: Return closes, R reconnects in the same tab, S saves output.
+- **Terminals:** local Bash/configured shell on Linux; PowerShell, cmd and WSL on Windows, with a shell menu next to "+" (every installed PowerShell 7, Windows PowerShell 5.1, cmd and each WSL distribution). Administrator tabs through the UAC prompt on Windows, only with the MSI installation for all users; see [docs/elevate.md](docs/elevate.md). Monitoring bar for local and WSL tabs as well. Hardware overview on Linux and Windows, root terminal and processes on Linux; SSH, Telnet and serial sessions. Tabs, split views, MultiExec, font/cursor/scrollback/color settings; fonts are chosen from a list and `.ttf`/`.otf` files can be imported. Tabs shrink to fit, with scroll arrows, mouse-wheel scrolling and a list of all tabs; terminal tabs can be renamed for the open session. The window title shows the version and the update channel. Context menu: copy, copy all, clear, save as TXT/HTML/RTF. Editable paste confirmation that can remember the choice per tab, per saved session or permanently, session logging and close confirmation. Session-end menu: Return closes, R reconnects in the same tab, S saves output.
 - **SSH:** one connection with shell and SFTP channels, exec listing fallback, host-key verification against `known_hosts`, agent/key (including `.ppk`)/password authentication, keepalive and jump-host chains. Per-session SSH options (`-o Key=Value`, also in quick connect) for key exchange, host key, cipher and MAC lists, connect timeout and keepalive, e.g. to reach older servers. Tunnel manager for `-L`, `-R` and SOCKS5, with separate background connections, autostart, reconnect and status. Monitoring bar with tooltips for host, CPU, RAM, network, uptime, users and filesystems.
-- **SFTP browser:** Follow Terminal Folder via OSC 7, navigation, sorting, multi-selection with Shift/Ctrl, queued file and folder transfers with progress/cancellation and drag and drop. Create and rename files/directories, confirmed recursive deletion, recursive chmod with separate file/directory settings, sudo mode and “remember for comparison”. Local and WSL directory browsing is also available.
+- **SFTP browser:** Follow Terminal Folder via OSC 7, navigation, sorting, multi-selection with Shift/Ctrl, queued file and folder transfers with progress/cancellation and drag and drop. Create and rename files/directories, confirmed recursive deletion, recursive chmod with separate file/directory settings, sudo mode and “remember for comparison”. Context menu with copy path, insert path into the terminal (also by middle click) and properties. Local and WSL directory browsing is also available; WSL tabs can open mounted Windows drives such as `/mnt/c`.
 - **Sessions:** folders (move by mouse or keyboard, rename, create empty, with undo), search, quick connect, recent sessions and last-tab restoration. Selectable data folder, for example for several devices through a cloud client. Session import from MobaXterm and WindTerm; color import from MobaXterm. Saved passwords use the system keyring. Encrypted imported passwords are not recovered.
-- **Editor:** syntax highlighting, folding, search/replace and live color-code backgrounds with BT.601 contrast selection. CRLF/LF/CR detection and conversion, mixed-line-ending warning, UTF-8 with/without BOM, conflict checks and in-place saving with permissions preserved.
+- **Editor:** syntax highlighting, folding, search/replace and live color-code backgrounds with BT.601 contrast selection. CRLF/LF/CR detection and conversion, mixed-line-ending warning, UTF-8 with/without BOM, conflict checks and in-place saving with permissions preserved. Saving to a server asks for confirmation first (can be turned off in Settings).
 - **Tools:** read-only file comparison (local/remote/mixed), recursive folder comparison with optional content comparison, macros with recording, text/wait/prompt steps and shortcuts, SSH key generation, open local ports, ASCII table and Tux wanderer idle animation. Linux serial-permission assistance identifies device groups such as dialout/uucp and offers a confirmed command in a local terminal.
 
 ## Requirements
@@ -238,15 +238,20 @@ The Rust backend uses Tauri 2, `russh`, `russh-sftp`, `portable-pty`, `keyring` 
 - Data folder: if two devices edit the same session at the same time, the last saved version wins or the sync client creates a conflict copy. Designs are not reloaded on external changes.
 - Exec listing requires GNU-compatible tools and does not provide SFTP writes/transfers.
 - Secret Service or session D-Bus may be unavailable, especially under WSL; saved-password operations then report an error.
-- Windows/WSL development: WSL tabs use the default distribution; PowerShell UNC directory listing is not confirmed.
+- Administrator tabs on Windows are offered only for an installation for all users (MSI in Program Files) and are not reopened at start.
+- Tab names set with "Rename tab" apply to the open session only; log file names, recent connections and restored tabs keep the automatic name.
+- Windows: "Follow terminal folder" works in PowerShell and WSL tabs, not yet in Command Prompt tabs. "Insert path into terminal" uses POSIX quoting for SSH to a Windows OpenSSH server or a csh/tcsh login shell.
+- Windows/WSL development: PowerShell UNC directory listing is not confirmed.
 - AppImage before 1.0.0 without GStreamer plugins: see "Linux: display problems / black window".
 - Linux serial-permission assistance still needs a real-device test in the packaged application. STATUS.md also lists window-level SSH close confirmation as awaiting manual verification.
 
 ## Roadmap
 
-Planned work is tracked as GitHub issues: see the [milestones](https://github.com/werklade/werkterm/milestones) (for example [1.1.0](https://github.com/werklade/werkterm/milestone/1)) and the labels `in progress` and `testing`. Finished but unreleased changes are listed under "Unreleased" in [CHANGELOG.md](CHANGELOG.md). Feature requests: [new issue](https://github.com/werklade/werkterm/issues/new/choose).
+Planned work is tracked as GitHub issues: see the [milestones](https://github.com/werklade/werkterm/milestones) (open: 1.5.0, 2.0.0). Progress is shown by the GitHub issue status (Backlog, Todo, In progress, In review, Done); bugs and features are told apart by the issue type. Finished but unreleased changes are listed under "Unreleased" in [CHANGELOG.md](CHANGELOG.md). Feature requests: [new issue](https://github.com/werklade/werkterm/issues/new/choose).
 
-Deferred: detached tabs, popup console, Mosh/RDP/VNC.
+Planned: RDP/VNC for 2.0.0 ([issue #47](https://github.com/werklade/werkterm/issues/47)).
+
+Deferred: detached tabs, popup console, Mosh.
 
 Not planned: master password (system keyring is used), bundled X11/Cygwin, network/port scanner, packet capture and, for now, Wake on LAN.
 
