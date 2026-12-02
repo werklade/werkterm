@@ -93,8 +93,8 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   updates-test/latest.json byte-gleich, Pakete samt .sig, .deb-Prüfsumme im APT-Index stable). Sicherung der vorigen
   latest.json (1.3.0) in `%LOCALAPPDATA%\werkterm-publish\backups\werkterm-updates-1.3.0.json`. Pakete in
   `../werkterm-release-1.4.0`. Issues #19, #44, #49, #50, #52, #53 geschlossen (Milestone 1.4.0 vollständig); #35 nach
-  1.5.0 verschoben (Fix ausgeliefert, Ursache unbestätigt). Offen: GitHub-Release `v1.4.0` (Nutzer, Text
-  `github/RELEASE-TEXT-github.md`), 1.3.12 auf GitHub und Server ablösen (nach Freigabe). Release-Text nennt den
+  1.5.0 verschoben (Fix ausgeliefert, Ursache unbestätigt). GitHub-Release `v1.4.0` auf Wunsch des Nutzers per gh angelegt
+  (Latest, Text `github/RELEASE-TEXT-github.md`, Anhänge geprüft). Offen: 1.3.12 auf GitHub und Server ablösen (nach Freigabe). Release-Text nennt den
   deutschen Menüpfad: #56. Tag-Regel „Protect version tags“ wurde beim Push per Admin-Ausnahme umgangen.
 - Testbuild 1.3.12 (Branch test/1.3.12 = main bis c9e00d3 plus Versionscommit 8a08593, Run 46872066023, 2026-12-02, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
