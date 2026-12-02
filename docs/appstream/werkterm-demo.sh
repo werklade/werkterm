@@ -60,8 +60,6 @@ alias ls='ls --color=auto'
 cd ~/demo-projekt 2>/dev/null || true
 EOF
 cp -- "$DEMO_HOME/.bashrc" "$DEMO_HOME/.bash_profile"
-# Ubuntu's /etc/bash.bashrc prints a sudo hint until this file exists.
-: >"$DEMO_HOME/.sudo_as_admin_successful"
 
 cd -- "$DEMO_HOME/demo-projekt"
 cat >index.html <<'EOF'
@@ -152,8 +150,6 @@ printf '\n.footer { color: #7b8794; }\n' >>style.css   # one uncommitted change 
 CONFIG=$DEMO_HOME/.config/de.werklade.werkterm
 mkdir -p -- "$CONFIG"
 printf '{"version":1,"dataDir":"%s"}\n' "$CONFIG" >"$CONFIG/data-location.json"
-# The monitoring bar shows the real host name, user and drives: off in the demo profile.
-printf '{\n  "monitoring": false\n}\n' >"$CONFIG/settings.json"
 python3 - "$CONFIG/sessions.json" <<'EOF'
 import json, sys
 def s(i, name, folder, host, user):
