@@ -92,15 +92,17 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.12` angelegt,
   Anhänge geprüft. Enthält zusätzlich #55 (Tabs umbenennen, nur für die offene Sitzung). Pakete in
-  `../werkterm-release-1.3.12`. Offen: Handprüfung #55 (Fokus nach Klick ins Terminal, Feld in Dunkel/Hell,
-  Strg+Umschalt+W im Feld), Rückmeldung des Testers zu #55; 1.3.11 auf GitHub und Server entfernen (nach Freigabe).
-- Testbuild 1.3.11 (Branch test/1.3.11 = main bis e9cd312 plus Versionscommit 6d7e9b5, Run 46738416935, 2026-12-01, alle
+  `../werkterm-release-1.3.12`. Nutzer bestätigt (2026-12-02): 1.3.12 geprüft,
+  alles in Ordnung. Offen: Rückmeldung des Testers zu #55, Server-Ordner `downloads/1.3.11` entfernen und sperren
+  (Nutzer). Hinweise in #35, #48, #49, #50, #52, #53 und #54 verweisen auf test-1.3.12.
+- Testbuild 1.3.11 (abgelöst durch 1.3.12; Pre-release, Tag und Branch am 2026-12-02 auf GitHub gelöscht, war 6d7e9b5;
+  Branch test/1.3.11 = main bis e9cd312 plus Versionscommit 6d7e9b5, Run 46738416935, 2026-12-01, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.11` angelegt,
   Anhänge geprüft. Enthält zusätzlich #54 (Scrollen mit Auswahl). Pakete in `../werkterm-release-1.3.11`. Nutzer
   bestätigt (2026-12-01): 1.3.11 geprüft, alles in Ordnung. Offen: Rückmeldung des Testers zu #54 und #48. Server-Ordner
   `downloads/1.3.10` entfernt und 1.3.10 gesperrt (Nutzer, 2026-12-01). #48 und #54 vom Tester bestätigt und
-  geschlossen (2026-12-02). Hinweise in #35, #48, #49, #50, #52 und #53 verweisen auf test-1.3.11.
+  geschlossen (2026-12-02).
 - Issues (2026-12-01): Type (Bug/Feature) und Priority ersetzen die Labels `bug`, `enhancement` und `prio:*`; Vorlagen
   setzen `type:`. Alte Zuordnung in `../werkterm-issue-labels-backup-2026-12-01.json`.
 - #54 (Scrollen mit Auswahl springt zurück, Tester, 1.3.10 AppImage CachyOS): Fix in 1.3.11. Im Labor mit
