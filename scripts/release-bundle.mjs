@@ -335,7 +335,7 @@ export function releaseText({ version, section }) {
     `- APT: the .deb is also available from the APT repository on ${BASE_URL}; installations from there update with \`apt upgrade\`.`,
     `  Set up the repository with \`${SETUP_SCRIPT}\` from the werkterm repository (README, section "APT repository"): \`sudo bash werklade-apt-setup.sh --install werkterm\`.`,
     `  The script checks the repository key fingerprint \`${REPO_KEY_FPR}\` before changing anything.`,
-    `- Updater: AppImage, NSIS and MSI installations find this version under "Hilfe > Nach Updates suchen" (signed update from ${BASE_URL}).`,
+    `- Updater: AppImage, NSIS and MSI installations find this version under "Help > Check for updates" (German: "Hilfe > Nach Updates suchen"); the update is signed and comes from ${BASE_URL}.`,
     "",
   );
   return out.join("\n");
