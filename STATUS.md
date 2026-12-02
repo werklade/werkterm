@@ -88,9 +88,14 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Branch test/1.3.1 gelöscht, Server-Ordner `downloads/1.3.1` entfernt und gesperrt (2026-11-24).
 - Testbuild 1.3.2: abgelöst durch 1.3.3; Branch test/1.3.2 gelöscht (2026-11-24), Server-Ordner `downloads/1.3.2`
   entfernen und sperren steht noch aus (Nutzer, Betriebshandbuch Abschnitt 4).
-- Release 1.4.0 (2026-12-02): Versionscommit, CHANGELOG-Abschnitt `[1.4.0]`, Metainfo und README (en/de) vorbereitet,
-  lokal geprüft (fmt, clippy, cargo test, npm test, check-design). Inhalt wie Testbuild 1.3.12 (#55 vom Tester
-  bestätigt). Offen: Tag `v1.4.0`, CI, Veröffentlichung (test, dann stable), GitHub-Release (Nutzer), Issues schließen.
+- Release 1.4.0 (2026-12-02): Tag `v1.4.0` auf b981db2 (Release-Commit), Run 46887086993, alle Jobs grün. Erst im Testkanal,
+  nach Freigabe des Nutzers im Kanal `stable` und APT `stable` veröffentlicht; von außen geprüft (updates/ und
+  updates-test/latest.json byte-gleich, Pakete samt .sig, .deb-Prüfsumme im APT-Index stable). Sicherung der vorigen
+  latest.json (1.3.0) in `%LOCALAPPDATA%\werkterm-publishackups\werkterm-updates-1.3.0.json`. Pakete in
+  `../werkterm-release-1.4.0`. Issues #19, #44, #49, #50, #52, #53 geschlossen (Milestone 1.4.0 vollständig); #35 nach
+  1.5.0 verschoben (Fix ausgeliefert, Ursache unbestätigt). Offen: GitHub-Release `v1.4.0` (Nutzer, Text
+  `github/RELEASE-TEXT-github.md`), 1.3.12 auf GitHub und Server ablösen (nach Freigabe). Release-Text nennt den
+  deutschen Menüpfad: #56. Tag-Regel „Protect version tags“ wurde beim Push per Admin-Ausnahme umgangen.
 - Testbuild 1.3.12 (Branch test/1.3.12 = main bis c9e00d3 plus Versionscommit 8a08593, Run 46872066023, 2026-12-02, alle
   Jobs grün). Im Testkanal und APT `test` veröffentlicht, von außen geprüft (updates-test/latest.json und SHA256SUMS
   byte-gleich, Pakete samt .sig und .deb-Prüfsumme gegen das Artefakt). GitHub-Pre-release `test-1.3.12` angelegt,
