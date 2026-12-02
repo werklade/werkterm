@@ -41,6 +41,10 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   für Fehler und Funktionswünsche auf GitHub.
 
 ## In Arbeit
+- #32 (Drag & Drop im Dateibrowser): Schritt 1 Verschieben (08ceda1) und Schritt 2 Herausziehen (90d05c8) auf
+  `main`, Umsetzung Codex, Reviews Codex und code-reviewer eingearbeitet; Windows- und Linux-Clippy, Rust- und
+  Vitest-Tests grün. Herausziehen unter Linux mit eigener GTK-Umsetzung (drag-rs kodiert URIs nicht). Offen: Messung
+  in der App unter Windows, X11 und Wayland (Testbuild 1.4.2).
 - #51 (Symlinks auf Ordner im WSL-Dateibrowser): auf `main` (9184e96, 2026-12-02), Umsetzung Codex, Review Codex.
   Unter Windows gegen echte WSL-Links gemessen (absolut, relativ, Kette, nach /mnt/c, defekt, Datei-Link). Mit
   Testbuild 1.4.1 vom Nutzer geprüft (2026-12-02), geschlossen.
