@@ -42,8 +42,8 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 
 ## In Arbeit
 - #51 (Symlinks auf Ordner im WSL-Dateibrowser): auf `main` (9184e96, 2026-12-02), Umsetzung Codex, Review Codex.
-  Unter Windows gegen echte WSL-Links gemessen (absolut, relativ, Kette, nach /mnt/c, defekt, Datei-Link). Offen:
-  Handprüfung in der App mit Testbuild 1.4.1.
+  Unter Windows gegen echte WSL-Links gemessen (absolut, relativ, Kette, nach /mnt/c, defekt, Datei-Link). Mit
+  Testbuild 1.4.1 vom Nutzer geprüft (2026-12-02), geschlossen.
 - Testbuild 1.4.1 (Branch test/1.4.1 = main bis 74b1eee plus Versionscommit, Run 46932841405) am 2026-12-02 im
   Testkanal und in APT `test`, von außen geprüft (latest.json, SHA256SUMS, MSI und AppImage); Pre-release
   `test-1.4.1` angelegt. Enthält #51 und #56.
