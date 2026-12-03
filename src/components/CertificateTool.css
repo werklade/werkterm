@@ -144,3 +144,26 @@
 .npm-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
 .npm-section .cert-row > label { min-inline-size: 0; }
 .npm-local-match { margin-block: 8px 0; overflow-wrap: anywhere; }
+
+.cert-group-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cert-group-header > h3 { flex: 1 1 14rem; min-inline-size: 0; }
+.cert-remove-dialog { inline-size: min(560px, 92vw); max-block-size: 85vh; overflow: auto; overflow-wrap: anywhere; }
+.cert-remove-dialog h2 { margin-block-start: 0; }
+.cert-remove-dialog p, .cert-remove-dialog ul { margin-block: 0; }
+.cert-remove-dialog ul { padding-inline-start: 1.4em; }
+.cert-remove-dialog .cert-notice p { margin-block-start: 6px; }
+.cert-remove-dialog .dialog-actions .cert-danger,
+.cert-body button.cert-danger:not(.password-toggle) {
+  color: var(--fg-primary);
+  border-color: var(--danger);
+  background: var(--error-bg);
+}
+.cert-remove-dialog .dialog-actions .cert-danger:disabled,
+.cert-body button.cert-danger:disabled { color: var(--fg-muted); }
+.cert-remove-dialog .cert-export-before-delete {
+  align-self: flex-start;
+  padding: 6px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-toolbar);
+}

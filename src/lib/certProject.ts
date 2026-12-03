@@ -25,6 +25,7 @@ export function validateProjectName(value: string): ProjectProblem | null {
   if (FORBIDDEN_CHARACTERS.test(name) || /[\\/:*?"<>|]/.test(name)) return "chars";
   if (name.endsWith(".")) return "dot";
   // Windows reserves the device names with any extension as well ("CON.txt").
+  if (name.toLowerCase() === "_archive") return "reserved";
   if (RESERVED_NAMES.test(trimLikeRust(name.split(".")[0]))) return "reserved";
   return null;
 }

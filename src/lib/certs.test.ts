@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  archiveErrorText, archiveStoreFolder, listStoreArchive, restoreStoreFolder, deleteArchivedStoreFolder, storeRemoveInfo,
   addExtraName, commonName, createRequest, entryState, entryViewSource, exportErrorText, exportExtension, exportFileName, exportPassphraseProblem, exportWithOverwrite,
   createLatestGuard, finishAttempt, requestDomain, fetchChain, fetchHostError, folderStem, formatDateTime, handshakeText, joinPath, KEY_CHOICES, listStore, localDate, MAX_EXTRA_NAMES, openCertView, organizationPayload,
   parsePort, removeExtraName, requestFieldError, requestFolderName, requestNames, sortEntries, sourceLabel, statusBadge, unwatchStore, validateName, watchStore,
@@ -723,5 +724,36 @@ describe("server check", () => {
       ["cert_fetch_chain", { host: "example.com", port: 443, serverName: null }],
       ["cert_fetch_chain", { host: "192.0.2.1", port: 8443, serverName: "www.example.com" }],
     ]);
+  });
+});
+
+describe("archive commands", () => {
+  it("passes the exact Tauri command and arguments and returns its payload", async () => {
+    const baseDir = "/store";
+    const path = "/store/one";
+    const list = { archived: true, entries: [], truncated: false, projects: [] };
+    const info = { requests: 1, keys: 1, certificates: 0, validCertificates: [] };
+    const archived = "/store/_archive/one";
+    invokeMock.mockResolvedValueOnce(archived).mockResolvedValueOnce(list).mockResolvedValueOnce(info)
+      .mockResolvedValueOnce(path).mockResolvedValueOnce(undefined);
+    expect(await archiveStoreFolder(baseDir, path)).toBe(archived);
+    expect(await listStoreArchive(baseDir)).toEqual(list);
+    expect(await storeRemoveInfo(baseDir, archived)).toEqual(info);
+    expect(await restoreStoreFolder(baseDir, archived)).toBe(path);
+    expect(await deleteArchivedStoreFolder(baseDir, archived)).toBeUndefined();
+    expect(invokeMock.mock.calls).toEqual([
+      ["cert_store_archive", { baseDir, path }],
+      ["cert_store_archive_list", { baseDir }],
+      ["cert_store_remove_info", { baseDir, path: archived }],
+      ["cert_store_restore", { baseDir, path: archived }],
+      ["cert_store_delete_archived", { baseDir, path: archived }],
+    ]);
+  });
+
+  it("translates the archive limits and the reserved project name", () => {
+    expect(archiveErrorText('CERT_INVALID_INPUT: {"detail":"too_large"}')).toContain("überschreitet");
+    expect(archiveErrorText('CERT_INVALID_INPUT: {"detail":"folder_exhausted"}')).toContain("Ordnername");
+    expect(projectErrorText('CERT_INVALID_INPUT: {"detail":"reserved"}', "create")).toContain("reserviert");
+    expect(validateProjectName(" _archive ")).toBe("reserved");
   });
 });

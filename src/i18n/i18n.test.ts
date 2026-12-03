@@ -26,6 +26,16 @@ describe("message catalogs", () => {
       }
     }
   });
+  it("localizes archive confirmations and errors", () => {
+    for (const language of ["de", "en"] as const) {
+      setLanguage(language);
+      expect(t("cert.archive.show")).toBe(language === "de" ? "Archiv anzeigen" : "Show archive");
+      expect(t("cert.archive.counts", { requests: 2, keys: 3, certificates: 4 }))
+        .toBe(language === "de" ? "2 Anträge, 3 Schlüssel, 4 Zertifikate" : "2 requests, 3 keys, 4 certificates");
+      expect(t("cert.archive.error.tooLarge")).not.toContain("cert.archive");
+      expect(t("cert.project.error.reserved")).not.toContain("cert.project");
+    }
+  });
   it("have identical key sets", () => {
     expect(Object.keys(enText).sort()).toEqual(Object.keys(deText).sort());
   });

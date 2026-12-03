@@ -4,8 +4,9 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { errorText } from "../lib/backendError";
 import {
+  archiveErrorText, archiveStoreFolder, deleteArchivedStoreFolder, listStoreArchive, restoreStoreFolder, storeRemoveInfo,
   buildOverview, createLatestGuard, entryState, entryViewSource, expiryListText, finishAttempt, exportErrorText, exportExtension, exportFileName, exportPassphraseProblem, EXPORT_FORMATS, exportWithOverwrite, formatDate, joinPath,
-  listStore, STORE_CHANGED_EVENT, summarize, summaryText, unwatchStore, watchStore, type CertSource, type EntryGroup, type ExportFormat, type StoreEntry, type StoreList,
+  listStore, STORE_CHANGED_EVENT, summarize, summaryText, unwatchStore, watchStore, type CertSource, type EntryGroup, type ExportFormat, type StoreArchiveList, type StoreEntry, type StoreList, type StoreRemoveInfo,
 } from "../lib/certs";
 import { GROUP_MODES, SORT_KEYS, type CertOverviewView, type GroupMode, type SortKey } from "../lib/certProject";
 import { tp, useT, type TextKey } from "../i18n";
@@ -14,7 +15,8 @@ import { NewProjectForm, MoveDialog } from "./CertificateProjects";
 import { CertGuide, CertSetupPanel, chooseCertFolder } from "./CertificateSetup";
 import { NpmConnections } from "./NpmConnections";
 import { NpmSection } from "./NpmSection";
-import type { NpmConnection, NpmPromptChannel } from "../lib/npm";
+import { CertificateRemoveDialog, type CertificateUsage } from "./CertificateRemoveDialog";
+import type { NpmConnection, NpmPromptChannel, NpmSnapshot } from "../lib/npm";
 import type { SavedSession } from "../lib/sessions";
 import { PasswordField } from "./PasswordField";
 import { useModal } from "./useModal";
@@ -147,7 +149,7 @@ export function ExportDialog({ entry, onClose }: { entry: StoreEntry; onClose():
 }
 
 /** One store folder: state badge, validity, names, key and file errors, with the entry actions. */
-export function EntryCard({ entry, now, onView, onReveal, onExport, onMove }: { entry: StoreEntry; now: number; onView(): void; onReveal(): void; onExport(): void; onMove(): void }) {
+export function EntryCard({ entry, now, onView, onReveal, onExport, onMove, onArchive, onRestore, onDelete, archiveBusy }: { entry: StoreEntry; now: number; onView(): void; onReveal(): void; onExport(): void; onMove?(): void; onArchive?(): void; onRestore?(): void; onDelete?(): void; archiveBusy?: boolean }) {
   const t = useT();
   const state = entryState(entry, now);
   const certificate = entry.certificate;
@@ -176,7 +178,10 @@ export function EntryCard({ entry, now, onView, onReveal, onExport, onMove }: { 
       <button type="button" disabled={!entryViewSource(entry)} onClick={onView}>{t("cert.tab.view")}</button>
       <button type="button" onClick={onReveal}>{t("cert.overview.openFolder")}</button>
       <button type="button" disabled={!certificate} onClick={onExport}>{t("cert.overview.export")}</button>
-      <button type="button" onClick={onMove}>{t("cert.overview.move")}</button>
+      {onMove && <button type="button" onClick={onMove}>{t("cert.overview.move")}</button>}
+      {onArchive && <button type="button" disabled={archiveBusy} onClick={onArchive}>{t("cert.archive.run")}</button>}
+      {onRestore && <button type="button" disabled={archiveBusy} onClick={onRestore}>{t("cert.archive.restore")}</button>}
+      {onDelete && <button type="button" className="cert-danger" disabled={archiveBusy} onClick={onDelete}>{t("cert.archive.delete")}</button>}
     </div>
   </article>;
 }
@@ -186,10 +191,11 @@ const groupLabel = (mode: GroupMode) => `cert.overview.group.${mode}` as TextKey
 
 export interface ToolbarProps {
   view: CertOverviewView; query: string; copied: boolean; copyDisabled?: boolean; projectFormOpen: boolean;
+  archiveOpen?: boolean; onToggleArchive?(): void;
   onQuery(value: string): void; onView(view: CertOverviewView): void; onNewProject(): void; onCopyList(): void;
 }
 /** Search, sort, group, filter and the list actions above the entries. */
-export function OverviewToolbar({ view, query, copied, copyDisabled, projectFormOpen, onQuery, onView, onNewProject, onCopyList }: ToolbarProps) {
+export function OverviewToolbar({ view, query, copied, copyDisabled, projectFormOpen, archiveOpen, onToggleArchive, onQuery, onView, onNewProject, onCopyList }: ToolbarProps) {
   const t = useT();
   return <div className="cert-toolbar" role="group" aria-label={t("cert.overview.toolbar")}>
     <div className="cert-input cert-input-search">
@@ -211,6 +217,8 @@ export function OverviewToolbar({ view, query, copied, copyDisabled, projectForm
     </div>
     <label className="cert-check"><input type="checkbox" checked={view.onlyProblems} onChange={event => onView({ ...view, onlyProblems: event.target.checked })} />{t("cert.overview.onlyProblems")}</label>
     <button id="cert-overview-new-project-button" type="button" aria-expanded={projectFormOpen} aria-controls={projectFormOpen ? "cert-overview-new-project" : undefined} onClick={onNewProject}>{t("cert.project.new")}</button>
+    {onToggleArchive && <button type="button" aria-expanded={archiveOpen} aria-controls={archiveOpen ? "cert-store-archive" : undefined}
+      onClick={onToggleArchive}>{t("cert.archive.show")}</button>}
     <button type="button" disabled={copyDisabled} onClick={onCopyList}>{copied ? t("cert.overview.copied") : t("cert.overview.copyList")}</button>
   </div>;
 }
@@ -233,10 +241,10 @@ export interface ResultsProps {
   groups: readonly EntryGroup[]; grouped: boolean;
   /** Entries before filtering; with some but none visible the "no matches" state shows. */
   total: number; collapsed: ReadonlySet<string>;
-  onToggle(key: string): void; onReset(): void; renderEntry(entry: StoreEntry): ReactNode;
+  onToggle(key: string): void; onReset(): void; renderEntry(entry: StoreEntry): ReactNode; renderGroupActions?(group: EntryGroup): ReactNode;
 }
 /** The entries as one list or as collapsible sections with their counts. */
-export function OverviewResults({ groups, grouped, total, collapsed, onToggle, onReset, renderEntry }: ResultsProps) {
+export function OverviewResults({ groups, grouped, total, collapsed, onToggle, onReset, renderEntry, renderGroupActions }: ResultsProps) {
   const t = useT();
   if (total > 0 && groups.every(group => group.entries.length === 0)) return <NoMatches onReset={onReset} />;
   if (!grouped) return groups.length ? <ul className="cert-store-list">{groups[0].entries.map(entry => <li key={entry.path}>{renderEntry(entry)}</li>)}</ul> : null;
@@ -244,15 +252,85 @@ export function OverviewResults({ groups, grouped, total, collapsed, onToggle, o
     const open = !collapsed.has(group.key);
     const listId = `cert-group-list-${index}`;
     return <section key={group.key} className="cert-group">
-      <h3 className="cert-group-title">
+      <div className="cert-group-header"><h3 className="cert-group-title">
         <button type="button" className="cert-group-toggle" aria-expanded={open} aria-controls={open ? listId : undefined} onClick={() => onToggle(group.key)}>
           <span>{group.label}</span><span className="cert-muted">({group.entries.length})</span>
         </button>
-      </h3>
+      </h3>{renderGroupActions?.(group)}</div>
       {open && (group.entries.length === 0 ? <p className="cert-muted">{t("cert.overview.groupEmpty")}</p>
         : <ul id={listId} className="cert-store-list">{group.entries.map(entry => <li key={entry.path}>{renderEntry(entry)}</li>)}</ul>)}
     </section>;
   })}</div>;
+}
+
+interface FolderTarget {
+  path: string;
+  name: string;
+  project: boolean;
+  entries: readonly StoreEntry[];
+}
+
+export function OverviewArchive({ archive, renderEntry, renderProjectActions }: {
+  archive: StoreArchiveList | null;
+  renderEntry(entry: StoreEntry): ReactNode;
+  renderProjectActions(name: string, entries: readonly StoreEntry[]): ReactNode;
+}) {
+  const t = useT();
+  const projects = new Map<string, StoreEntry[]>(archive?.projects.map(name => [name, []]));
+  const ungrouped: StoreEntry[] = [];
+  for (const entry of archive?.entries ?? []) {
+    if (entry.project) {
+      const entries = projects.get(entry.project) ?? [];
+      entries.push(entry);
+      projects.set(entry.project, entries);
+    } else {
+      ungrouped.push(entry);
+    }
+  }
+  const cards = (entries: readonly StoreEntry[]) => <ul className="cert-store-list">
+    {entries.map(entry => <li key={entry.path}>{renderEntry(entry)}</li>)}
+  </ul>;
+  return <section id="cert-store-archive" className="cert-section cert-block" aria-labelledby="cert-store-archive-title">
+    <h3 id="cert-store-archive-title">{t("cert.archive.heading")}</h3>
+    {archive?.truncated && <p className="cert-notice cert-notice-warn" role="status">{t("cert.overview.truncated")}</p>}
+    {archive && !ungrouped.length && !projects.size && <p className="cert-muted">{t("cert.archive.empty")}</p>}
+    {[...projects].map(([name, entries]) => <section key={name} className="cert-group">
+      <div className="cert-group-header"><h4 className="cert-group-title">{name}</h4>{renderProjectActions(name, entries)}</div>
+      {entries.length > 0 && cards(entries)}
+    </section>)}
+    {ungrouped.length > 0 && cards(ungrouped)}
+  </section>;
+}
+
+export function OverviewStoreSections({ entries, now, children, archive }: {
+  entries: readonly StoreEntry[];
+  now: number;
+  children: ReactNode;
+  archive: ReactNode;
+}) {
+  return <>
+    <OverviewSummary entries={entries} now={now} />
+    {children}
+    {archive}
+  </>;
+}
+
+export function certificateUsages(
+  entries: readonly StoreEntry[], info: StoreRemoveInfo, connections: readonly NpmConnection[],
+  snapshots: ReadonlyMap<string, NpmSnapshot>,
+): CertificateUsage[] {
+  const normalize = (sha?: string) => sha?.replace(/:/g, "").toLowerCase();
+  const fingerprints = new Set([
+    ...info.validCertificates.map(cert => normalize(cert.sha256)),
+    ...entries.map(entry => normalize(entry.certificate?.sha256)).filter(Boolean),
+  ]);
+  return connections.flatMap(connection => (snapshots.get(connection.id)?.certificates ?? [])
+    .filter(cert => {
+      const fingerprint = normalize(cert.pem?.sha256);
+      if (fingerprint && fingerprints.has(fingerprint)) return true;
+      return entries.some(entry => cert.localMatch?.folder === entry.folderName && cert.localMatch.project === entry.project);
+    })
+    .map(cert => ({ connection: connection.name, proxyHosts: cert.proxyHosts.length })));
 }
 
 export interface OverviewProps {
@@ -279,6 +357,17 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   const statusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [query, setQuery] = useState("");
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archived, setArchived] = useState<StoreArchiveList | null>(null);
+  const archiveRequested = useRef(false);
+  const [archiveError, setArchiveError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [actionBusy, setActionBusy] = useState(false);
+  const [removing, setRemoving] = useState<{ target: FolderTarget; mode: "archive" | "delete"; info: StoreRemoveInfo } | null>(null);
+  const [npmSnapshots, setNpmSnapshots] = useState(() => new Map<string, NpmSnapshot>());
+  const folderRef = useRef(folder);
+  folderRef.current = folder;
+  const currentFolder = () => mounted.current && folderRef.current === folder;
   const [npmDialog, setNpmDialog] = useState<{ id: string | null } | null>(null);
   const [npmRevisions, setNpmRevisions] = useState(() => new Map<string, number>());
   const upsertNpm = (connection: NpmConnection) => onNpmChange(current =>
@@ -299,17 +388,24 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   const [guide, setGuide] = useState(false);
   const [exporting, setExporting] = useState<StoreEntry | null>(null);
 
-  const load = async () => {
+  const load = async (includeArchive = archiveOpen || archiveRequested.current) => {
     if (!folder) return;
+    if (includeArchive) archiveRequested.current = true;
     const current = guard.next();
     setLoading(true); setError("");
-    try {
-      const value = await listStore(folder);
-      if (!mounted.current || !guard.isCurrent(current)) return;
-      setList(value); setNow(Math.floor(Date.now() / 1000));
-    } catch (reason: unknown) {
-      if (mounted.current && guard.isCurrent(current)) setError(errorText(reason));
-    } finally { if (mounted.current && guard.isCurrent(current)) setLoading(false); }
+    const [normal, archive] = await Promise.allSettled([
+      listStore(folder),
+      includeArchive ? listStoreArchive(folder) : Promise.resolve(null),
+    ] as const);
+    if (!currentFolder() || !guard.isCurrent(current)) return;
+    if (normal.status === "fulfilled") setList(normal.value);
+    else setError(errorText(normal.reason));
+    if (includeArchive) {
+      if (archive.status === "fulfilled") { setArchived(archive.value); setArchiveError(""); }
+      else { setArchived(null); setArchiveError(archiveErrorText(archive.reason)); }
+    }
+    setNow(Math.floor(Date.now() / 1000));
+    setLoading(false);
   };
   const loadRef = useRef(load);
   loadRef.current = load;
@@ -319,7 +415,11 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
     return () => { mounted.current = false; clearTimeout(statusTimer.current); clearTimeout(copyTimer.current); };
   }, []);
   // A new folder drops everything of the old one; answers of requests still in flight are ignored from now on.
-  useEffect(() => { guard.invalidate(); setList(null); setLoading(false); setError(""); setMoving(null); setNewProject(false); setCollapsed(new Set()); }, [folder]);
+  useEffect(() => { guard.invalidate(); setList(null); setLoading(false); setError(""); setMoving(null); setNewProject(false); setCollapsed(new Set());
+    archiveRequested.current = false;
+    setArchived(null); setArchiveError(""); setRemoving(null); setActionError(""); setActionBusy(false);
+    setExporting(null); setNpmSnapshots(new Map());
+  }, [folder]);
   useEffect(() => { if (folder && active) void loadRef.current(); }, [folder, active]);
   useEffect(() => {
     if (!folder) return;
@@ -373,6 +473,46 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
     });
   };
 
+  const prepareRemoval = async (mode: "archive" | "delete", target: FolderTarget) => {
+    if (actionBusy) return;
+    setActionError(""); setActionBusy(true);
+    try {
+      const info = await storeRemoveInfo(folder, target.path);
+      if (currentFolder()) setRemoving({ mode, target, info });
+    } catch (reason) {
+      if (currentFolder()) setActionError(archiveErrorText(reason));
+    } finally { if (currentFolder()) setActionBusy(false); }
+  };
+  const actOnFolder = async (mode: "archive" | "delete" | "restore", target: FolderTarget) => {
+    if (actionBusy) return;
+    setActionError(""); setActionBusy(true);
+    try {
+      const action = { archive: archiveStoreFolder, delete: deleteArchivedStoreFolder, restore: restoreStoreFolder }[mode];
+      await action(folder, target.path);
+      if (!currentFolder()) return;
+      setRemoving(null);
+      await load(true);
+      if (currentFolder() && document.activeElement === document.body) {
+        document.getElementById("cert-overview-search")?.focus();
+      }
+    } catch (reason) {
+      if (currentFolder()) {
+        setActionError(archiveErrorText(reason));
+        await load(true);
+      }
+    } finally { if (currentFolder()) setActionBusy(false); }
+  };
+  const archiveBase = joinPath(folder, "_archive");
+  const renderEntry = (entry: StoreEntry, inArchive: boolean) => {
+    const target = { path: entry.path, name: entry.folderName, project: false, entries: [entry] };
+    return <EntryCard entry={entry} now={now} archiveBusy={actionBusy} onReveal={() => reveal(entry)} onExport={() => setExporting(entry)}
+      onMove={inArchive ? undefined : () => setMoving(entry)}
+      onArchive={inArchive ? undefined : () => void prepareRemoval("archive", target)}
+      onRestore={inArchive ? () => void actOnFolder("restore", target) : undefined}
+      onDelete={inArchive ? () => void prepareRemoval("delete", target) : undefined}
+      onView={() => { const source = entryViewSource(entry); if (source) onView(source); }} />;
+  };
+
   const entries = list?.entries ?? [];
   const model = buildOverview(entries, view, query, now, list?.projects ?? []);
   // Only empty projects, shown as sections: those sections say it, an extra "nothing found" text would contradict them.
@@ -393,18 +533,44 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       {list && showEmpty && !error && <><p className="cert-muted">{t("cert.overview.empty")}</p>{!guide && <CertGuide />}</>}
       {list && <>
         <OverviewToolbar view={view} query={query} copied={copied} copyDisabled={model.visible.length === 0} projectFormOpen={newProject}
+          archiveOpen={archiveOpen} onToggleArchive={() => {
+            setArchiveOpen(!archiveOpen);
+            if (!archiveOpen) void load(true);
+          }}
           onQuery={setQuery} onView={onViewChange} onNewProject={() => setNewProject(value => !value)} onCopyList={() => void copyList(model.visible)} />
         {newProject && <div id="cert-overview-new-project">
           <NewProjectForm baseDir={folder} id="cert-overview-new-project-name" returnFocusId="cert-overview-new-project-button"
             onCancel={() => setNewProject(false)}
             onCreated={name => { setNewProject(false); announce(t("cert.project.created", { name })); void load(); }} />
         </div>}
-        <OverviewSummary entries={entries} now={now} />
       </>}
+      {actionError && !removing && <p className="cert-notice cert-notice-bad" role="alert">{actionError}</p>}
       {status && <p className="cert-muted" role="status">{status}</p>}
-      <OverviewResults groups={model.groups} grouped={view.group !== "none"} total={entries.length} collapsed={collapsed} onToggle={toggleGroup} onReset={resetFilter}
-        renderEntry={entry => <EntryCard entry={entry} now={now} onReveal={() => reveal(entry)} onExport={() => setExporting(entry)} onMove={() => setMoving(entry)}
-          onView={() => { const source = entryViewSource(entry); if (source) onView(source); }} />} />
+      <OverviewStoreSections entries={entries} now={now} archive={archiveOpen && <>
+        {archiveError && <p className="cert-notice cert-notice-bad" role="alert">{archiveError}</p>}
+        <OverviewArchive archive={archived} renderEntry={entry => renderEntry(entry, true)}
+          renderProjectActions={(name, projectEntries) => {
+            const target = { path: joinPath(archiveBase, name), name, project: true, entries: projectEntries };
+            return <div className="cert-row">
+              <button type="button" disabled={actionBusy} onClick={() => void actOnFolder("restore", target)}>{t("cert.archive.restore")}</button>
+              <button type="button" className="cert-danger" disabled={actionBusy}
+                onClick={() => void prepareRemoval("delete", target)}>{t("cert.archive.delete")}</button>
+            </div>;
+          }} />
+      </>}>
+        <OverviewResults groups={model.groups} grouped={view.group !== "none"} total={entries.length} collapsed={collapsed} onToggle={toggleGroup} onReset={resetFilter}
+          renderEntry={entry => renderEntry(entry, false)}
+          renderGroupActions={group => view.group === "project" && group.key.startsWith("project:") &&
+            <button type="button" disabled={actionBusy} onClick={() => void prepareRemoval("archive", {
+              path: joinPath(folder, group.label), name: group.label, project: true,
+              entries: entries.filter(entry => entry.project === group.label),
+            })}>{t("cert.archive.project")}</button>} />
+      </OverviewStoreSections>
+      {removing && <CertificateRemoveDialog mode={removing.mode} name={removing.target.name} project={removing.target.project}
+        info={removing.info} entries={removing.target.entries} now={now} busy={actionBusy} error={actionError}
+        usages={certificateUsages(removing.target.entries, removing.info, npmConnections, npmSnapshots)}
+        onClose={() => { setRemoving(null); setActionError(""); }}
+        onConfirm={() => void actOnFolder(removing.mode, removing.target)} onExport={setExporting} />}
       {exporting && <ExportDialog entry={exporting} onClose={() => setExporting(null)} />}
       {moving && list && <MoveDialog entry={moving} baseDir={folder} projects={list.projects} onClose={() => setMoving(null)} onMoved={moved} />}
     </> : <CertSetupPanel onChosen={onChooseFolder} />}
@@ -415,12 +581,16 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       <label className="cert-check"><input type="checkbox" checked={view.onlyProblems}
         onChange={event => onViewChange({ ...view, onlyProblems: event.target.checked })} />{t("cert.overview.onlyProblems")}</label>
     </div>}
-    {npmConnections.map(connection => <NpmSection key={`${connection.id}:${npmRevisions.get(connection.id) ?? 0}`}
+    {npmConnections.map(connection => <NpmSection key={`${folder}:${connection.id}:${npmRevisions.get(connection.id) ?? 0}`}
       connection={connection} active={active} paused={!!npmDialog} folder={folder} promptChannel={npmPromptChannel}
-      query={query} onlyProblems={view.onlyProblems} onEdit={() => setNpmDialog({ id: connection.id })} onUpdate={upsertNpm} />)}
+      query={query} onlyProblems={view.onlyProblems} onEdit={() => setNpmDialog({ id: connection.id })} onUpdate={upsertNpm}
+      onSnapshot={snapshot => setNpmSnapshots(current => new Map(current).set(connection.id, snapshot))} />)}
     {npmDialog && <NpmConnections connections={npmConnections} sessions={sessions} initialId={npmDialog.id}
       onUpsert={upsertNpm} onDelete={id => onNpmChange(current => current.filter(item => item.id !== id))}
-      onSaved={id => setNpmRevisions(current => new Map(current).set(id, (current.get(id) ?? 0) + 1))}
+      onSaved={id => {
+        setNpmSnapshots(current => { const next = new Map(current); next.delete(id); return next; });
+        setNpmRevisions(current => new Map(current).set(id, (current.get(id) ?? 0) + 1));
+      }}
       onClose={() => setNpmDialog(null)} />}
   </div>;
 }

@@ -185,8 +185,13 @@ impl Base {
     fn relevant(&self, event: &Event) -> bool {
         event.need_rescan()
             || event.paths.iter().any(|path| {
-                self.relative(path)
-                    .is_some_and(|rest| rest.components().count() <= 3)
+                self.relative(path).is_some_and(|rest| {
+                    if let Ok(archived) = rest.strip_prefix(super::archive::NAME) {
+                        archived.components().count() <= 3
+                    } else {
+                        rest.components().count() <= 3
+                    }
+                })
             })
     }
 
@@ -202,6 +207,13 @@ impl Base {
     /// in a request folder, folders in a project): the classification may flip. Files in
     /// request folders of a project: the project may turn into a request folder.
     fn changes_folders(&self, rest: &Path) -> Option<bool> {
+        if let Ok(archived) = rest.strip_prefix(super::archive::NAME) {
+            return match archived.components().count() {
+                0..=2 => Some(true),
+                3 => Some(false),
+                _ => None,
+            };
+        }
         let parts: Vec<_> = rest.components().collect();
         match parts.as_slice() {
             [Component::Normal(_)] => Some(true),
@@ -281,11 +293,17 @@ impl Folders {
             .iter()
             .filter_map(|(_, path)| path.file_name().map(OsString::from))
             .collect();
-        let wanted: BTreeSet<_> = layout
-            .projects
+        let archive = super::archive::archive_root(base).ok().flatten();
+        let archived = archive
+            .as_ref()
+            .and_then(|root| store::layout(root, store::LIMITS).ok())
+            .unwrap_or_default();
+        let wanted: BTreeSet<_> = archive
             .into_iter()
-            .map(|(_, path)| path)
+            .chain(layout.projects.into_iter().map(|(_, path)| path))
+            .chain(archived.projects.into_iter().map(|(_, path)| path))
             .chain(layout.requests.into_iter().map(|(path, _)| path))
+            .chain(archived.requests.into_iter().map(|(path, _)| path))
             .take(MAX_WATCHED_FOLDERS)
             .collect();
         let (keep, stale): (BTreeSet<_>, BTreeSet<_>) = std::mem::take(&mut self.0)
@@ -582,6 +600,37 @@ mod tests {
                 .sync(&mut recorder, &base.join("missing"), &BTreeSet::new())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn watches_archived_requests_at_the_extra_level() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let request = base.join("_archive/project/request");
+        let file = request.join("cert.crt");
+        std::fs::create_dir_all(&request).unwrap();
+        std::fs::write(&file, b"").unwrap();
+        let mut recorder = Recorder::default();
+        let projects = Folders::default()
+            .sync(&mut recorder, base, &BTreeSet::new())
+            .unwrap();
+        assert!(projects.is_empty());
+        assert_eq!(
+            recorder.added,
+            [
+                base.join("_archive"),
+                base.join("_archive/project"),
+                request.clone()
+            ]
+        );
+        let base = Base::new(base, Projects::default());
+        let kind = EventKind::Create(notify::event::CreateKind::File);
+        let event = Event::new(kind).add_path(file);
+        assert!(base.relevant(&event));
+        let mut resync = Resync::default();
+        base.note(&event, &mut resync);
+        assert!(resync.folders);
+        assert!(!base.relevant(&Event::new(kind).add_path(request.join("more/deep.crt"))));
     }
 
     #[test]

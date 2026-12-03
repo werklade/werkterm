@@ -138,7 +138,7 @@ export function NpmSectionView({ connection, state, query, onlyProblems, now, on
   </section>;
 }
 
-export function NpmSection({ connection, active, paused, folder, promptChannel, query, onlyProblems, onEdit, onUpdate }: {
+export function NpmSection({ connection, active, paused, folder, promptChannel, query, onlyProblems, onEdit, onUpdate, onSnapshot }: {
   connection: NpmConnection;
   active: boolean;
   paused: boolean;
@@ -148,6 +148,7 @@ export function NpmSection({ connection, active, paused, folder, promptChannel, 
   onlyProblems: boolean;
   onEdit(): void;
   onUpdate(connection: NpmConnection): void;
+  onSnapshot?(snapshot: NpmSnapshot): void;
 }) {
   const [state, setState] = useState<NpmLoadState>({ kind: "idle" });
   const requested = useRef(false);
@@ -159,7 +160,10 @@ export function NpmSection({ connection, active, paused, folder, promptChannel, 
     setState({ kind: "loading" });
     try {
       const snapshot = await npmFetch(target, promptChannel(), folder, code);
-      if (mounted.current) setState({ kind: "data", snapshot });
+      if (mounted.current) {
+        setState({ kind: "data", snapshot });
+        onSnapshot?.(snapshot);
+      }
     } catch (error) {
       if (mounted.current) setState({ kind: "error", error });
     } finally { pending.current = false; }

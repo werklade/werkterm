@@ -1,4 +1,5 @@
 //! Certificate request creation and directory overview. IPC returns public data only.
+pub mod archive;
 mod csr;
 pub mod export;
 pub mod fetch;

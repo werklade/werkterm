@@ -13,7 +13,7 @@ use tauri::async_runtime::spawn_blocking;
 use time::{Date, Month};
 use zeroize::Zeroizing;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoreList {
     entries: Vec<StoreEntry>,
@@ -54,7 +54,6 @@ struct StoreKey {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StoreCertificate {
-    #[serde(skip)]
     sha256: String,
     file: String,
     subject: String,
@@ -253,7 +252,12 @@ pub(super) fn too_many_files() -> String {
     ui_err("CERT_FAILED").detail("too_many_files").into()
 }
 
-fn file_paths(entry: &mut StoreEntry, path: &Path) -> Vec<PathBuf> {
+fn file_paths(entry: &mut StoreEntry, path: &Path, for_summary: bool) -> Vec<PathBuf> {
+    let entry_limit = if for_summary {
+        super::archive::MAX_DELETE_ENTRIES
+    } else {
+        MAX_FOLDER_ENTRIES
+    };
     let files = match fs::read_dir(path) {
         Ok(files) => files,
         Err(error) => {
@@ -263,7 +267,7 @@ fn file_paths(entry: &mut StoreEntry, path: &Path) -> Vec<PathBuf> {
     };
     let mut paths = Vec::new();
     for (index, file) in files.enumerate() {
-        if index == MAX_FOLDER_ENTRIES {
+        if index == entry_limit {
             entry.error(entry.folder_name.clone(), &too_many_files());
             break;
         }
@@ -280,7 +284,9 @@ fn file_paths(entry: &mut StoreEntry, path: &Path) -> Vec<PathBuf> {
         }
     }
     paths.sort_unstable();
-    paths.truncate(MAX_FOLDER_FILES);
+    if !for_summary {
+        paths.truncate(MAX_FOLDER_FILES);
+    }
     paths
 }
 
@@ -292,6 +298,15 @@ pub(super) fn extension(path: &Path) -> String {
 }
 
 fn inspect_folder(path: &Path, project: Option<&str>, now: i64) -> StoreEntry {
+    inspect_files(path, project, now, None)
+}
+
+fn inspect_files(
+    path: &Path,
+    project: Option<&str>,
+    now: i64,
+    mut summary: Option<&mut RemoveInfo>,
+) -> StoreEntry {
     let raw_name = path.file_name().unwrap_or_default().to_string_lossy();
     let (domain, created) = dated_folder(&raw_name)
         .map_or((raw_name.as_ref(), None), |(stem, date)| {
@@ -299,7 +314,7 @@ fn inspect_folder(path: &Path, project: Option<&str>, now: i64) -> StoreEntry {
         });
     let mut entry = StoreEntry {
         folder_name: escape_ui(&raw_name),
-        path: escape_ui(&path.to_string_lossy()),
+        path: path.to_string_lossy().into_owned(),
         project: project.map(escape_ui),
         domain: escape_ui(domain),
         created,
@@ -310,7 +325,7 @@ fn inspect_folder(path: &Path, project: Option<&str>, now: i64) -> StoreEntry {
     };
     let mut spki = None;
     let mut best_certificate = None;
-    let mut paths = file_paths(&mut entry, path);
+    let mut paths = file_paths(&mut entry, path, summary.is_some());
     // Find a CSR first, then compare certificate keys. Within each group, retain name order.
     paths.sort_by_key(|path| extension(path) != "csr");
     for path in paths {
@@ -326,6 +341,10 @@ fn inspect_folder(path: &Path, project: Option<&str>, now: i64) -> StoreEntry {
             }
             continue;
         }
+        if let Some(summary) = summary.as_deref_mut() {
+            summary.requests += u32::from(extension == "csr");
+            summary.keys += u32::from(extension == "key");
+        }
         let data = match read_file(&path) {
             Ok(data) => data,
             Err(error) => {
@@ -336,6 +355,11 @@ fn inspect_folder(path: &Path, project: Option<&str>, now: i64) -> StoreEntry {
         if matches!(extension.as_str(), "key" | "pem") {
             let labels = pem_labels(&data);
             if labels.is_key_file(&extension) {
+                if extension != "key"
+                    && let Some(summary) = summary.as_deref_mut()
+                {
+                    summary.keys += 1;
+                }
                 entry.key.get_or_insert(StoreKey {
                     file,
                     encrypted: labels.encrypted,
@@ -367,6 +391,16 @@ fn inspect_folder(path: &Path, project: Option<&str>, now: i64) -> StoreEntry {
             }
         } else {
             for cert in parsed.certificates {
+                if let Some(summary) = summary.as_deref_mut() {
+                    summary.certificates += 1;
+                    if cert.not_after > now {
+                        summary.valid_certificates.push(ValidCertificate {
+                            folder: entry.folder_name.clone(),
+                            not_after: cert.not_after,
+                            sha256: cert.sha256.clone(),
+                        });
+                    }
+                }
                 let matches_request = spki
                     .as_ref()
                     .map(|request| same_public_key(request, &cert.spki));
@@ -565,9 +599,16 @@ fn read_folder(
     limit: usize,
     budget: &mut Budget,
     stop_at_request_file: bool,
+    skip_archive: bool,
 ) -> io::Result<Listing> {
     let mut listing = Listing::default();
-    for (index, entry) in fs::read_dir(dir)?.enumerate() {
+    let entries = fs::read_dir(dir)?.filter(|entry| {
+        !skip_archive
+            || !entry
+                .as_ref()
+                .is_ok_and(|entry| super::archive::is_archive_name(&entry.file_name()))
+    });
+    for (index, entry) in entries.enumerate() {
         if index == limit {
             listing.unread = true;
             break;
@@ -606,7 +647,7 @@ enum Kind {
 /// An unreadable folder counts as a request folder, so the overview shows its error.
 /// None: the listing budget ran out.
 fn classify(path: &Path, limits: Limits, budget: &mut Budget) -> Option<Kind> {
-    let Ok(listing) = read_folder(path, limits.project_entries, budget, false) else {
+    let Ok(listing) = read_folder(path, limits.project_entries, budget, false, false) else {
         return Some(Kind::Request);
     };
     if listing.exhausted {
@@ -614,7 +655,7 @@ fn classify(path: &Path, limits: Limits, budget: &mut Budget) -> Option<Kind> {
     }
     if listing.request_files {
         for folder in &listing.folders {
-            match read_folder(folder, limits.project_entries, budget, true) {
+            match read_folder(folder, limits.project_entries, budget, true, false) {
                 Ok(sub) if sub.exhausted => return None,
                 Ok(sub) if sub.request_files => {
                     return Some(Kind::Project(listing.folders, listing.unread));
@@ -642,6 +683,7 @@ pub(super) fn has_request_files(path: &Path) -> bool {
         LIMITS.project_entries,
         &mut Budget(LIMITS.total_entries),
         true,
+        false,
     )
     .is_ok_and(|listing| listing.request_files)
 }
@@ -662,7 +704,7 @@ pub(super) struct Layout {
 /// certificate files.
 pub(super) fn layout(base_dir: &Path, limits: Limits) -> io::Result<Layout> {
     let mut budget = Budget(limits.total_entries);
-    let base = read_folder(base_dir, limits.base_entries, &mut budget, false)?;
+    let base = read_folder(base_dir, limits.base_entries, &mut budget, false, true)?;
     let mut layout = Layout {
         truncated: base.unread || base.exhausted,
         ..Layout::default()
@@ -712,7 +754,11 @@ pub(super) fn layout(base_dir: &Path, limits: Limits) -> io::Result<Layout> {
 
 fn list(base_dir: &str, limits: Limits) -> Result<StoreList, String> {
     let base_dir = base_directory(base_dir)?;
-    let layout = layout(&base_dir, limits).map_err(file_error)?;
+    list_root(&base_dir, limits)
+}
+
+pub(super) fn list_root(base_dir: &Path, limits: Limits) -> Result<StoreList, String> {
+    let layout = layout(base_dir, limits).map_err(file_error)?;
     let now = view::now_unix();
     let entries = layout
         .requests
@@ -730,6 +776,55 @@ fn list(base_dir: &str, limits: Limits) -> Result<StoreList, String> {
             .filter(|name| project::is_listable_project_name(name))
             .collect(),
     })
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveInfo {
+    requests: u32,
+    keys: u32,
+    certificates: u32,
+    valid_certificates: Vec<ValidCertificate>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ValidCertificate {
+    folder: String,
+    not_after: i64,
+    sha256: String,
+}
+
+pub(super) fn remove_info(root: &Path, path: &Path) -> Result<RemoveInfo, String> {
+    let too_large = || String::from(super::invalid("too_large"));
+    let now = view::now_unix();
+    let mut info = RemoveInfo::default();
+    let limits = Limits {
+        project_entries: super::archive::MAX_DELETE_ENTRIES,
+        ..LIMITS
+    };
+    let mut budget = Budget(limits.total_entries);
+    let folders = if path.parent() == Some(root) {
+        match classify(path, limits, &mut budget) {
+            Some(Kind::Request) => vec![path.to_owned()],
+            Some(Kind::Project(mut folders, false)) => {
+                folders.insert(0, path.to_owned());
+                folders
+            }
+            _ => return Err(too_large()),
+        }
+    } else {
+        vec![path.to_owned()]
+    };
+    for folder in folders {
+        let listing = read_folder(&folder, limits.project_entries, &mut budget, false, false)
+            .map_err(file_error)?;
+        if listing.unread || listing.exhausted {
+            return Err(too_large());
+        }
+        inspect_files(&folder, None, now, Some(&mut info));
+    }
+    Ok(info)
 }
 
 pub(crate) fn listed_fingerprints(
