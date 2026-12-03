@@ -63,7 +63,7 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Clippy Windows und Linux, 403 Rust- und 1294 Vitest-Tests grün.
 - Testbuild 1.5.2 (Branch test/1.5.2 = feature/13-certs bis 95a2863 plus Versionscommit, Run 47117736142) am
   2026-12-03 im Testkanal und in APT `test`, von außen geprüft; Pre-release `test-1.5.2` angelegt. Löst 1.5.1 ab:
-  `downloads/1.5.1` entfernen und sperren (Nutzer), Pre-release `test-1.5.1` nach Rückfrage löschen.
+  Pre-release, Tag und Branch von 1.5.1 gelöscht; `downloads/1.5.1` entfernen und sperren (Nutzer).
 - Testbuild 1.5.1 (Branch test/1.5.1 = feature/13-certs bis a968851 plus Versionscommit, Run 47097546226)
   am 2026-12-03 im Testkanal und in APT `test`, von außen geprüft (latest.json, SHA256SUMS, MSI); Pre-release
   `test-1.5.1` angelegt, #13 auf In review. Enthält #13.
