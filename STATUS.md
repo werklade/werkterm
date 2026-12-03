@@ -237,7 +237,7 @@ Hier nur, was nicht öffentlich geführt wird:
   Icon-Änderung.
 
 ## Nächster Schritt
-- Aufräumen nach der Regel: Server-Downloads 1.3.0 und 1.4.2 entfernen und sperren (Nutzer); GitHub-Pre-release
-  test-1.4.2 mit Tag und Branch test/1.4.2 löschen.
+- Aufräumen nach der Regel: Server-Downloads 1.3.0 und 1.4.2 entfernen und sperren (Nutzer). GitHub-Pre-release
+  test-1.4.2 samt Tag und Branch test/1.4.2 am 2026-12-03 gelöscht.
 - Danach 2.0.0: #47 (RDP/VNC), #13 (Zertifikate mit CSR); #46 ohne Milestone im Backlog.
 - Release-Ablauf: `docs/release.md`.
