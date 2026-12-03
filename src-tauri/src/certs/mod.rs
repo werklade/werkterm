@@ -1,214 +1,44 @@
-//! Private keys stay in backend-owned tool entries. IPC returns public data only.
+//! Certificate request creation and directory overview. IPC returns public data only.
 mod csr;
+pub mod export;
 pub mod fetch;
 mod keys;
+pub mod request;
+mod secure;
+pub mod store;
 pub mod view;
+pub mod watch;
 
-use self::{
-    csr::{CsrInfo, CsrSan, CsrSubject},
-    keys::{KeyInfo, StoredKey},
-};
-use crate::ui_error::{ui_code, ui_err};
-use serde::Serialize;
+use crate::ui_error::{UiError, ui_code, ui_err};
 use std::{
-    collections::HashMap,
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{
-        Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
-    },
 };
-use tauri::{State, async_runtime::spawn_blocking};
-use zeroize::Zeroizing;
 
 const FAILED: &str = ui_code("CERT_FAILED");
 const INVALID_INPUT: &str = ui_code("CERT_INVALID_INPUT");
-const KEY_MISSING: &str = ui_code("CERT_KEY_MISSING");
-const CSR_MISSING: &str = ui_code("CERT_CSR_MISSING");
 
-#[derive(Default)]
-struct Entry {
-    key: Option<StoredKey>,
-    csr: Option<CsrInfo>,
-    key_revision: u64,
-}
-
-#[derive(Default)]
-pub struct CertState {
-    entries: Mutex<HashMap<u64, Entry>>,
-    next: AtomicU64,
-}
-
-impl CertState {
-    fn entries(&self) -> Result<MutexGuard<'_, HashMap<u64, Entry>>, String> {
-        self.entries.lock().map_err(|_| FAILED.into())
-    }
-
-    fn ensure_open(&self, id: u64) -> Result<(), String> {
-        self.entries()?.get(&id).map(|_| ()).ok_or(FAILED.into())
-    }
-
-    fn key_snapshot(&self, id: u64) -> Result<(StoredKey, u64), String> {
-        let entries = self.entries()?;
-        let entry = entries.get(&id).ok_or(FAILED)?;
-        let key = entry.key.as_ref().ok_or(KEY_MISSING)?;
-        Ok((key.clone(), entry.key_revision))
-    }
-
-    fn store_key(&self, id: u64, key: StoredKey, info: KeyInfo) -> Result<KeyInfo, String> {
-        let mut entries = self.entries()?;
-        let entry = entries.get_mut(&id).ok_or(FAILED)?;
-        *entry = Entry {
-            key: Some(key),
-            csr: None,
-            key_revision: entry.key_revision + 1,
-        };
-        Ok(info)
-    }
-}
-
-#[derive(Serialize)]
-pub struct CertStart {
-    id: u64,
-    directory: String,
-}
-
-#[tauri::command]
-pub fn cert_key_begin(state: State<'_, CertState>) -> Result<CertStart, String> {
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .ok_or(ui_code("HOME_NOT_FOUND"))?;
-    let id = state.next.fetch_add(1, Ordering::Relaxed) + 1;
-    let mut entries = state.entries()?;
-    entries.clear();
-    entries.insert(id, Entry::default());
-    Ok(CertStart {
-        id,
-        directory: Path::new(&home).to_string_lossy().into_owned(),
-    })
-}
-
-#[tauri::command]
-pub async fn cert_key_generate(
-    state: State<'_, CertState>,
-    id: u64,
-    kind: String,
-    bits: Option<u32>,
-) -> Result<KeyInfo, String> {
-    state.ensure_open(id)?;
-    let (key, info) = spawn_blocking(move || keys::generate(&kind, bits))
-        .await
-        .map_err(|_| FAILED)??;
-    state.store_key(id, key, info)
-}
-
-fn passphrase(value: Option<String>) -> Result<Option<Zeroizing<String>>, String> {
-    let value = value.map(Zeroizing::new);
-    if value.as_ref().is_some_and(|text| text.len() > 4096) {
-        return Err(INVALID_INPUT.into());
-    }
-    Ok(value)
+fn invalid(detail: &str) -> UiError {
+    UiError::new(INVALID_INPUT).detail(detail)
 }
 
 fn absolute_path(path: String) -> Result<PathBuf, String> {
     let path = PathBuf::from(path);
-    if !path.is_absolute() {
-        return Err(INVALID_INPUT.into());
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(INVALID_INPUT.into())
     }
-    Ok(path)
 }
 
-#[tauri::command]
-pub async fn cert_key_load(
-    state: State<'_, CertState>,
-    id: u64,
-    path: String,
-    passphrase: Option<String>,
-) -> Result<KeyInfo, String> {
-    let passphrase = self::passphrase(passphrase)?;
-    let path = absolute_path(path)?;
-    state.ensure_open(id)?;
-    let (key, info) =
-        spawn_blocking(move || keys::load(&path, passphrase.as_deref().map(String::as_str)))
-            .await
-            .map_err(|_| FAILED)??;
-    state.store_key(id, key, info)
-}
-
-#[tauri::command]
-pub async fn cert_key_save(
-    state: State<'_, CertState>,
-    id: u64,
-    path: String,
-    passphrase: Option<String>,
-    overwrite: bool,
-) -> Result<(), String> {
-    let passphrase = self::passphrase(passphrase)?;
-    let path = absolute_path(path)?;
-    let (key, _) = state.key_snapshot(id)?;
-    let result = spawn_blocking(move || {
-        keys::save(
-            &key,
-            &path,
-            passphrase.as_deref().map(String::as_str),
-            overwrite,
-        )
-    })
-    .await
-    .map_err(|_| FAILED)?;
-    state.ensure_open(id)?;
-    result
-}
-
-#[tauri::command]
-pub async fn cert_csr_create(
-    state: State<'_, CertState>,
-    id: u64,
-    subject: CsrSubject,
-    sans: Vec<CsrSan>,
-) -> Result<CsrInfo, String> {
-    let (key, revision) = state.key_snapshot(id)?;
-    let info = spawn_blocking(move || csr::create(&key, subject, sans))
-        .await
-        .map_err(|_| FAILED)?;
-    let mut entries = state.entries()?;
-    let entry = entries.get_mut(&id).ok_or(FAILED)?;
-    if entry.key_revision != revision {
-        return Err(FAILED.into());
+fn base_directory(path: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(path);
+    if path.is_absolute() && fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
+        Ok(path)
+    } else {
+        Err(invalid("base_dir").into())
     }
-    let info = info?;
-    entry.csr = Some(info.clone());
-    Ok(info)
-}
-
-#[tauri::command]
-pub async fn cert_csr_save(
-    state: State<'_, CertState>,
-    id: u64,
-    path: String,
-    overwrite: bool,
-) -> Result<(), String> {
-    let path = absolute_path(path)?;
-    let pem = state
-        .entries()?
-        .get(&id)
-        .ok_or(FAILED)?
-        .csr
-        .as_ref()
-        .ok_or(CSR_MISSING)?
-        .pem
-        .clone();
-    let result = spawn_blocking(move || write_atomic(&path, pem.as_bytes(), false, overwrite))
-        .await
-        .map_err(|_| FAILED)?;
-    state.ensure_open(id)?;
-    result
-}
-
-#[tauri::command]
-pub fn cert_key_close(state: State<'_, CertState>, id: u64) -> Result<(), String> {
-    state.entries()?.remove(&id);
-    Ok(())
 }
 
 fn file_error(error: io::Error) -> String {
@@ -221,79 +51,197 @@ fn file_too_large(limit: &str) -> String {
     ui_err("CERT_FILE_TOO_LARGE").arg("limit", limit).into()
 }
 
-/// Windows overwrites the existing file in place to preserve its ACL.
-/// New files and Unix overwrites use an atomic persist; Unix private files use mode 0600.
+fn exists_error(path: &Path, error: io::Error) -> String {
+    ui_err("EXISTS")
+        .arg(
+            "name",
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy(),
+        )
+        .detail(format!("{:?}", error.kind()))
+        .into()
+}
+
+/// Writes through a temporary file in the target folder, so a failed write never touches an
+/// existing file. Unix renames over the target; private files get mode 0600, others 0644.
+/// Windows: private files get an owner-only DACL on the temporary file and are renamed into
+/// place, keeping that DACL; other files replace an existing one with ReplaceFileW, which
+/// keeps the existing file's ACL.
 fn write_atomic(path: &Path, bytes: &[u8], private: bool, overwrite: bool) -> Result<(), String> {
     #[cfg(windows)]
-    if overwrite {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-        };
-
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .share_mode(FILE_SHARE_READ)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)
-        {
-            Ok(mut file) => {
-                // Check the open handle before truncating so a symlink cannot redirect a write.
-                if !file.metadata().map_err(file_error)?.is_file() {
-                    return Err(file_error(io::ErrorKind::InvalidInput.into()));
-                }
-                return file
-                    .set_len(0)
-                    .and_then(|()| file.write_all(bytes))
-                    .and_then(|()| file.sync_all())
-                    .map_err(file_error);
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(file_error(error)),
-        }
-    }
-
+    let replace_existing = overwrite && windows_file::existing_regular_file(path)?;
+    #[cfg(not(windows))]
+    let replace_existing = overwrite;
     let parent = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut builder = tempfile::Builder::new();
+    let mut file = tempfile::Builder::new()
+        .tempfile_in(parent)
+        .map_err(file_error)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(if private {
-            0o600
-        } else {
-            0o644
-        }));
+        file.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(if private {
+                0o600
+            } else {
+                0o644
+            }))
+            .map_err(file_error)?;
     }
-    #[cfg(not(unix))]
-    let _ = private;
-    let mut file = builder.tempfile_in(parent).map_err(file_error)?;
+    #[cfg(windows)]
+    if private {
+        secure::restrict_to_user(file.path(), false).map_err(secure::restrict_error)?;
+    }
     file.write_all(bytes)
         .and_then(|()| file.as_file().sync_all())
         .map_err(file_error)?;
-    let result = if overwrite && !cfg!(windows) {
+    persist(path, file, private, replace_existing)
+}
+
+#[cfg(not(windows))]
+fn persist(
+    path: &Path,
+    file: tempfile::NamedTempFile,
+    _private: bool,
+    replace_existing: bool,
+) -> Result<(), String> {
+    let result = if replace_existing {
         file.persist(path)
     } else {
         file.persist_noclobber(path)
     };
     result.map(|_| ()).map_err(|error| {
         if error.error.kind() == io::ErrorKind::AlreadyExists {
-            ui_err("EXISTS")
-                .arg(
-                    "name",
-                    path.file_name()
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy(),
-                )
-                .detail(format!("{:?}", error.error.kind()))
-                .into()
+            exists_error(path, error.error)
         } else {
             file_error(error.error)
         }
     })
+}
+
+#[cfg(windows)]
+fn persist(
+    path: &Path,
+    file: tempfile::NamedTempFile,
+    private: bool,
+    replace_existing: bool,
+) -> Result<(), String> {
+    let temp = file.into_temp_path();
+    if replace_existing && !private {
+        windows_file::replace(path, temp)
+    } else {
+        // A rename keeps the temporary file's own DACL; ReplaceFileW would copy the old one.
+        windows_file::move_into_place(path, temp, replace_existing).map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                exists_error(path, error)
+            } else {
+                file_error(error)
+            }
+        })
+    }
+}
+
+#[cfg(windows)]
+mod windows_file {
+    use super::{file_error, secure::win::wide};
+    use crate::ui_error::ui_err;
+    use std::{io, os::windows::fs::OpenOptionsExt, path::Path};
+    use windows_sys::Win32::{
+        Foundation::ERROR_UNABLE_TO_MOVE_REPLACEMENT,
+        Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, MOVEFILE_REPLACE_EXISTING,
+            MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW,
+        },
+    };
+
+    /// False if the target is missing; an error if it is a folder, symlink or junction.
+    pub(super) fn existing_regular_file(path: &Path) -> Result<bool, String> {
+        // Inspect the entry itself, not the target of a symlink or junction.
+        match std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+        {
+            Ok(file) => {
+                if file.metadata().map_err(file_error)?.is_file() {
+                    Ok(true)
+                } else {
+                    Err(file_error(io::ErrorKind::InvalidInput.into()))
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(file_error(error)),
+        }
+    }
+
+    /// Renames the temporary file to `target` (replacing it only if asked); on failure the
+    /// temporary file is removed and the target is untouched.
+    pub(super) fn move_into_place(
+        target: &Path,
+        mut temp: tempfile::TempPath,
+        replace_existing: bool,
+    ) -> io::Result<()> {
+        let flags = if replace_existing {
+            MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING
+        } else {
+            MOVEFILE_WRITE_THROUGH
+        };
+        let (from, to) = (wide(&temp), wide(target));
+        // SAFETY: both paths are NUL-terminated.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        temp.disable_cleanup(true);
+        Ok(())
+    }
+
+    /// Swaps the temporary file in for the existing `target`, keeping the target's ACL;
+    /// a failure leaves the old file intact.
+    pub(super) fn replace(target: &Path, mut temp: tempfile::TempPath) -> Result<(), String> {
+        let (target_wide, temp_wide) = (wide(target), wide(&temp));
+        // SAFETY: both paths are NUL-terminated; no backup file, reserved pointers are null.
+        let ok = unsafe {
+            ReplaceFileW(
+                target_wide.as_ptr(),
+                temp_wide.as_ptr(),
+                std::ptr::null(),
+                REPLACEFILE_IGNORE_MERGE_ERRORS,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        if ok != 0 {
+            temp.disable_cleanup(true);
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        // Without a backup name this code means the old file is already gone and the new
+        // content still sits under the temporary name: move it into place.
+        if error.raw_os_error() != Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT as i32) {
+            return Err(file_error(error));
+        }
+        let (from, to) = (wide(&temp), wide(target));
+        // SAFETY: both paths are NUL-terminated.
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
+            temp.disable_cleanup(true);
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        // Never delete the only remaining copy of the new content.
+        temp.disable_cleanup(true);
+        Err(ui_err("CERT_FAILED")
+            .detail(format!(
+                "{:?}; content kept in {}",
+                error.kind(),
+                temp.display()
+            ))
+            .into())
+    }
 }
 
 #[cfg(test)]
@@ -301,14 +249,100 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_empty_and_relative_paths() {
-        for path in ["", "key.pem", "./request.pem"] {
-            assert_eq!(absolute_path(path.into()).unwrap_err(), INVALID_INPUT);
-        }
-        let absolute = std::env::temp_dir().join("key.pem");
-        assert_eq!(
-            absolute_path(absolute.to_str().unwrap().into()).unwrap(),
-            absolute
+    fn overwrites_regular_files_and_refuses_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("export.pem");
+        write_atomic(&path, b"old content", false, false).unwrap();
+        assert!(
+            write_atomic(&path, b"new", false, false)
+                .unwrap_err()
+                .contains("EXISTS")
         );
+        assert_eq!(fs::read(&path).unwrap(), b"old content");
+        write_atomic(&path, b"new", false, true).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        write_atomic(&path, b"private content", true, true).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"private content");
+        #[cfg(windows)]
+        secure::tests::assert_owner_only(&path, 0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+
+        let folder = temp.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        assert!(write_atomic(&folder, b"data", false, true).is_err());
+        assert!(folder.is_dir());
+        // No temporary files are left behind.
+        let mut names: Vec<_> = fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["export.pem", "folder"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn private_new_files_are_owner_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("example.key");
+        write_atomic(&path, b"secret", true, false).unwrap();
+        secure::tests::assert_owner_only(&path, 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn private_overwrite_drops_a_broad_existing_dacl_and_public_overwrite_keeps_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let user = secure::win::current_user_sid().unwrap();
+        let broad = format!("D:P(A;;FA;;;{user})(A;;FR;;;WD)");
+        let everyone_reads = |path: &Path| {
+            secure::tests::read_dacl(path)
+                .1
+                .iter()
+                .any(|(_, _, _, sid)| sid == "S-1-1-0")
+        };
+
+        let key = temp.path().join("example.pfx");
+        fs::write(&key, b"old").unwrap();
+        secure::win::set_dacl(&key, &broad).unwrap();
+        assert!(everyone_reads(&key));
+        write_atomic(&key, b"secret", true, true).unwrap();
+        assert_eq!(fs::read(&key).unwrap(), b"secret");
+        secure::tests::assert_owner_only(&key, 0);
+
+        let public = temp.path().join("example.pem");
+        fs::write(&public, b"old").unwrap();
+        secure::win::set_dacl(&public, &broad).unwrap();
+        write_atomic(&public, b"certificate", false, true).unwrap();
+        assert_eq!(fs::read(&public).unwrap(), b"certificate");
+        assert!(everyone_reads(&public));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn writes_and_overwrites_beyond_max_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut folder = temp.path().to_path_buf();
+        while folder.as_os_str().len() < 300 {
+            folder.push("b".repeat(40));
+        }
+        fs::create_dir_all(&folder).unwrap();
+        for private in [false, true] {
+            let path = folder.join(format!("export-{private}.pem"));
+            write_atomic(&path, b"first", private, false).unwrap();
+            write_atomic(&path, b"second", private, true).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"second");
+            if private {
+                secure::tests::assert_owner_only(&path, 0);
+            }
+        }
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
     }
 }

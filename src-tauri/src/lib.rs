@@ -67,7 +67,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(Arc::new(tunnels::TunnelManager::default()))
         .manage(Arc::new(keygen::KeygenState::default()))
-        .manage(certs::CertState::default())
+        .manage(certs::watch::CertState::default())
         .manage(Arc::new(editor::EditorDocs::default()))
         .setup(|app| {
             // Dragging out is optional: without a staging folder the commands report an error.
@@ -154,13 +154,11 @@ pub fn run() {
             keygen::keygen_generate,
             keygen::keygen_save,
             keygen::keygen_close,
-            certs::cert_key_begin,
-            certs::cert_key_generate,
-            certs::cert_key_load,
-            certs::cert_key_save,
-            certs::cert_csr_create,
-            certs::cert_csr_save,
-            certs::cert_key_close,
+            certs::request::cert_request_create,
+            certs::store::cert_store_list,
+            certs::export::cert_store_export,
+            certs::watch::cert_store_watch,
+            certs::watch::cert_store_unwatch,
             certs::view::cert_view_file,
             certs::view::cert_view_remote,
             certs::view::cert_view_wsl,

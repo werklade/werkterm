@@ -19,50 +19,52 @@ use x509_parser::{
 };
 use zeroize::Zeroizing;
 
-const UNRECOGNISED: &str = ui_code("CERT_UNRECOGNISED");
+pub(super) const UNRECOGNISED: &str = ui_code("CERT_UNRECOGNISED");
 const TOO_MANY: &str = ui_code("CERT_TOO_MANY");
 const MAX_CERTS: usize = 100;
-const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+pub(super) const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const DAY: i64 = 86_400;
 const PEM_BEGIN: &[u8] = b"-----BEGIN ";
 
 #[derive(Debug, Serialize)]
 pub struct CertView {
     kind: &'static str,
-    certificates: Vec<CertInfo>,
-    csr: Option<CsrView>,
+    pub(super) certificates: Vec<CertInfo>,
+    pub(super) csr: Option<CsrView>,
     contains_private_key: bool,
-    skipped_blocks: u32,
+    pub(super) skipped_blocks: u32,
     chain_ordered: bool,
 }
 
 #[derive(Debug, Default, Serialize)]
 pub struct CertInfo {
     parse_error: bool,
-    subject: String,
-    issuer: String,
+    pub(super) subject: String,
+    pub(super) issuer: String,
     #[serde(skip)]
     subject_der: Vec<u8>,
     #[serde(skip)]
     issuer_der: Vec<u8>,
+    #[serde(skip)]
+    pub(super) spki: Vec<u8>,
     serial: String,
     version: u32,
-    not_before: i64,
-    not_after: i64,
+    pub(super) not_before: i64,
+    pub(super) not_after: i64,
     status: &'static str,
     days_left: i64,
     days_until_valid: Option<i64>,
-    sans: Vec<String>,
+    pub(super) sans: Vec<String>,
     sans_truncated: bool,
     subject_key_id: Option<String>,
     authority_key_id: Option<String>,
     key_usage: Vec<String>,
     extended_key_usage: Vec<String>,
-    is_ca: bool,
+    pub(super) is_ca: bool,
     path_len: Option<u32>,
-    public_key: String,
+    pub(super) public_key: String,
     signature_algorithm: String,
-    self_signed: &'static str,
+    pub(super) self_signed: &'static str,
     sha1: String,
     sha256: String,
 }
@@ -70,8 +72,12 @@ pub struct CertInfo {
 #[derive(Debug, Serialize)]
 pub struct CsrView {
     subject: String,
-    sans: Vec<String>,
-    public_key: String,
+    #[serde(skip)]
+    pub(super) common_name: Option<String>,
+    #[serde(skip)]
+    pub(super) spki: Vec<u8>,
+    pub(super) sans: Vec<String>,
+    pub(super) public_key: String,
     signature_algorithm: String,
     signature_valid: bool,
 }
@@ -140,14 +146,26 @@ fn check_count(count: usize) -> Result<(), String> {
 }
 
 pub fn view_bytes(data: &[u8], password: Option<&str>, now_unix: i64) -> Result<CertView, String> {
+    match view_public_bytes(data, now_unix, &mut |_| {}) {
+        Err(error) if error == UNRECOGNISED => p12::view(data, password, now_unix),
+        result => result,
+    }
+}
+
+fn view_public_bytes(
+    data: &[u8],
+    now_unix: i64,
+    capture: &mut impl FnMut(&[u8]),
+) -> Result<CertView, String> {
     if let Some(start) = pem_start(data) {
-        match view_pem(&data[start..], now_unix) {
+        match view_pem(&data[start..], now_unix, capture) {
             Err(error) if error == UNRECOGNISED => {}
             result => return result,
         }
     }
     if let Some(cert) = parse_certificate(data) {
         let mut view = CertView::new("certificates");
+        capture(data);
         view.certificates.push(cert_info(&cert, data, now_unix));
         return Ok(view);
     }
@@ -157,7 +175,38 @@ pub fn view_bytes(data: &[u8], password: Option<&str>, now_unix: i64) -> Result<
         return Ok(view);
     }
 
-    p12::view(data, password, now_unix)
+    Err(UNRECOGNISED.into())
+}
+
+pub(super) fn view_store_bytes(data: &[u8], now: i64) -> Result<CertView, String> {
+    view_store_with_der(data, now, &mut |_| {})
+}
+
+pub(super) fn view_store_with_der(
+    data: &[u8],
+    now: i64,
+    capture: &mut impl FnMut(&[u8]),
+) -> Result<CertView, String> {
+    match view_public_bytes(data, now, capture) {
+        Err(error) if error == UNRECOGNISED => {}
+        result => return result,
+    }
+
+    // Some tools concatenate DER certificates without a PEM envelope.
+    let mut remaining = data;
+    let mut view = CertView::new("certificates");
+    while !remaining.is_empty() {
+        let (rest, cert) = parse_x509_certificate(remaining).map_err(|_| UNRECOGNISED)?;
+        if cert.version().0 > 2 {
+            return Err(UNRECOGNISED.into());
+        }
+        check_count(view.certificates.len())?;
+        let der = &remaining[..remaining.len() - rest.len()];
+        capture(der);
+        view.certificates.push(cert_info(&cert, der, now));
+        remaining = rest;
+    }
+    view.finish()
 }
 
 fn pem_start(data: &[u8]) -> Option<usize> {
@@ -165,7 +214,11 @@ fn pem_start(data: &[u8]) -> Option<usize> {
         .position(|window| window == PEM_BEGIN)
 }
 
-fn view_pem(mut data: &[u8], now: i64) -> Result<CertView, String> {
+fn view_pem(
+    mut data: &[u8],
+    now: i64,
+    capture: &mut impl FnMut(&[u8]),
+) -> Result<CertView, String> {
     let mut view = CertView::new("certificates");
     while !data.is_empty() {
         let end = pem_start(&data[PEM_BEGIN.len()..])
@@ -218,6 +271,7 @@ fn view_pem(mut data: &[u8], now: i64) -> Result<CertView, String> {
                 {
                     check_count(view.certificates.len())?;
                     let der = &pem.contents[..pem.contents.len().saturating_sub(rest.len())];
+                    capture(der);
                     view.certificates.push(cert_info(&cert, der, now));
                 }
                 _ => view.skipped_blocks = view.skipped_blocks.saturating_add(1),
@@ -240,6 +294,13 @@ fn parse_csr(data: &[u8]) -> Option<CsrView> {
         return None;
     }
     Some(CsrView {
+        common_name: csr
+            .certification_request_info
+            .subject
+            .iter_common_name()
+            .find_map(|name| name.as_str().ok())
+            .map(escape_ui),
+        spki: csr.certification_request_info.subject_pki.raw.to_vec(),
         subject: escape_ui(&csr.certification_request_info.subject.to_string()),
         sans: csr
             .requested_extensions()
@@ -268,7 +329,7 @@ pub(super) fn san_ip(bytes: &[u8]) -> Option<IpAddr> {
 
 const MAX_SANS: usize = 1000;
 
-fn escape_ui(value: &str) -> String {
+pub(super) fn escape_ui(value: &str) -> String {
     let mut escaped = String::new();
     for ch in value.chars() {
         if ch.is_control()
@@ -457,6 +518,7 @@ fn cert_info(cert: &X509Certificate<'_>, der: &[u8], now: i64) -> CertInfo {
         issuer: escape_ui(&cert.issuer().to_string()),
         subject_der: cert.subject().as_raw().to_vec(),
         issuer_der: cert.issuer().as_raw().to_vec(),
+        spki: cert.public_key().raw.to_vec(),
         serial: hex_colons(cert.raw_serial()),
         version: cert.version().0.saturating_add(1),
         not_before,

@@ -1,4 +1,4 @@
-use super::{FAILED, INVALID_INPUT, file_error, file_too_large, write_atomic};
+use super::{FAILED, INVALID_INPUT, write_atomic};
 use crate::{keygen::OsRandom, ui_error::ui_code};
 use ed25519_dalek::SigningKey;
 use p256::elliptic_curve::Generate;
@@ -14,9 +14,12 @@ use rsa::{
     sha2::{Digest, Sha256},
     traits::PublicKeyParts,
 };
-use russh::keys::ssh_key::rand_core::{TryRng, UnwrapErr};
+use russh::keys::ssh_key::rand_core::TryRng;
 use serde::Serialize;
-use std::{fs::File, io::Read, path::Path};
+use std::{
+    path::Path,
+    sync::{Mutex, PoisonError},
+};
 use zeroize::Zeroizing;
 
 const UNSUPPORTED: &str = ui_code("CERT_KEY_UNSUPPORTED");
@@ -25,7 +28,8 @@ const WRONG: &str = ui_code("CERT_KEY_PASSPHRASE_WRONG");
 const LEGACY: &str = ui_code("CERT_KEY_LEGACY_ENCRYPTED");
 const TOO_WEAK: &str = ui_code("CERT_KEY_TOO_WEAK");
 const RSA_UNSUPPORTED: &str = ui_code("CERT_KEY_RSA_UNSUPPORTED");
-const MAX_FILE_SIZE: u64 = 1024 * 1024;
+
+static DECRYPTING: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
@@ -35,18 +39,18 @@ pub(super) enum Kind {
     Ed25519,
 }
 
-#[derive(Clone)]
 pub(super) struct StoredKey {
     pub(super) der: Zeroizing<Vec<u8>>,
     pub(super) kind: Kind,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct KeyInfo {
     algorithm: &'static str,
     bits: u32,
-    encrypted: bool,
-    public_key_pem: String,
+    pub(super) encrypted: bool,
+    pub(super) public_key_pem: String,
     spki_sha256: String,
 }
 
@@ -85,38 +89,68 @@ fn describe(
     ))
 }
 
-fn describe_rsa(key: PrivateKey) -> Result<(StoredKey, KeyInfo), String> {
-    let bits = key.n().bit_width_vartime();
-    if bits < 2048 {
-        return Err(TOO_WEAK.into());
-    }
-    describe(&key, &key.to_public_key(), Kind::Rsa, bits)
-}
-
 pub(super) fn generate(kind: &str, bits: Option<u32>) -> Result<(StoredKey, KeyInfo), String> {
-    let mut rng = UnwrapErr(OsRandom);
     match kind {
         "rsa" => {
             let bits = bits.unwrap_or(3072);
             if !matches!(bits, 2048 | 3072 | 4096) {
                 return Err(INVALID_INPUT.into());
             }
-            describe_rsa(PrivateKey::new(&mut OsRandom, bits as usize).map_err(|_| FAILED)?)
+            let key = PrivateKey::new(&mut OsRandom, bits as usize).map_err(|_| FAILED)?;
+            let bits = key.n().bit_width_vartime();
+            describe(&key, &key.to_public_key(), Kind::Rsa, bits)
         }
-        "ecdsa-p256" => {
+        "p256" => {
             let key = p256::SecretKey::try_generate_from_rng(&mut OsRandom).map_err(|_| FAILED)?;
             describe(&key, &key.public_key(), Kind::P256, 256)
         }
-        "ecdsa-p384" => {
+        "p384" => {
             let key = p384::SecretKey::try_generate_from_rng(&mut OsRandom).map_err(|_| FAILED)?;
             describe(&key, &key.public_key(), Kind::P384, 384)
         }
-        "ed25519" => {
-            let key = SigningKey::generate(&mut rng);
-            describe(&key, &key.verifying_key(), Kind::Ed25519, 256)
-        }
         _ => Err(INVALID_INPUT.into()),
     }
+}
+
+pub(super) fn save(
+    key: &StoredKey,
+    path: &Path,
+    passphrase: Option<&str>,
+    overwrite: bool,
+) -> Result<(), String> {
+    let pem = if let Some(passphrase) = passphrase {
+        if passphrase.is_empty() {
+            return Err(INVALID_INPUT.into());
+        }
+        let mut salt = [0; 16];
+        let mut iv = [0; 16];
+        OsRandom.try_fill_bytes(&mut salt).map_err(|_| FAILED)?;
+        OsRandom.try_fill_bytes(&mut iv).map_err(|_| FAILED)?;
+        let params = pbes2::Parameters::generate_pbkdf2_sha256_aes256cbc(600_000, &salt, iv)
+            .map_err(|_| FAILED)?;
+        PrivateKeyInfoRef::from_der(&key.der)
+            .map_err(|_| FAILED)?
+            .encrypt_with_params(params, passphrase)
+            .map_err(|_| FAILED)?
+            .to_pem("ENCRYPTED PRIVATE KEY", LineEnding::LF)
+            .map_err(|_| FAILED)?
+    } else {
+        let label = "PRIVATE KEY";
+        let size = pem::encoded_len(label, LineEnding::LF, &key.der).map_err(|_| FAILED)?;
+        let mut buffer = Zeroizing::new(vec![0; size]);
+        let encoded =
+            pem::encode(label, LineEnding::LF, &key.der, &mut buffer).map_err(|_| FAILED)?;
+        return write_atomic(path, encoded.as_bytes(), true, overwrite);
+    };
+    write_atomic(path, pem.as_bytes(), true, overwrite)
+}
+
+fn describe_rsa(key: PrivateKey) -> Result<(StoredKey, KeyInfo), String> {
+    let bits = key.n().bit_width_vartime();
+    if bits < 2048 {
+        return Err(TOO_WEAK.into());
+    }
+    describe(&key, &key.to_public_key(), Kind::Rsa, bits)
 }
 
 fn check_rsa_size(der: &[u8]) -> Result<(), String> {
@@ -180,12 +214,17 @@ fn decrypt(
     check_kdf(params)?;
     let passphrase = passphrase.filter(|text| !text.is_empty()).ok_or(REQUIRED)?;
     let mut buffer = Zeroizing::new(encrypted.encrypted_data.as_ref().to_vec());
-    let der = params
-        .decrypt_in_place(passphrase, &mut buffer)
-        .map_err(|error| match error {
-            pkcs8::pkcs5::Error::DecryptFailed => WRONG,
-            _ => UNSUPPORTED,
-        })?;
+    let der = {
+        // One key derivation at a time bounds the memory and CPU that parallel requests can
+        // take; key parsing below runs outside the lock.
+        let _running = DECRYPTING.lock().unwrap_or_else(PoisonError::into_inner);
+        params
+            .decrypt_in_place(passphrase, &mut buffer)
+            .map_err(|error| match error {
+                pkcs8::pkcs5::Error::DecryptFailed => WRONG,
+                _ => UNSUPPORTED,
+            })?
+    };
     // CBC can produce valid padding even under an incorrect passphrase.
     PrivateKeyInfoRef::from_der(der).map_err(|_| WRONG)?;
     let (key, mut info) = pkcs8(der)?;
@@ -193,15 +232,25 @@ fn decrypt(
     Ok((key, info))
 }
 
+/// Upper bounds for passphrase-protected keys from files: PBKDF2 at most 10 million
+/// iterations. scrypt: N a power of two above 1; at most 256 MiB each for the N-block
+/// working memory (128 * r * N bytes) and the p input blocks (128 * r * p bytes); at most
+/// 2^22 block mixes (N * r * p).
 fn check_kdf(params: &pbes2::Parameters) -> Result<(), String> {
     let allowed = match &params.kdf {
         Kdf::Pbkdf2(params) => params.iteration_count <= 10_000_000,
         Kdf::Scrypt(params) => {
+            let n = u128::from(params.cost_parameter);
+            let r = u128::from(params.block_size);
+            let p = u128::from(params.parallelization);
             params.cost_parameter.is_power_of_two()
-                && params.cost_parameter <= 1 << 20
-                && params.block_size <= 32
-                && params.parallelization <= 16
-                && params.cost_parameter * u64::from(params.block_size) * 128 <= 1 << 30
+                && n > 1
+                && r > 0
+                && p > 0
+                && 128 * r * n <= 256 * 1024 * 1024
+                // Implied by the mix limit for N >= 2; kept explicit as a memory bound.
+                && 128 * r * p <= 256 * 1024 * 1024
+                && n * r * p <= 1 << 22
         }
         _ => false,
     };
@@ -212,7 +261,10 @@ fn check_kdf(params: &pbes2::Parameters) -> Result<(), String> {
     }
 }
 
-fn decode(bytes: &[u8], passphrase: Option<&str>) -> Result<(StoredKey, KeyInfo), String> {
+pub(super) fn decode(
+    bytes: &[u8],
+    passphrase: Option<&str>,
+) -> Result<(StoredKey, KeyInfo), String> {
     if let Ok(pem) = std::str::from_utf8(bytes)
         && let Some(start) = pem.find("-----BEGIN ")
     {
@@ -297,164 +349,15 @@ fn decode(bytes: &[u8], passphrase: Option<&str>) -> Result<(StoredKey, KeyInfo)
     }
 }
 
-pub(super) fn load(path: &Path, passphrase: Option<&str>) -> Result<(StoredKey, KeyInfo), String> {
-    let mut options = File::options();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = options.open(path).map_err(file_error)?;
-    let meta = file.metadata().map_err(file_error)?;
-    if !meta.is_file() {
-        return Err(UNSUPPORTED.into());
-    }
-    if meta.len() > MAX_FILE_SIZE {
-        return Err(file_too_large("1 MiB"));
-    }
-    // Allocate once so growing the buffer cannot leave copies of the key on the heap.
-    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_FILE_SIZE as usize + 1));
-    (&file)
-        .take(MAX_FILE_SIZE + 1)
-        .read_to_end(&mut bytes)
-        .map_err(file_error)?;
-    if bytes.len() as u64 > MAX_FILE_SIZE {
-        return Err(file_too_large("1 MiB"));
-    }
-    decode(&bytes, passphrase)
-}
-
-pub(super) fn save(
-    key: &StoredKey,
-    path: &Path,
-    passphrase: Option<&str>,
-    overwrite: bool,
-) -> Result<(), String> {
-    let pem = if let Some(passphrase) = passphrase {
-        if passphrase.is_empty() {
-            return Err(INVALID_INPUT.into());
-        }
-        let mut salt = [0; 16];
-        let mut iv = [0; 16];
-        OsRandom.try_fill_bytes(&mut salt).map_err(|_| FAILED)?;
-        OsRandom.try_fill_bytes(&mut iv).map_err(|_| FAILED)?;
-        let params = pbes2::Parameters::generate_pbkdf2_sha256_aes256cbc(600_000, &salt, iv)
-            .map_err(|_| FAILED)?;
-        PrivateKeyInfoRef::from_der(&key.der)
-            .map_err(|_| FAILED)?
-            .encrypt_with_params(params, passphrase)
-            .map_err(|_| FAILED)?
-            .to_pem("ENCRYPTED PRIVATE KEY", LineEnding::LF)
-            .map_err(|_| FAILED)?
-    } else {
-        let label = "PRIVATE KEY";
-        let size = pem::encoded_len(label, LineEnding::LF, &key.der).map_err(|_| FAILED)?;
-        let mut buffer = Zeroizing::new(vec![0; size]);
-        let encoded =
-            pem::encode(label, LineEnding::LF, &key.der, &mut buffer).map_err(|_| FAILED)?;
-        return write_atomic(path, encoded.as_bytes(), true, overwrite);
-    };
-    write_atomic(path, pem.as_bytes(), true, overwrite)
-}
-
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::*;
-    use pkcs8::{
-        der::{
-            Document, Encode,
-            asn1::{OctetStringRef, UintRef},
-        },
-        pkcs5::{EncryptionScheme, pbes1},
-    };
-    use rsa::pkcs1::EncodeRsaPrivateKey;
-    use std::fs;
 
-    #[test]
-    fn pkcs8_round_trips() {
-        let dir = tempfile::tempdir_in(std::env::temp_dir()).unwrap();
-        let path = dir.path().join("key.pem");
-        let (key, info) = generate("ed25519", None).unwrap();
-
-        assert!(!info.encrypted);
-        save(&key, &path, None, false).unwrap();
-        let plain = Zeroizing::new(fs::read_to_string(&path).unwrap());
-        assert!(plain.starts_with("-----BEGIN PRIVATE KEY-----\n"));
-        assert!(!plain.contains('\r'));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
-        let (loaded, meta) = load(&path, None).unwrap();
-        assert!(*loaded.der == *key.der);
-        assert!(!meta.encrypted);
-        assert_eq!(meta.spki_sha256, info.spki_sha256);
-        let (label, spki) = Document::from_pem(&meta.public_key_pem).unwrap();
-        assert_eq!(label, "PUBLIC KEY");
-        assert_eq!(meta.spki_sha256.split(':').count(), 32);
-        assert_eq!(Sha256::digest(spki.as_bytes()).len(), 32);
-
-        fs::write(&path, &*key.der).unwrap();
-        assert!(*load(&path, None).unwrap().0.der == *key.der);
-        save(&key, &path, Some("passphrase"), true).unwrap();
-        let encrypted = fs::read_to_string(&path).unwrap();
-        let (label, der) = Document::from_pem(&encrypted).unwrap();
-        assert_eq!(label, "ENCRYPTED PRIVATE KEY");
-        let encrypted = EncryptedPrivateKeyInfoRef::from_der(der.as_bytes()).unwrap();
-        let params = encrypted.encryption_algorithm.pbes2().unwrap();
-        let Kdf::Pbkdf2(kdf) = &params.kdf else {
-            panic!("expected PBKDF2")
-        };
-        assert_eq!(kdf.iteration_count, 600_000);
-        assert_eq!(kdf.prf, pbes2::Pbkdf2Prf::HmacWithSha256);
-        assert_eq!(kdf.salt.as_ref().len(), 16);
-        assert!(matches!(
-            params.encryption,
-            pbes2::EncryptionScheme::Aes256Cbc { .. }
-        ));
-        for _ in 0..2 {
-            assert_eq!(load(&path, None).err().unwrap(), REQUIRED);
-            assert_eq!(load(&path, Some("wrong")).err().unwrap(), WRONG);
-            let (loaded, info) = load(&path, Some("passphrase")).unwrap();
-            assert!(*loaded.der == *key.der);
-            assert!(info.encrypted);
-            fs::write(&path, der.as_bytes()).unwrap();
-        }
-    }
-
-    #[test]
-    fn rejects_empty_save_passphrase_and_requires_nonempty_load_passphrase() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("key.pem");
-        let (key, _) = generate("ed25519", None).unwrap();
-        assert_eq!(
-            save(&key, &path, Some(""), false).unwrap_err(),
-            INVALID_INPUT
-        );
-        assert!(!path.exists());
-        save(&key, &path, Some("passphrase"), false).unwrap();
-        assert_eq!(load(&path, Some("")).err().unwrap(), REQUIRED);
-    }
-
-    fn encrypted_fixture(encryption_algorithm: EncryptionScheme) -> Vec<u8> {
-        EncryptedPrivateKeyInfoRef {
-            encryption_algorithm,
-            encrypted_data: OctetStringRef::new(&[0; 16]).unwrap(),
-        }
-        .to_der()
-        .unwrap()
-    }
-
-    fn scrypt_params(n: u64, r: u16, p: u16) -> pbes2::Parameters {
+    fn scrypt(log_n: u32, r: u16, p: u16) -> pbes2::Parameters {
         pbes2::Parameters {
             kdf: Kdf::Scrypt(pbes2::ScryptParams {
                 salt: [0; 16].as_slice().try_into().unwrap(),
-                cost_parameter: n,
+                cost_parameter: 1 << log_n,
                 block_size: r,
                 parallelization: p,
                 key_length: None,
@@ -463,183 +366,58 @@ pub(super) mod tests {
         }
     }
 
+    fn pbkdf2(iterations: u32) -> pbes2::Parameters {
+        pbes2::Parameters::generate_pbkdf2_sha256_aes256cbc(iterations, &[0; 16], [0; 16]).unwrap()
+    }
+
     #[test]
-    fn rejects_expensive_kdfs_before_decrypting() {
-        let pbkdf2 =
-            pbes2::Parameters::generate_pbkdf2_sha256_aes256cbc(10_000_001, &[0; 16], [0; 16])
-                .unwrap();
-        for params in [
-            pbkdf2,
-            scrypt_params(0, 1, 1),
-            scrypt_params(1 << 21, 1, 1),
-            scrypt_params(16, 33, 1),
-            scrypt_params(16, 1, 17),
-            scrypt_params(1 << 20, 9, 1),
+    fn limits_kdf_memory_and_work() {
+        for allowed in [
+            pbkdf2(600_000),
+            pbkdf2(10_000_000),
+            scrypt(14, 8, 1),
+            // 128 * 8 * 2^18 = 256 MiB, N * r * p = 2^21.
+            scrypt(18, 8, 1),
+            // N * r * p = 2^22 exactly.
+            scrypt(14, 8, 32),
         ] {
-            let der = encrypted_fixture(EncryptionScheme::Pbes2(params));
-            assert_eq!(decode(&der, None).err().unwrap(), UNSUPPORTED);
+            assert_eq!(check_kdf(&allowed), Ok(()));
         }
-    }
-
-    #[test]
-    fn loads_scrypt_and_rejects_pbes1() {
-        let (key, _) = generate("ed25519", None).unwrap();
-        let encrypted = PrivateKeyInfoRef::from_der(&key.der)
-            .unwrap()
-            .encrypt_with_params(scrypt_params(16, 1, 1), "passphrase")
-            .unwrap();
-        let (loaded, info) = decode(encrypted.as_bytes(), Some("passphrase")).unwrap();
-        assert!(*loaded.der == *key.der);
-        assert!(info.encrypted);
-        let legacy = encrypted_fixture(EncryptionScheme::Pbes1(pbes1::Algorithm {
-            encryption: pbes1::EncryptionScheme::PbeWithSha1AndDesCbc,
-            parameters: pbes1::Parameters {
-                salt: [0; 8],
-                iteration_count: 100,
-            },
-        }));
-        assert_eq!(decode(&legacy, Some("passphrase")).err().unwrap(), LEGACY);
-    }
-
-    #[test]
-    fn rejects_large_rsa_modulus_and_small_exponent_before_rsa_parsing() {
-        for (modulus, exponent) in [(vec![0x80; 256], &[3][..]), (vec![1; 513], &[1, 0, 1][..])] {
-            let placeholder = UintRef::new(&[1]).unwrap();
-            let der = rsa::pkcs1::RsaPrivateKeyRef {
-                modulus: UintRef::new(&modulus).unwrap(),
-                public_exponent: UintRef::new(exponent).unwrap(),
-                private_exponent: placeholder,
-                prime1: placeholder,
-                prime2: placeholder,
-                exponent1: placeholder,
-                exponent2: placeholder,
-                coefficient: placeholder,
-                other_prime_infos: None,
-            }
-            .to_der()
-            .unwrap();
-            assert_eq!(decode(&der, None).err().unwrap(), RSA_UNSUPPORTED);
+        for rejected in [
+            pbkdf2(10_000_001),
+            // 512 MiB.
+            scrypt(19, 8, 1),
+            scrypt(18, 16, 1),
+            // N * r * p = 2^23 with only 16 MiB memory.
+            scrypt(14, 8, 64),
+            scrypt(0, 8, 1),
+            scrypt(14, 0, 1),
+            scrypt(14, 8, 0),
+            // 128 * r * p just above 256 MiB (also above 2^22 mixes).
+            scrypt(1, 64, (1 << 15) + 1),
+        ] {
+            assert_eq!(check_kdf(&rejected), Err(UNSUPPORTED.into()));
         }
-    }
-
-    #[test]
-    fn loads_first_private_key_from_pem_bundles() {
-        let (key, _) = generate("ecdsa-p256", None).unwrap();
-        let sec1 = p256::SecretKey::from_pkcs8_der(&key.der)
-            .unwrap()
-            .to_sec1_der()
-            .unwrap();
-        let sec1_pem = SecretDocument::try_from(sec1.as_slice())
-            .unwrap()
-            .to_pem("EC PRIVATE KEY", LineEnding::LF)
-            .unwrap();
-        let pkcs8_pem = SecretDocument::try_from(key.der.as_slice())
-            .unwrap()
-            .to_pem("PRIVATE KEY", LineEnding::LF)
-            .unwrap();
-        let sec1_pem = sec1_pem.as_str();
-        let pkcs8_pem = pkcs8_pem.as_str();
-        let cert_key = rcgen::KeyPair::generate().unwrap();
-        let certificate = rcgen::CertificateParams::default()
-            .self_signed(&cert_key)
-            .unwrap();
-        for bundle in [
-            format!("-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n{sec1_pem}"),
-            format!("Bag Attributes\n    friendlyName: test\n{pkcs8_pem}"),
-            format!("{}{pkcs8_pem}-----BEGIN OPENSSH PRIVATE KEY-----\n-----END OPENSSH PRIVATE KEY-----\n", certificate.pem()),
-            format!("-----BEGIN PUBLIC KEY-----\nProc-Type: 4,ENCRYPTED\n-----END PUBLIC KEY-----\n{pkcs8_pem}"),
-        ].map(Zeroizing::new) {
-            assert!(*decode(bundle.as_bytes(), None).unwrap().0.der == *key.der);
+        let mut odd = scrypt(14, 8, 1);
+        if let Kdf::Scrypt(params) = &mut odd.kdf {
+            params.cost_parameter = 3;
         }
+        assert_eq!(check_kdf(&odd), Err(UNSUPPORTED.into()));
     }
 
     #[test]
-    fn rejects_sec1_keys_on_unsupported_curves() {
-        let mut scalar = [0; 32];
-        scalar[31] = 1;
-        let der = sec1::EcPrivateKey {
-            private_key: &scalar,
-            parameters: Some(sec1::EcParameters::NamedCurve(
-                pkcs8::ObjectIdentifier::new_unwrap("1.3.132.0.10"),
-            )),
-            public_key: None,
-        }
-        .to_der()
-        .unwrap();
-        assert_eq!(decode(&der, None).err().unwrap(), UNSUPPORTED);
-    }
-
-    pub(in crate::certs) fn check_rsa_fixture(key: &StoredKey) {
-        let rsa = PrivateKey::from_pkcs8_der(&key.der).unwrap();
-        let der = rsa.to_pkcs1_der().unwrap();
-        let pem = der.to_pem("RSA PRIVATE KEY", LineEnding::LF).unwrap();
-        for bytes in [der.as_bytes(), pem.as_bytes()] {
-            let (loaded, info) = decode(bytes, None).unwrap();
-            assert!(*loaded.der == *key.der);
-            assert_eq!(info.bits, 2048);
-        }
-    }
-
-    #[test]
-    fn sec1_fixtures() {
-        let (p256, _) = generate("ecdsa-p256", None).unwrap();
-        let (p384, _) = generate("ecdsa-p384", None).unwrap();
-        let p256_der = p256::SecretKey::from_pkcs8_der(&p256.der)
-            .unwrap()
-            .to_sec1_der()
-            .unwrap();
-        let p384_der = p384::SecretKey::from_pkcs8_der(&p384.der)
-            .unwrap()
-            .to_sec1_der()
-            .unwrap();
-        for (original, der) in [(p256, p256_der), (p384, p384_der)] {
-            let secret = SecretDocument::try_from(der.as_slice()).unwrap();
-            let pem = secret.to_pem("EC PRIVATE KEY", LineEnding::LF).unwrap();
-            for bytes in [der.as_slice(), pem.as_bytes()] {
-                assert!(*decode(bytes, None).unwrap().0.der == *original.der);
-            }
-        }
-    }
-
-    #[test]
-    fn rejects_legacy_openssh_weak_and_oversized_keys() {
-        assert_eq!(
-            decode(b"-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n-----END RSA PRIVATE KEY-----\n", None).err().unwrap(),
-            LEGACY
-        );
-        assert_eq!(
-            decode(
-                b"-----BEGIN OPENSSH PRIVATE KEY-----\n-----END OPENSSH PRIVATE KEY-----\n",
-                None
-            )
-            .err()
-            .unwrap(),
-            UNSUPPORTED
-        );
-        let key = PrivateKey::new(&mut OsRandom, 1024).unwrap();
-        let der = key.to_pkcs8_der().unwrap();
-        assert_eq!(decode(der.as_bytes(), None).err().unwrap(), TOO_WEAK);
-
-        let dir = tempfile::tempdir_in(std::env::temp_dir()).unwrap();
-        let path = dir.path().join("large");
-        File::create(&path)
-            .unwrap()
-            .set_len(MAX_FILE_SIZE + 1)
-            .unwrap();
-        assert_eq!(load(&path, None).err().unwrap(), file_too_large("1 MiB"));
-    }
-
-    #[test]
-    fn overwrite_requires_consent() {
-        let dir = tempfile::tempdir_in(std::env::temp_dir()).unwrap();
-        let path = dir.path().join("key.pem");
-        fs::write(&path, b"old").unwrap();
-        let (key, _) = generate("ed25519", None).unwrap();
-        let error = save(&key, &path, None, false).unwrap_err();
-        assert_eq!(
-            error,
-            r#"EXISTS: {"args":{"name":"key.pem"},"detail":"AlreadyExists"}"#
-        );
-        assert_eq!(fs::read(&path).unwrap(), b"old");
+    fn decrypts_one_key_at_a_time() {
+        let (key, _) = generate("p256", None).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("encrypted.key");
+        save(&key, &path, Some("secret"), false).unwrap();
+        let pem = std::fs::read(&path).unwrap();
+        // While another decryption holds the guard, a second one waits for it.
+        let guard = DECRYPTING.lock().unwrap_or_else(PoisonError::into_inner);
+        let worker = std::thread::spawn(move || decode(&pem, Some("secret")).map(|_| ()));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!worker.is_finished());
+        drop(guard);
+        assert_eq!(worker.join().unwrap(), Ok(()));
     }
 }
