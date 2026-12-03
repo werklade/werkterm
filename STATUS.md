@@ -62,8 +62,8 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   Watcher erst beim nächsten Abgleich, wenn ein Antragsordner durch Unterordner mit Antragsdateien zum Projekt wird.
 - Testbuild 1.5.3 (Branch test/1.5.3 = feature/13-certs bis 115a926 plus Versionscommit, Run 47150635124) am
   2026-12-03 im Testkanal und in APT `test`, von außen geprüft; Pre-release `test-1.5.3` angelegt, #58 auf In review.
-  Löst 1.5.2 ab: `downloads/1.5.1` und `downloads/1.5.2` entfernen und sperren (Nutzer), Pre-release `test-1.5.2`
-  nach Rückfrage löschen.
+  Löst 1.5.2 ab: Pre-release, Tag und Branch von 1.5.2 gelöscht; `downloads/1.5.1` und `downloads/1.5.2`
+  entfernen und sperren (Nutzer).
 - #13 Umbau nach Rückmeldung zu 1.5.1 (95a2863, 2026-12-03): Antrag erzeugt Schlüssel und CSR zusammen (Einzeldomain,
   SAN, Wildcard; RSA 3072 Standard) in `<Hauptordner>/<domain>-<Datum>/`, Organisationsprofile, Übersicht mit
   Ordnerüberwachung (notify), Export PEM/Kette/DER/P7B/PFX. Windows-ACL nur Nutzer/SYSTEM/Administratoren.
