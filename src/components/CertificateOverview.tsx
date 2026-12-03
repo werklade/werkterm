@@ -1,14 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { errorText } from "../lib/backendError";
 import {
-  createLatestGuard, entryState, entryViewSource, finishAttempt, exportErrorText, exportExtension, exportFileName, exportPassphraseProblem, EXPORT_FORMATS, exportWithOverwrite, formatDate, joinPath,
-  listStore, sortEntries, STORE_CHANGED_EVENT, unwatchStore, watchStore, type CertSource, type ExportFormat, type StoreEntry, type StoreList,
+  buildOverview, createLatestGuard, entryState, entryViewSource, expiryListText, finishAttempt, exportErrorText, exportExtension, exportFileName, exportPassphraseProblem, EXPORT_FORMATS, exportWithOverwrite, formatDate, joinPath,
+  listStore, STORE_CHANGED_EVENT, summarize, summaryText, unwatchStore, watchStore, type CertSource, type EntryGroup, type ExportFormat, type StoreEntry, type StoreList,
 } from "../lib/certs";
+import { GROUP_MODES, SORT_KEYS, type CertOverviewView, type GroupMode, type SortKey } from "../lib/certProject";
 import { tp, useT, type TextKey } from "../i18n";
 import { Badge } from "./CertificateCard";
+import { NewProjectForm, MoveDialog } from "./CertificateProjects";
 import { CertGuide, CertSetupPanel, chooseCertFolder } from "./CertificateSetup";
 import { PasswordField } from "./PasswordField";
 import { useModal } from "./useModal";
@@ -141,7 +143,7 @@ export function ExportDialog({ entry, onClose }: { entry: StoreEntry; onClose():
 }
 
 /** One store folder: state badge, validity, names, key and file errors, with the entry actions. */
-export function EntryCard({ entry, now, onView, onReveal, onExport }: { entry: StoreEntry; now: number; onView(): void; onReveal(): void; onExport(): void }) {
+export function EntryCard({ entry, now, onView, onReveal, onExport, onMove }: { entry: StoreEntry; now: number; onView(): void; onReveal(): void; onExport(): void; onMove(): void }) {
   const t = useT();
   const state = entryState(entry, now);
   const certificate = entry.certificate;
@@ -158,6 +160,7 @@ export function EntryCard({ entry, now, onView, onReveal, onExport }: { entry: S
       <Badge tone={state.tone}>{t(`cert.state.${state.kind}` as TextKey)}</Badge>
     </header>
     <dl className="cert-fields">
+      {entry.project && <div className="cert-field"><dt>{t("cert.project.label")}</dt><dd>{entry.project}</dd></div>}
       {certificate && <div className="cert-field"><dt>{t("cert.overview.validUntil")}</dt><dd>{`${formatDate(certificate.notAfter)} (${remaining})`}</dd></div>}
       {certificate && <div className="cert-field"><dt>{t("cert.field.issuer")}</dt><dd>{certificate.issuer || "–"}</dd></div>}
       <div className="cert-field"><dt>{t("cert.overview.key")}</dt><dd>{keyText}</dd></div>
@@ -169,8 +172,83 @@ export function EntryCard({ entry, now, onView, onReveal, onExport }: { entry: S
       <button type="button" disabled={!entryViewSource(entry)} onClick={onView}>{t("cert.tab.view")}</button>
       <button type="button" onClick={onReveal}>{t("cert.overview.openFolder")}</button>
       <button type="button" disabled={!certificate} onClick={onExport}>{t("cert.overview.export")}</button>
+      <button type="button" onClick={onMove}>{t("cert.overview.move")}</button>
     </div>
   </article>;
+}
+
+const sortLabel = (key: SortKey) => `cert.overview.sort.${key}` as TextKey;
+const groupLabel = (mode: GroupMode) => `cert.overview.group.${mode}` as TextKey;
+
+export interface ToolbarProps {
+  view: CertOverviewView; query: string; copied: boolean; copyDisabled?: boolean; projectFormOpen: boolean;
+  onQuery(value: string): void; onView(view: CertOverviewView): void; onNewProject(): void; onCopyList(): void;
+}
+/** Search, sort, group, filter and the list actions above the entries. */
+export function OverviewToolbar({ view, query, copied, copyDisabled, projectFormOpen, onQuery, onView, onNewProject, onCopyList }: ToolbarProps) {
+  const t = useT();
+  return <div className="cert-toolbar" role="group" aria-label={t("cert.overview.toolbar")}>
+    <div className="cert-input cert-input-search">
+      <label htmlFor="cert-overview-search">{t("cert.overview.search")}</label>
+      <input id="cert-overview-search" type="search" value={query} spellCheck={false} autoComplete="off" onChange={event => onQuery(event.target.value)} />
+    </div>
+    <div className="cert-input">
+      <label htmlFor="cert-overview-sort">{t("cert.overview.sort")}</label>
+      <select id="cert-overview-sort" value={view.sort} onChange={event => onView({ ...view, sort: event.target.value as SortKey })}>
+        {SORT_KEYS.map(key => <option key={key} value={key}>{t(sortLabel(key))}</option>)}
+      </select>
+    </div>
+    <button type="button" className="cert-toggle" aria-pressed={view.direction === "desc"} onClick={() => onView({ ...view, direction: view.direction === "desc" ? "asc" : "desc" })}>{t("cert.overview.descending")}</button>
+    <div className="cert-input">
+      <label htmlFor="cert-overview-group">{t("cert.overview.group")}</label>
+      <select id="cert-overview-group" value={view.group} onChange={event => onView({ ...view, group: event.target.value as GroupMode })}>
+        {GROUP_MODES.map(mode => <option key={mode} value={mode}>{t(groupLabel(mode))}</option>)}
+      </select>
+    </div>
+    <label className="cert-check"><input type="checkbox" checked={view.onlyProblems} onChange={event => onView({ ...view, onlyProblems: event.target.checked })} />{t("cert.overview.onlyProblems")}</label>
+    <button id="cert-overview-new-project-button" type="button" aria-expanded={projectFormOpen} aria-controls={projectFormOpen ? "cert-overview-new-project" : undefined} onClick={onNewProject}>{t("cert.project.new")}</button>
+    <button type="button" disabled={copyDisabled} onClick={onCopyList}>{copied ? t("cert.overview.copied") : t("cert.overview.copyList")}</button>
+  </div>;
+}
+
+/** "2 abgelaufen · 3 laufen in 30 Tagen ab · …"; nothing when no entry has a countable state. */
+export function OverviewSummary({ entries, now }: { entries: readonly StoreEntry[]; now: number }) {
+  const text = summaryText(summarize(entries, now));
+  return text ? <p className="cert-summary" role="status">{text}</p> : null;
+}
+
+export function NoMatches({ onReset }: { onReset(): void }) {
+  const t = useT();
+  return <div className="cert-row cert-no-matches">
+    <p className="cert-muted" role="status">{t("cert.overview.noMatches")}</p>
+    <button type="button" onClick={onReset}>{t("cert.overview.resetFilter")}</button>
+  </div>;
+}
+
+export interface ResultsProps {
+  groups: readonly EntryGroup[]; grouped: boolean;
+  /** Entries before filtering; with some but none visible the "no matches" state shows. */
+  total: number; collapsed: ReadonlySet<string>;
+  onToggle(key: string): void; onReset(): void; renderEntry(entry: StoreEntry): ReactNode;
+}
+/** The entries as one list or as collapsible sections with their counts. */
+export function OverviewResults({ groups, grouped, total, collapsed, onToggle, onReset, renderEntry }: ResultsProps) {
+  const t = useT();
+  if (total > 0 && groups.every(group => group.entries.length === 0)) return <NoMatches onReset={onReset} />;
+  if (!grouped) return groups.length ? <ul className="cert-store-list">{groups[0].entries.map(entry => <li key={entry.path}>{renderEntry(entry)}</li>)}</ul> : null;
+  return <div className="cert-section">{groups.map((group, index) => {
+    const open = !collapsed.has(group.key);
+    const listId = `cert-group-list-${index}`;
+    return <section key={group.key} className="cert-group">
+      <h3 className="cert-group-title">
+        <button type="button" className="cert-group-toggle" aria-expanded={open} aria-controls={open ? listId : undefined} onClick={() => onToggle(group.key)}>
+          <span>{group.label}</span><span className="cert-muted">({group.entries.length})</span>
+        </button>
+      </h3>
+      {open && (group.entries.length === 0 ? <p className="cert-muted">{t("cert.overview.groupEmpty")}</p>
+        : <ul id={listId} className="cert-store-list">{group.entries.map(entry => <li key={entry.path}>{renderEntry(entry)}</li>)}</ul>)}
+    </section>;
+  })}</div>;
 }
 
 export interface OverviewProps {
@@ -179,12 +257,25 @@ export interface OverviewProps {
   active: boolean;
   onChooseFolder(path: string): void;
   onView(source: CertSource): void;
+  /** Sorting, grouping and filter choices; stored by the caller. */
+  view: CertOverviewView;
+  onViewChange(view: CertOverviewView): void;
+  /** Copies to the clipboard and reports whether it worked. */
+  onCopy(value: string): Promise<boolean>;
 }
 
 /** Übersicht: all request folders of the main folder with state, expiry and actions. */
-export function CertificateOverview({ folder, active, onChooseFolder, onView }: OverviewProps) {
+export function CertificateOverview({ folder, active, onChooseFolder, onView, view, onViewChange, onCopy }: OverviewProps) {
   const t = useT();
   const mounted = useRef(true);
+  const statusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [query, setQuery] = useState("");
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const [copied, setCopied] = useState(false);
+  const [status, setStatus] = useState("");
+  const [newProject, setNewProject] = useState(false);
+  const [moving, setMoving] = useState<StoreEntry | null>(null);
   const [guard] = useState(createLatestGuard);
   const [list, setList] = useState<StoreList | null>(null);
   const [loading, setLoading] = useState(false);
@@ -208,9 +299,12 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView }: 
   const loadRef = useRef(load);
   loadRef.current = load;
 
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; clearTimeout(statusTimer.current); clearTimeout(copyTimer.current); };
+  }, []);
   // A new folder drops everything of the old one; answers of requests still in flight are ignored from now on.
-  useEffect(() => { guard.invalidate(); setList(null); setLoading(false); setError(""); }, [folder]);
+  useEffect(() => { guard.invalidate(); setList(null); setLoading(false); setError(""); setMoving(null); setNewProject(false); setCollapsed(new Set()); }, [folder]);
   useEffect(() => { if (folder && active) void loadRef.current(); }, [folder, active]);
   useEffect(() => {
     if (!folder) return;
@@ -236,8 +330,39 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView }: 
     void revealItemInDir(file ? joinPath(entry.path, file) : entry.path).catch((reason: unknown) => { if (mounted.current) setError(errorText(reason)); });
   };
 
+  const announce = (text: string) => {
+    clearTimeout(statusTimer.current);
+    setStatus(text);
+    statusTimer.current = setTimeout(() => setStatus(""), 5000);
+  };
+  const copyList = async (visible: readonly StoreEntry[]) => {
+    const copiedOk = await onCopy(expiryListText(visible, now));
+    if (!mounted.current || !copiedOk) return;
+    clearTimeout(copyTimer.current);
+    setCopied(true);
+    copyTimer.current = setTimeout(() => setCopied(false), 3000);
+  };
+  const toggleGroup = (key: string) => setCollapsed(current => { const next = new Set(current); if (!next.delete(key)) next.add(key); return next; });
+  const resetFilter = () => {
+    setQuery("");
+    if (view.onlyProblems) onViewChange({ ...view, onlyProblems: false });
+    document.getElementById("cert-overview-search")?.focus();
+  };
+  // After a move the card may have left the list; focus then falls back to the search field instead of the page.
+  const moved = (entry: StoreEntry) => {
+    setMoving(null);
+    announce(t("cert.overview.moved", { name: entry.domain }));
+    void load().then(() => {
+      const focused = document.activeElement;
+      if (mounted.current && (!focused || focused === document.body)) document.getElementById("cert-overview-search")?.focus();
+    });
+  };
+
   if (!folder) return <div className="cert-section"><CertSetupPanel onChosen={onChooseFolder} /></div>;
-  const entries = list ? sortEntries(list.entries, now) : [];
+  const entries = list?.entries ?? [];
+  const model = buildOverview(entries, view, query, now, list?.projects ?? []);
+  // Only empty projects, shown as sections: those sections say it, an extra "nothing found" text would contradict them.
+  const showEmpty = entries.length === 0 && !(view.group === "project" && (list?.projects.length ?? 0) > 0);
   return <div className="cert-section">
     <div className="cert-row cert-store-head">
       <span className="cert-muted cert-source">{t("cert.overview.folder", { path: folder })}</span>
@@ -249,11 +374,22 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView }: 
     {loading && <p role="status" className="cert-muted">{t("app.loading")}</p>}
     {error && <p className="cert-notice cert-notice-bad" role="alert">{error}</p>}
     {list?.truncated && <p className="cert-notice cert-notice-warn" role="status">{t("cert.overview.truncated")}</p>}
-    {list && entries.length === 0 && !error && <><p className="cert-muted">{t("cert.overview.empty")}</p>{!guide && <CertGuide />}</>}
-    {entries.length > 0 && <ul className="cert-store-list">{entries.map(entry => <li key={entry.folderName}>
-      <EntryCard entry={entry} now={now} onReveal={() => reveal(entry)} onExport={() => setExporting(entry)}
-        onView={() => { const source = entryViewSource(entry); if (source) onView(source); }} />
-    </li>)}</ul>}
+    {list && showEmpty && !error && <><p className="cert-muted">{t("cert.overview.empty")}</p>{!guide && <CertGuide />}</>}
+    {list && <>
+      <OverviewToolbar view={view} query={query} copied={copied} copyDisabled={model.visible.length === 0} projectFormOpen={newProject}
+        onQuery={setQuery} onView={onViewChange} onNewProject={() => setNewProject(value => !value)} onCopyList={() => void copyList(model.visible)} />
+      {newProject && <div id="cert-overview-new-project">
+        <NewProjectForm baseDir={folder} id="cert-overview-new-project-name" returnFocusId="cert-overview-new-project-button"
+          onCancel={() => setNewProject(false)}
+          onCreated={name => { setNewProject(false); announce(t("cert.project.created", { name })); void load(); }} />
+      </div>}
+      <OverviewSummary entries={entries} now={now} />
+    </>}
+    {status && <p className="cert-muted" role="status">{status}</p>}
+    <OverviewResults groups={model.groups} grouped={view.group !== "none"} total={entries.length} collapsed={collapsed} onToggle={toggleGroup} onReset={resetFilter}
+      renderEntry={entry => <EntryCard entry={entry} now={now} onReveal={() => reveal(entry)} onExport={() => setExporting(entry)} onMove={() => setMoving(entry)}
+        onView={() => { const source = entryViewSource(entry); if (source) onView(source); }} />} />
     {exporting && <ExportDialog entry={exporting} onClose={() => setExporting(null)} />}
+    {moving && list && <MoveDialog entry={moving} baseDir={folder} projects={list.projects} onClose={() => setMoving(null)} onMoved={moved} />}
   </div>;
 }

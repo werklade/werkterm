@@ -4,8 +4,12 @@ import {
   addExtraName, commonName, createRequest, entryState, entryViewSource, exportErrorText, exportExtension, exportFileName, exportPassphraseProblem, exportWithOverwrite,
   createLatestGuard, finishAttempt, requestDomain, fetchChain, fetchHostError, folderStem, formatDateTime, handshakeText, joinPath, KEY_CHOICES, listStore, localDate, MAX_EXTRA_NAMES, openCertView, organizationPayload,
   parsePort, removeExtraName, requestFieldError, requestFolderName, requestNames, sortEntries, sourceLabel, statusBadge, unwatchStore, validateName, watchStore,
+  buildOverview, createProject, defaultProfile, expiryListText, filterEntries, groupEntries, moveToProject, profileForProject, profileNameProblem, projectErrorText, setDefaultProfile, sortProfiles,
+  summarize, summaryText, validateProjectName, listProjects, pathSeparator,
   type CertView, type ExportInput, type RequestForm, type StoreEntry,
 } from "./certs";
+import { defaultOverviewView } from "./certProject";
+import type { CertOrgProfile } from "./settings";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const invokeMock = vi.mocked(invoke);
@@ -177,7 +181,7 @@ describe("createRequest", () => {
     expect(await createRequest(form())).toEqual({ kind: "ok", result });
     expect(invokeMock).toHaveBeenCalledWith("cert_request_create", { request: {
       baseDir: "/certs", kind: "multi", domain: "example.com", includeWww: true, extraNames: ["mail.example.com"],
-      organization: null, key: { kind: "rsa", bits: 3072 }, passphrase: null,
+      organization: null, key: { kind: "rsa", bits: 3072 }, passphrase: null, project: null,
     } });
     expect(Object.keys((invokeMock.mock.calls[0][1] as { request: object }).request)).not.toContain("date");
   });
@@ -228,7 +232,7 @@ describe("createRequest", () => {
 
 describe("certificate store commands", () => {
   it("passes the base folder", async () => {
-    invokeMock.mockResolvedValue({ entries: [], truncated: false });
+    invokeMock.mockResolvedValue({ entries: [], truncated: false, projects: [] });
     await listStore("/certs");
     await watchStore("/certs");
     await unwatchStore();
@@ -312,7 +316,7 @@ const DAY = 86400;
 const entry = (patch: Partial<StoreEntry> & { notAfter?: number; matches?: boolean | null } = {}): StoreEntry => {
   const { notAfter, matches, ...rest } = patch;
   return {
-    folderName: "example.com-2026-12-03", path: "/certs/example.com-2026-12-03", domain: "example.com", created: "2026-12-03",
+    folderName: "example.com-2026-12-03", path: "/certs/example.com-2026-12-03", domain: "example.com", created: "2026-12-03", project: null,
     csr: { file: "example.com.csr", names: ["example.com"], keyDescription: "RSA 3072" }, key: { file: "example.com.key", encrypted: false },
     certificate: notAfter === undefined ? null : { file: "example.com.crt", subject: "CN=example.com", issuer: "CN=CA", notAfter, notBefore: notAfter - 365 * DAY, names: ["example.com"], selfSigned: "no", matchesRequest: matches ?? true },
     errors: [], ...rest,
@@ -349,6 +353,7 @@ describe("entryState", () => {
   });
 });
 
+const attention = { key: "attention", direction: "asc" } as const;
 describe("sortEntries", () => {
   it("orders problems first, then by expiry, then pending (newest first)", () => {
     const list = [
@@ -360,12 +365,283 @@ describe("sortEntries", () => {
       entry({ folderName: "mismatch", domain: "m", notAfter: NOW + 100 * DAY, matches: false }),
       entry({ folderName: "expired", domain: "x", notAfter: NOW - 3 * DAY }),
     ];
-    expect(sortEntries(list, NOW).map(item => item.folderName)).toEqual(["expired", "mismatch", "expiring", "valid-soon", "valid-late", "pending-new", "pending-old"]);
+    expect(sortEntries(list, attention, NOW).map(item => item.folderName)).toEqual(["expired", "mismatch", "expiring", "valid-soon", "valid-late", "pending-new", "pending-old"]);
+    expect(sortEntries(list, { key: "attention", direction: "desc" }, NOW).map(item => item.folderName)).toEqual(["pending-old", "pending-new", "valid-late", "valid-soon", "expiring", "mismatch", "expired"]);
   });
   it("does not change the input", () => {
     const list = [entry({ folderName: "b", notAfter: NOW + 90 * DAY }), entry({ folderName: "a", notAfter: NOW + 1 * DAY })];
-    sortEntries(list, NOW);
+    sortEntries(list, attention, NOW);
     expect(list.map(item => item.folderName)).toEqual(["b", "a"]);
+  });
+  describe("by key", () => {
+    const list = [
+      entry({ folderName: "late", domain: "b.example", notAfter: NOW + 60 * DAY, created: "2026-03-01" }),
+      entry({ folderName: "soon", domain: "a.example", notAfter: NOW + 10 * DAY, created: "2026-05-01" }),
+      entry({ folderName: "pending", domain: "c.example", created: "2026-12-01" }),
+      entry({ folderName: "undated", domain: "d.example", created: null }),
+    ];
+    list[0].certificate!.notBefore = NOW - 100 * DAY;
+    list[1].certificate!.notBefore = NOW - 200 * DAY;
+    const names = (key: "expiry" | "issued" | "requested" | "domain", direction: "asc" | "desc") => sortEntries(list, { key, direction }, NOW).map(item => item.folderName);
+    it("sorts by expiry with entries without certificate always last", () => {
+      expect(names("expiry", "asc")).toEqual(["soon", "late", "pending", "undated"]);
+      expect(names("expiry", "desc")).toEqual(["late", "soon", "pending", "undated"]);
+    });
+    it("sorts by issue date with entries without certificate always last", () => {
+      expect(names("issued", "asc")).toEqual(["soon", "late", "pending", "undated"]);
+      expect(names("issued", "desc")).toEqual(["late", "soon", "pending", "undated"]);
+    });
+    it("sorts by request date with missing dates always last", () => {
+      expect(names("requested", "asc")).toEqual(["late", "soon", "pending", "undated"]);
+      expect(names("requested", "desc")).toEqual(["pending", "soon", "late", "undated"]);
+    });
+    it("sorts by domain", () => {
+      expect(names("domain", "asc")).toEqual(["soon", "late", "pending", "undated"]);
+      expect(names("domain", "desc")).toEqual(["undated", "pending", "late", "soon"]);
+    });
+    it("breaks ties by domain", () => {
+      const tied = [entry({ folderName: "z", domain: "z.example", notAfter: NOW + DAY }), entry({ folderName: "y", domain: "y.example", notAfter: NOW + DAY })];
+      expect(sortEntries(tied, { key: "expiry", direction: "desc" }, NOW).map(item => item.folderName)).toEqual(["y", "z"]);
+    });
+  });
+});
+
+describe("filterEntries", () => {
+  const list = [
+    entry({ folderName: "ok-2026", domain: "shop.example.com", notAfter: NOW + 90 * DAY, project: "Kunde A" }),
+    entry({ folderName: "old-2025", domain: "blog.example.org", notAfter: NOW - 2 * DAY }),
+    entry({ folderName: "soon-2026", domain: "mail.example.net", notAfter: NOW + 5 * DAY }),
+    entry({ folderName: "bad-2026", domain: "vpn.example.net", notAfter: NOW + 90 * DAY, matches: false }),
+    entry({ folderName: "fresh-2026", domain: "new.example.net" }),
+  ];
+  const folders = (query: string, onlyProblems = false) => filterEntries(list, { query, onlyProblems }, NOW).map(item => item.folderName);
+  it("keeps everything without a query", () => {
+    expect(folders("")).toHaveLength(5);
+    expect(folders("   ")).toHaveLength(5);
+  });
+  it("matches domain, certificate names, folder name and project case-insensitively", () => {
+    expect(folders("SHOP")).toEqual(["ok-2026"]);
+    expect(folders(".ORG")).toEqual(["old-2025"]);
+    expect(folders("old-2025")).toEqual(["old-2025"]);
+    expect(folders("kunde a")).toEqual(["ok-2026"]);
+    expect(folders("nothing")).toEqual([]);
+    const named = entry({ folderName: "n", domain: "x.example", csr: { file: "a", names: ["extra.example"], keyDescription: "" } });
+    expect(filterEntries([named], { query: "EXTRA", onlyProblems: false }, NOW)).toHaveLength(1);
+  });
+  it("keeps only expired, expiring, mismatching and not yet valid entries with onlyProblems", () => {
+    expect(folders("", true)).toEqual(["old-2025", "soon-2026", "bad-2026"]);
+    const future = entry({ folderName: "future", notAfter: NOW + 400 * DAY });
+    future.certificate!.notBefore = NOW + DAY;
+    expect(filterEntries([future], { query: "", onlyProblems: true }, NOW)).toHaveLength(1);
+    expect(folders("example.net", true)).toEqual(["soon-2026", "bad-2026"]);
+  });
+});
+
+describe("groupEntries", () => {
+  const ts = (year: number, month: number, day: number) => Date.UTC(year, month - 1, day, 12) / 1000;
+  const NOW2 = ts(2026, 12, 3);
+  const keys = (groups: { key: string }[]) => groups.map(group => group.key);
+  it("returns one unlabelled group without grouping, and nothing for no entries", () => {
+    const list = [entry({ folderName: "a" }), entry({ folderName: "b" })];
+    expect(groupEntries(list, "none", NOW2, "de-DE")).toEqual([{ key: "all", label: "", entries: list }]);
+    expect(groupEntries([], "none", NOW2, "de-DE")).toEqual([]);
+    expect(groupEntries([], "state", NOW2, "de-DE")).toEqual([]);
+  });
+  it("groups by project: named projects alphabetically, then no project; known empty projects appear", () => {
+    const list = [
+      entry({ folderName: "1", project: "Zeta" }), entry({ folderName: "2", project: "alpha" }), entry({ folderName: "3" }), entry({ folderName: "4", project: "Zeta" }),
+    ];
+    const groups = groupEntries(list, "project", NOW2, "de-DE", ["Empty"]);
+    expect(groups.map(group => group.label)).toEqual(["alpha", "Empty", "Zeta", "Ohne Projekt"]);
+    expect(groups.map(group => group.entries.map(item => item.folderName))).toEqual([["2"], [], ["1", "4"], ["3"]]);
+  });
+  it("groups by expiry month: expired first, months ascending with locale labels, then without certificate", () => {
+    const list = [
+      entry({ folderName: "mar", notAfter: ts(2027, 3, 15) }), entry({ folderName: "pending" }), entry({ folderName: "jan1", notAfter: ts(2027, 1, 15) }),
+      entry({ folderName: "gone", notAfter: ts(2026, 11, 15) }), entry({ folderName: "jan2", notAfter: ts(2027, 1, 20) }), entry({ folderName: "dec", notAfter: ts(2026, 12, 20) }),
+    ];
+    const groups = groupEntries(list, "expiryMonth", NOW2, "de-DE");
+    expect(groups.map(group => group.label)).toEqual(["Abgelaufen", "Dezember 2026", "Januar 2027", "März 2027", "Ohne Zertifikat"]);
+    expect(groups[2].entries.map(item => item.folderName)).toEqual(["jan1", "jan2"]);
+    expect(groupEntries(list, "expiryMonth", NOW2, "en-US")[2].label).toBe("January 2027");
+  });
+  it("groups by state in order of severity", () => {
+    const list = [
+      entry({ folderName: "pending" }), entry({ folderName: "valid", notAfter: NOW2 + 90 * DAY }), entry({ folderName: "soon", notAfter: NOW2 + 5 * DAY }),
+      entry({ folderName: "expired", notAfter: NOW2 - DAY }), entry({ folderName: "bad", notAfter: NOW2 + 90 * DAY, matches: false }),
+    ];
+    const groups = groupEntries(list, "state", NOW2, "de-DE");
+    expect(keys(groups)).toEqual(["state:expired", "state:mismatch", "state:expiring", "state:valid", "state:pending"]);
+    expect(groups.map(group => group.label)).toEqual(["Abgelaufen", "Passt nicht zum Schlüssel", "Läuft bald ab", "Gültig", "Antrag offen"]);
+  });
+});
+
+describe("summarize and summaryText", () => {
+  it("counts states; valid includes certificate-only, not yet valid and empty folders are not counted", () => {
+    const future = entry({ folderName: "f", notAfter: NOW + 400 * DAY });
+    future.certificate!.notBefore = NOW + DAY;
+    const list = [
+      entry({ notAfter: NOW - DAY }), entry({ notAfter: NOW + 5 * DAY }), entry({ notAfter: NOW + 90 * DAY }), entry({ notAfter: NOW + 90 * DAY, csr: null, matches: null }),
+      entry({}), entry({ notAfter: NOW + 90 * DAY, matches: false }), entry({ csr: null, key: null }), future,
+    ];
+    expect(summarize(list, NOW)).toEqual({ expired: 1, expiring: 1, valid: 2, pending: 1, mismatch: 1 });
+    expect(summarize([], NOW)).toEqual({ expired: 0, expiring: 0, valid: 0, pending: 0, mismatch: 0 });
+  });
+  it("joins only the non-zero parts", () => {
+    expect(summaryText({ expired: 2, expiring: 3, valid: 12, pending: 1, mismatch: 0 })).toBe("2 abgelaufen · 3 laufen in 30 Tagen ab · 12 gültig · 1 Antrag offen");
+    expect(summaryText({ expired: 0, expiring: 1, valid: 0, pending: 2, mismatch: 1 })).toBe("1 passt nicht zum Schlüssel · 1 läuft in 30 Tagen ab · 2 Anträge offen");
+    expect(summaryText({ expired: 0, expiring: 0, valid: 0, pending: 0, mismatch: 0 })).toBe("");
+  });
+});
+
+describe("expiryListText", () => {
+  it("writes a tab-separated header and one line per entry", () => {
+    const list = [entry({ domain: "a.example", project: "Kunde A", notAfter: NOW + 90 * DAY }), entry({ domain: "b\t.example\n", notAfter: NOW - DAY }), entry({ domain: "c.example" })];
+    const lines = expiryListText(list, NOW, "de-DE").split("\n");
+    expect(lines).toEqual([
+      "Domain\tProjekt\tGültig bis\tZustand",
+      `a.example\tKunde A\t${new Date((NOW + 90 * DAY) * 1000).toLocaleDateString("de-DE")}\tGültig`,
+      `b .example \t\t${new Date((NOW - DAY) * 1000).toLocaleDateString("de-DE")}\tAbgelaufen`,
+      "c.example\t\t\tAntrag offen",
+    ]);
+    expect(expiryListText([], NOW, "de-DE")).toBe("Domain\tProjekt\tGültig bis\tZustand");
+  });
+});
+
+describe("expiry month ordering and spreadsheet safety", () => {
+  it("sorts a year beyond 9999 after 9999", () => {
+    const far = new Date(2026, 0, 15).getTime() / 1000;
+    const huge = new Date(2026, 0, 15); huge.setFullYear(10000);
+    const late = new Date(2026, 0, 15); late.setFullYear(9999, 11, 15);
+    const list = [entry({ folderName: "huge", notAfter: huge.getTime() / 1000 }), entry({ folderName: "late", notAfter: late.getTime() / 1000 }), entry({ folderName: "near", notAfter: far + 400 * DAY })];
+    const groups = groupEntries(list, "expiryMonth", far, "en-US");
+    expect(groups.map(group => group.entries[0].folderName)).toEqual(["near", "late", "huge"]);
+  });
+  it("prefixes cells that start with a formula character", () => {
+    const list = [entry({ domain: "=cmd|x", project: "+1" }), entry({ domain: "@a", project: "-b" }), entry({ domain: "\tx", project: "ok" })];
+    const lines = expiryListText(list, NOW, "de-DE").split("\n").slice(1);
+    expect(lines[0].startsWith("'=cmd|x\t'+1\t")).toBe(true);
+    expect(lines[1].startsWith("'@a\t'-b\t")).toBe(true);
+    expect(lines[2].startsWith("' x\tok\t")).toBe(true);
+  });
+});
+
+describe("path separator and project list", () => {
+  it("uses a backslash only for drive-letter and UNC bases", () => {
+    expect(pathSeparator("C:\\certs")).toBe("\\");
+    expect(pathSeparator("\\\\server\\share")).toBe("\\");
+    expect(pathSeparator("/home/me/certs")).toBe("/");
+  });
+  it("asks the backend for project names only", async () => {
+    invokeMock.mockResolvedValue(["A", "B"]);
+    expect(await listProjects("/certs")).toEqual(["A", "B"]);
+    expect(invokeMock).toHaveBeenCalledWith("cert_store_projects", { baseDir: "/certs" });
+  });
+  it("maps the new backend details", () => {
+    expect(projectErrorText('CERT_INVALID_INPUT: {"detail":"project_missing"}', "move")).toBe("Projekt nicht gefunden.");
+    expect(projectErrorText('CERT_FAILED: {"detail":"noreplace_unsupported"}', "move")).toBe("Verschieben ohne Überschreiben wird von diesem System nicht unterstützt.");
+    expect(projectErrorText('CERT_INVALID_INPUT: {"detail":"folder"}', "move")).toBe("Nur Antragsordner mit Antragsdateien lassen sich hierhin verschieben.");
+    expect(requestFieldError('CERT_INVALID_INPUT: {"detail":"project_missing"}')).toMatchObject({ target: "project", message: "Projekt nicht gefunden." });
+  });
+});
+
+describe("buildOverview", () => {
+  const list = [
+    entry({ folderName: "a", domain: "a.example", project: "P1", notAfter: NOW + 90 * DAY }), entry({ folderName: "b", domain: "b.example", project: "P1", notAfter: NOW - DAY }), entry({ folderName: "c", domain: "c.example" }),
+  ];
+  it("filters, sorts and groups, with visible following the group order", () => {
+    const model = buildOverview(list, { ...defaultOverviewView, group: "project" }, "", NOW, ["P1", "Leer"], "de-DE");
+    expect(model.groups.map(group => group.label)).toEqual(["Leer", "P1", "Ohne Projekt"]);
+    expect(model.visible.map(item => item.folderName)).toEqual(["b", "a", "c"]);
+  });
+  it("hides empty projects while filtering", () => {
+    const model = buildOverview(list, { ...defaultOverviewView, group: "project", onlyProblems: true }, "", NOW, ["Leer"], "de-DE");
+    expect(model.groups.map(group => group.label)).toEqual(["P1"]);
+    expect(buildOverview(list, defaultOverviewView, "zzz", NOW, [], "de-DE")).toEqual({ groups: [], visible: [] });
+  });
+});
+
+describe("validateProjectName", () => {
+  it("accepts ordinary names, also with blanks, umlauts and a leading dot", () => {
+    for (const name of ["Kunde A", "Projekt Ä", "2026", ".hidden", "a.b", "COM0", "CONSOLE", "a".repeat(64), "  Kunde  "]) expect(validateProjectName(name)).toBeNull();
+  });
+  it("requires a name", () => {
+    expect(validateProjectName("")).toBe("required");
+    expect(validateProjectName("   ")).toBe("required");
+  });
+  it("limits the length to 64 characters", () => {
+    expect(validateProjectName("a".repeat(65))).toBe("length");
+  });
+  it("refuses path characters and control characters", () => {
+    for (const character of ["/", "\\", ":", "*", "?", "\"", "<", ">", "|"]) expect(validateProjectName(`a${character}b`)).toBe("chars");
+    expect(validateProjectName("a\u0001b")).toBe("chars");
+    expect(validateProjectName("a\nb")).toBe("chars");
+  });
+  it("refuses a trailing dot", () => {
+    expect(validateProjectName("name.")).toBe("dot");
+    expect(validateProjectName("..")).toBe("dot");
+  });
+  it("refuses reserved device names in any case and with an extension", () => {
+    for (const name of ["CON", "nul", "Prn", "AUX", "COM1", "com9", "LPT1", "lpt9", "con.txt", "NUL.tar.gz"]) expect(validateProjectName(name)).toBe("reserved");
+  });
+});
+
+describe("project commands", () => {
+  it("creates a project with the trimmed name and moves with the absolute folder", async () => {
+    invokeMock.mockResolvedValueOnce("/certs/Kunde A").mockResolvedValueOnce("/certs/Kunde A/x").mockResolvedValueOnce("/certs/x");
+    expect(await createProject("/certs", " Kunde A ")).toBe("/certs/Kunde A");
+    expect(await moveToProject("/certs", "/certs/x", "Kunde A")).toBe("/certs/Kunde A/x");
+    expect(await moveToProject("/certs", "/certs/Kunde A/x", null)).toBe("/certs/x");
+    expect(invokeMock.mock.calls).toEqual([
+      ["cert_store_create_project", { baseDir: "/certs", name: "Kunde A" }],
+      ["cert_store_move", { baseDir: "/certs", folder: "/certs/x", project: "Kunde A" }],
+      ["cert_store_move", { baseDir: "/certs", folder: "/certs/Kunde A/x", project: null }],
+    ]);
+  });
+  it("sends the project with a request", async () => {
+    invokeMock.mockResolvedValue({});
+    await createRequest({ baseDir: "/c", kind: "single", domain: "example.com", includeWww: true, extraNames: [], org: { organization: "", locality: "", state: "", country: "" }, key: KEY_CHOICES[0], passphrase: "", project: " Kunde A " });
+    expect(invokeMock).toHaveBeenCalledWith("cert_request_create", { request: expect.objectContaining({ project: "Kunde A" }) });
+  });
+  it("maps backend errors to readable texts", () => {
+    expect(projectErrorText('EXISTS: {"args":{"name":"Kunde A"}}', "create")).toBe("Dieses Projekt gibt es schon.");
+    expect(projectErrorText('EXISTS: {"args":{"name":"x"}}', "move")).toBe("Am Ziel gibt es bereits einen Ordner mit diesem Namen.");
+    expect(projectErrorText('CERT_INVALID_INPUT: {"detail":"same_place"}', "move")).toBe("Der Ordner liegt schon dort.");
+    expect(projectErrorText('CERT_INVALID_INPUT: {"detail":"project"}', "create")).toBe("Der Projektname ist ungültig.");
+  });
+  it("maps a project detail of a request to the project field", () => {
+    expect(requestFieldError('CERT_INVALID_INPUT: {"detail":"project"}')).toMatchObject({ target: "project" });
+  });
+});
+
+describe("organisation profile helpers", () => {
+  const profile = (name: string, patch: Partial<CertOrgProfile> = {}): CertOrgProfile => ({ name, organization: "", locality: "", state: "", country: "", ...patch });
+  it("sorts alphabetically without regard to case", () => {
+    expect(sortProfiles([profile("beta"), profile("Alpha"), profile("Ärger"), profile("alpha2")]).map(item => item.name)).toEqual(["Alpha", "alpha2", "Ärger", "beta"]);
+  });
+  it("keeps at most one default", () => {
+    const list = [profile("a", { isDefault: true }), profile("b"), profile("c", { isDefault: true })];
+    expect(defaultProfile(list)?.name).toBe("a");
+    const next = setDefaultProfile(list, "b");
+    expect(next.filter(item => item.isDefault).map(item => item.name)).toEqual(["b"]);
+    expect(setDefaultProfile(list, null).some(item => "isDefault" in item)).toBe(false);
+    expect(list[0].isDefault).toBe(true);
+  });
+  it("finds the profile linked to a project by exact name, alphabetically among several", () => {
+    const list = [profile("z", { project: "Kunde A" }), profile("b", { project: "kunde a" }), profile("c", { project: "Other" }), profile("a", { project: "Kunde A" })];
+    expect(profileForProject(list, "Kunde A")?.name).toBe("a");
+    expect(profileForProject(list, "kunde a")?.name).toBe("b");
+    expect(profileForProject(list, "KUNDE A")).toBeUndefined();
+    expect(profileForProject(list, "Unknown")).toBeUndefined();
+    expect(profileForProject(list, "")).toBeUndefined();
+  });
+  it("checks names for presence and case-insensitive uniqueness", () => {
+    const list = [profile("Firma"), profile("Privat")];
+    expect(profileNameProblem("  ", list)).toBe("required");
+    expect(profileNameProblem("firma", list)).toBe("duplicate");
+    expect(profileNameProblem("firma", list, "Firma")).toBeNull();
+    expect(profileNameProblem("FIRMA", list, "Privat")).toBe("duplicate");
+    expect(profileNameProblem("Neu", list, "Privat")).toBeNull();
   });
 });
 

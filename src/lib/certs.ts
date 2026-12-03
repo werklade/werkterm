@@ -1,6 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { currentLocale, hasText, t, tp, type TextKey } from "../i18n";
 import { errorCode, errorText, parseBackendError } from "./backendError";
+import { isValidProjectName, normalizeProjectName, validateProjectName, PROJECT_NAME_MAX, type CertOverviewView, type GroupMode, type ProjectProblem, type SortDirection, type SortKey } from "./certProject";
+import type { CertOrgProfile } from "./settings";
+
+export { isValidProjectName, normalizeProjectName, validateProjectName, PROJECT_NAME_MAX, type GroupMode, type ProjectProblem, type SortDirection, type SortKey };
 
 // Shapes of the backend structs in src-tauri/src/certs (view/fetch: snake_case on the wire; request and store: camelCase).
 export type CertStatus = "valid" | "expiring" | "expired" | "not_yet_valid";
@@ -98,9 +102,10 @@ export async function openCertView(source: CertSource, password?: string): Promi
 
 /** Joins with the separator of the path's platform: backslash only for drive-letter and UNC paths (a POSIX path may contain backslashes in names). */
 export function joinPath(base: string, name: string): string {
-  const separator = /^[A-Za-z]:[\\/]|^\\\\/.test(base) ? "\\" : "/";
-  return `${base.replace(/[\\/]+$/, "")}${separator}${name}`;
+  return `${base.replace(/[\\/]+$/, "")}${pathSeparator(base)}${name}`;
 }
+/** Separator of the platform a path comes from: backslash for drive-letter and UNC paths, else slash. */
+export const pathSeparator = (base: string): string => /^[A-Za-z]:[\\/]|^\\\\/.test(base) ? "\\" : "/";
 
 // ---- Names ----
 
@@ -188,11 +193,13 @@ export function localDate(now: Date = new Date()): string {
 export interface RequestForm {
   baseDir: string; kind: RequestKind; domain: string; includeWww: boolean; extraNames: string[];
   org: OrgForm; key: KeyChoice; passphrase: string;
+  /** Project folder inside the main folder; null or missing means directly in the main folder. */
+  project?: string | null;
 }
 export interface KeyDescription { algorithm: string; bits: number; encrypted: boolean; publicKeyPem: string; spkiSha256: string }
 export interface RequestResult { folder: string; keyPath: string; csrPath: string; csrPem: string; subject: string; names: string[]; keyDescription: KeyDescription }
 
-export type RequestTarget = "domain" | "extra" | "country" | "key" | "baseDir" | "organization" | "locality" | "state" | "passphrase";
+export type RequestTarget = "domain" | "extra" | "country" | "key" | "baseDir" | "organization" | "locality" | "state" | "passphrase" | "project";
 export type RequestOutcome =
   | { kind: "ok"; result: RequestResult }
   | { kind: "field"; target: RequestTarget; message: string; index?: number }
@@ -210,6 +217,8 @@ export function requestFieldError(reason: unknown, extraNames: readonly string[]
     case "base_dir": return { kind: "field", target: "baseDir", message: t("cert.req.error.baseDir") };
     case "organization": case "locality": case "state": return { kind: "field", target: error.detail as "organization" | "locality" | "state", message: t("cert.req.error.text") };
     case "passphrase": return { kind: "field", target: "passphrase", message: t("cert.req.error.passphrase") };
+    case "project": return { kind: "field", target: "project", message: t("cert.project.error.invalid") };
+    case "project_missing": return { kind: "field", target: "project", message: t("cert.project.error.missing") };
     case "sans": {
       const raw = error.args.index;
       const index = raw !== undefined && Number.isInteger(Number(raw)) ? Number(raw) : undefined;
@@ -227,6 +236,7 @@ export async function createRequest(form: RequestForm): Promise<RequestOutcome> 
       baseDir: form.baseDir, kind: form.kind, domain: requestDomain(form.kind, form.domain), includeWww: form.includeWww, extraNames,
       organization: organizationPayload(form.org), key: { kind: form.key.kind, bits: form.key.bits },
       passphrase: form.passphrase === "" ? null : form.passphrase,
+      project: form.project ? normalizeProjectName(form.project) : null,
     } });
     return { kind: "ok", result };
   } catch (reason: unknown) {
@@ -247,11 +257,35 @@ export interface StoreCertificate {
 }
 export interface StoreEntry {
   folderName: string; path: string; domain: string; created: string | null;
+  /** Project folder the entry lies in; null directly in the main folder. */
+  project: string | null;
   csr: StoreCsr | null; key: StoreKey | null; certificate: StoreCertificate | null; errors: { file: string; code: string }[];
 }
-export interface StoreList { entries: StoreEntry[]; truncated: boolean }
+export interface StoreList { entries: StoreEntry[]; truncated: boolean; projects: string[] }
 
 export const listStore = (baseDir: string) => invoke<StoreList>("cert_store_list", { baseDir });
+/** Names of the project folders only (cheap; for the request form). Names are compared exactly, case-sensitively. */
+export const listProjects = (baseDir: string) => invoke<string[]>("cert_store_projects", { baseDir });
+/** Creates a project folder in the main folder and returns its absolute path. */
+export const createProject = (baseDir: string, name: string) => invoke<string>("cert_store_create_project", { baseDir, name: normalizeProjectName(name) });
+/** Moves an entry folder into a project (null: back into the main folder) and returns the new path. `folder` is the entry's absolute path. */
+export const moveToProject = (baseDir: string, folder: string, project: string | null) => invoke<string>("cert_store_move", { baseDir, folder, project: project ? normalizeProjectName(project) : null });
+
+export const projectProblemText = (problem: ProjectProblem): string =>
+  problem === "length" ? t("cert.project.error.length", { max: PROJECT_NAME_MAX }) : t(`cert.project.error.${problem}` as TextKey);
+/** Readable text of a failed project command; EXISTS means a project (create) or a folder in the target (move). */
+export function projectErrorText(reason: unknown, context: "create" | "move"): string {
+  const error = parseBackendError(reason);
+  if (error?.code === "EXISTS") return t(context === "move" ? "cert.project.error.moveExists" : "cert.project.error.exists");
+  if (error?.code === "CERT_INVALID_INPUT") {
+    if (error.detail === "same_place") return t("cert.project.error.samePlace");
+    if (error.detail === "project") return t("cert.project.error.invalid");
+    if (error.detail === "project_missing") return t("cert.project.error.missing");
+    if (error.detail === "folder") return t("cert.project.error.notRequest");
+  }
+  if (error?.code === "CERT_FAILED" && error.detail === "noreplace_unsupported") return t("cert.project.error.noReplace");
+  return errorText(reason);
+}
 // watch and unwatch run strictly one after the other: a slow watch must not be overtaken by the unwatch of a closed dialog.
 let watchQueue: Promise<unknown> = Promise.resolve();
 function serialised<T>(task: () => Promise<T>): Promise<T> {
@@ -297,17 +331,161 @@ export function entryState(entry: StoreEntry, nowSeconds: number): EntryState {
 
 const stateRank: Record<EntryStateKind, number> = { expired: 0, mismatch: 1, expiring: 2, notYetValid: 2, valid: 3, certOnly: 3, pending: 4, empty: 5 };
 
-/** Problems first, then by expiry date; open requests (newest first) and empty folders last. */
-export function sortEntries(entries: readonly StoreEntry[], nowSeconds: number): StoreEntry[] {
-  const keyed = entries.map(entry => ({ entry, rank: stateRank[entryState(entry, nowSeconds).kind] }));
-  keyed.sort((a, b) => {
-    if (a.rank !== b.rank) return a.rank - b.rank;
-    const left = a.entry.certificate?.notAfter; const right = b.entry.certificate?.notAfter;
-    if (left !== undefined && right !== undefined && left !== right) return left - right;
-    if (left === undefined && right === undefined && a.entry.created !== b.entry.created) return (b.entry.created ?? "").localeCompare(a.entry.created ?? "");
-    return a.entry.domain.localeCompare(b.entry.domain) || a.entry.folderName.localeCompare(b.entry.folderName);
+export interface SortSpec { key: SortKey; direction: SortDirection }
+const byName = (a: StoreEntry, b: StoreEntry): number => a.domain.localeCompare(b.domain) || a.folderName.localeCompare(b.folderName);
+
+/**
+ * "attention": problems first, then by expiry date; open requests (newest first) and empty folders last (descending reverses all of it).
+ * Other keys sort by that value; entries without it (no certificate, no date) always come last, whatever the direction. Ties go by domain.
+ */
+export function sortEntries(entries: readonly StoreEntry[], spec: SortSpec, nowSeconds: number): StoreEntry[] {
+  const sign = spec.direction === "desc" ? -1 : 1;
+  if (spec.key === "attention") {
+    const keyed = entries.map(entry => ({ entry, rank: stateRank[entryState(entry, nowSeconds).kind] }));
+    keyed.sort((a, b) => {
+      if (a.rank !== b.rank) return sign * (a.rank - b.rank);
+      const left = a.entry.certificate?.notAfter; const right = b.entry.certificate?.notAfter;
+      if (left !== undefined && right !== undefined && left !== right) return sign * (left - right);
+      if (left === undefined && right === undefined && a.entry.created !== b.entry.created) return sign * (b.entry.created ?? "").localeCompare(a.entry.created ?? "");
+      return sign * byName(a.entry, b.entry);
+    });
+    return keyed.map(item => item.entry);
+  }
+  const value = (entry: StoreEntry): number | string | null =>
+    spec.key === "expiry" ? entry.certificate?.notAfter ?? null
+      : spec.key === "issued" ? entry.certificate?.notBefore ?? null
+        : spec.key === "requested" ? entry.created : entry.domain;
+  return [...entries].sort((a, b) => {
+    const left = value(a); const right = value(b);
+    if (left === null && right !== null) return 1;
+    if (left !== null && right === null) return -1;
+    if (left !== null && right !== null && left !== right) {
+      return sign * (typeof left === "number" && typeof right === "number" ? left - right : String(left).localeCompare(String(right)));
+    }
+    return byName(a, b);
   });
-  return keyed.map(item => item.entry);
+}
+
+const problemKinds: readonly EntryStateKind[] = ["expired", "expiring", "mismatch", "notYetValid"];
+export const needsAttention = (state: EntryState): boolean => problemKinds.includes(state.kind);
+
+/** Case-insensitive search in domain, names, folder name and project; `onlyProblems` keeps expired, expiring, mismatching and not yet valid entries. */
+export function filterEntries(entries: readonly StoreEntry[], filter: { query: string; onlyProblems: boolean }, nowSeconds: number): StoreEntry[] {
+  const query = filter.query.trim().toLowerCase();
+  return entries.filter(entry => {
+    if (filter.onlyProblems && !needsAttention(entryState(entry, nowSeconds))) return false;
+    if (!query) return true;
+    const haystack = [entry.domain, entry.folderName, entry.project ?? "", ...(entry.certificate?.names ?? []), ...(entry.csr?.names ?? [])];
+    return haystack.some(text => text.toLowerCase().includes(query));
+  });
+}
+
+export interface EntryGroup { key: string; label: string; entries: StoreEntry[] }
+const stateOrder: readonly EntryStateKind[] = ["expired", "mismatch", "expiring", "notYetValid", "valid", "certOnly", "pending", "empty"];
+
+/**
+ * Splits entries into sections, keeping the given order inside each. "none" yields one unlabelled section.
+ * project: named projects alphabetically (`knownProjects` appear even when empty), then "no project";
+ * expiryMonth: expired first, then months ascending, then "no certificate"; state: by severity.
+ */
+export function groupEntries(entries: readonly StoreEntry[], mode: GroupMode, nowSeconds: number, locale: string = currentLocale(), knownProjects: readonly string[] = []): EntryGroup[] {
+  if (mode === "none") return entries.length ? [{ key: "all", label: "", entries: [...entries] }] : [];
+  const groups = new Map<string, EntryGroup & { order: string }>();
+  const add = (key: string, label: string, order: string, entry?: StoreEntry) => {
+    let group = groups.get(key);
+    if (!group) { group = { key, label, entries: [], order }; groups.set(key, group); }
+    if (entry) group.entries.push(entry);
+  };
+  if (mode === "project") {
+    for (const name of knownProjects.filter(isValidProjectName)) add(`project:${name}`, name, "1");
+    for (const entry of entries) {
+      if (entry.project) add(`project:${entry.project}`, entry.project, "1", entry);
+      else add("project-none", t("cert.project.none"), "2", entry);
+    }
+  } else if (mode === "expiryMonth") {
+    const format = new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" });
+    for (const entry of entries) {
+      const certificate = entry.certificate;
+      if (!certificate) { add("month-none", t("cert.group.noCertificate"), "3", entry); continue; }
+      if (entryState(entry, nowSeconds).kind === "expired") { add("month-expired", t("cert.state.expired"), "0", entry); continue; }
+      const date = new Date(certificate.notAfter * 1000);
+      // Six digits: year 10000 (local time) must still sort after 9999.
+      const month = `${String(date.getFullYear()).padStart(6, "0")}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+      add(`month:${month}`, format.format(date), `1${month}`, entry);
+    }
+  } else {
+    for (const entry of entries) {
+      const kind = entryState(entry, nowSeconds).kind;
+      add(`state:${kind}`, t(`cert.state.${kind}` as TextKey), String(stateOrder.indexOf(kind)).padStart(2, "0"), entry);
+    }
+  }
+  const compare = (a: { order: string; label: string }, b: { order: string; label: string }): number =>
+    mode === "project" && a.order === "1" && b.order === "1" ? a.label.localeCompare(b.label, locale, { sensitivity: "base" }) || a.label.localeCompare(b.label)
+      : a.order < b.order ? -1 : a.order > b.order ? 1 : 0;
+  return [...groups.values()].sort(compare).map(({ order: _order, ...group }) => group);
+}
+
+/** The overview model: filter, sort and group in one go. `visible` follows the order of the sections. */
+export function buildOverview(entries: readonly StoreEntry[], view: CertOverviewView, query: string, nowSeconds: number, knownProjects: readonly string[], locale: string = currentLocale()): { groups: EntryGroup[]; visible: StoreEntry[] } {
+  const filtering = query.trim() !== "" || view.onlyProblems;
+  const sorted = sortEntries(filterEntries(entries, { query, onlyProblems: view.onlyProblems }, nowSeconds), { key: view.sort, direction: view.direction }, nowSeconds);
+  // Empty projects only show while nothing is filtered.
+  const groups = groupEntries(sorted, view.group, nowSeconds, locale, filtering ? [] : knownProjects);
+  return { groups, visible: groups.flatMap(group => group.entries) };
+}
+
+export interface EntrySummary { expired: number; expiring: number; valid: number; pending: number; mismatch: number }
+/** Counts per state; "valid" includes certificate-only folders, not yet valid and empty folders are not counted. */
+export function summarize(entries: readonly StoreEntry[], nowSeconds: number): EntrySummary {
+  const result: EntrySummary = { expired: 0, expiring: 0, valid: 0, pending: 0, mismatch: 0 };
+  for (const entry of entries) {
+    const kind = entryState(entry, nowSeconds).kind;
+    if (kind === "expired" || kind === "expiring" || kind === "pending" || kind === "mismatch") result[kind]++;
+    else if (kind === "valid" || kind === "certOnly") result.valid++;
+  }
+  return result;
+}
+/** "2 abgelaufen · 3 laufen in 30 Tagen ab · 12 gültig"; only parts with a count above zero. */
+export function summaryText(summary: EntrySummary): string {
+  const parts: string[] = [];
+  if (summary.expired) parts.push(tp("cert.summary.expired", summary.expired));
+  if (summary.mismatch) parts.push(tp("cert.summary.mismatch", summary.mismatch));
+  if (summary.expiring) parts.push(tp("cert.summary.expiring", summary.expiring, { days: EXPIRING_DAYS }));
+  if (summary.valid) parts.push(tp("cert.summary.valid", summary.valid));
+  if (summary.pending) parts.push(tp("cert.summary.pending", summary.pending));
+  return parts.join(" · ");
+}
+
+/** Tab-separated list for the clipboard (pastes into spreadsheets): header, then one line per entry in the given order. */
+export function expiryListText(entries: readonly StoreEntry[], nowSeconds: number, locale: string = currentLocale()): string {
+  // A leading = + - @ (or tab/CR/LF) would be evaluated as a formula by spreadsheets: an apostrophe makes it plain text.
+  const cell = (value: string) => (/^[=+\-@\t\r\n]/.test(value) ? `'${value}` : value).replace(/[\t\r\n]+/g, " ");
+  const lines = [[t("cert.req.domain"), t("cert.project.label"), t("cert.overview.validUntil"), t("cert.list.state")].join("\t")];
+  for (const entry of entries) {
+    const until = entry.certificate ? new Date(entry.certificate.notAfter * 1000).toLocaleDateString(locale) : "";
+    lines.push([cell(entry.domain), cell(entry.project ?? ""), until, t(`cert.state.${entryState(entry, nowSeconds).kind}` as TextKey)].join("\t"));
+  }
+  return lines.join("\n");
+}
+
+// ---- Organisation profiles ----
+
+export const sortProfiles = (profiles: readonly CertOrgProfile[]): CertOrgProfile[] =>
+  [...profiles].sort((a, b) => a.name.localeCompare(b.name, currentLocale(), { sensitivity: "base" }) || a.name.localeCompare(b.name));
+export const defaultProfile = (profiles: readonly CertOrgProfile[]): CertOrgProfile | undefined => profiles.find(item => item.isDefault);
+export const profileOrg = (profile: CertOrgProfile): OrgForm => ({ organization: profile.organization, locality: profile.locality, state: profile.state, country: profile.country });
+/** Marks exactly one profile as default (null clears it). */
+export const setDefaultProfile = (profiles: readonly CertOrgProfile[], name: string | null): CertOrgProfile[] =>
+  profiles.map(({ isDefault: _old, ...rest }) => rest.name === name ? { ...rest, isDefault: true } : rest);
+/** First profile (alphabetically) linked to the project; project names are compared exactly, case-sensitively. */
+export const profileForProject = (profiles: readonly CertOrgProfile[], project: string): CertOrgProfile | undefined =>
+  project ? sortProfiles(profiles).find(item => item.project === project) : undefined;
+export type ProfileNameProblem = "required" | "duplicate";
+/** Names are unique case-insensitively; `current` is the profile being edited (it may keep its own name). */
+export function profileNameProblem(name: string, profiles: readonly CertOrgProfile[], current?: string): ProfileNameProblem | null {
+  const wanted = name.trim().toLowerCase();
+  if (!wanted) return "required";
+  return profiles.some(item => item.name.toLowerCase() === wanted && item.name !== current) ? "duplicate" : null;
 }
 
 /** Opens the certificate of an entry in the view tab; an open request shows its CSR instead. */

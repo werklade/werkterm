@@ -3,12 +3,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
 import type { CertInfo, CertView, FetchResult, StoreEntry } from "../lib/certs";
 import type { DirEntry } from "../lib/fs";
-import { defaultSettings } from "../lib/settings";
+import { defaultSettings, type CertOrgProfile } from "../lib/settings";
 import { BrowserContextMenu } from "./BrowserContextMenu";
 import { CertificateCard, CertViewResult, FetchResultView, StatusBadge } from "./CertificateCard";
 import { CertificateTool } from "./CertificateTool";
-import { RequestSection } from "./CertificateRequest";
-import { EntryCard, ExportDialog } from "./CertificateOverview";
+import { actOnEnter, RequestSection } from "./CertificateRequest";
+import { EntryCard, ExportDialog, NoMatches, OverviewResults, OverviewSummary, OverviewToolbar } from "./CertificateOverview";
+import { MoveDialog } from "./CertificateProjects";
+import { defaultOverviewView } from "../lib/certProject";
+import { groupEntries } from "../lib/certs";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -146,7 +149,7 @@ describe("first setup", () => {
 });
 
 describe("request form", () => {
-  const form = (profiles = [] as { name: string; organization: string; locality: string; state: string; country: string }[]) =>
+  const form = (profiles = [] as CertOrgProfile[]) =>
     render(<RequestSection folder="/certs" profiles={profiles} onProfilesChange={noop} onChooseFolder={noop} onCopy={async () => true} onOverview={noop} />);
   it("starts with a single domain, www included and RSA 3072 selected", () => {
     const html = form();
@@ -184,12 +187,12 @@ describe("overview entries", () => {
   const NOW = 1_800_000_000;
   const DAY = 86400;
   const entry = (patch: Partial<StoreEntry> = {}, certificate: { notAfter: number; matches?: boolean | null } | null = null): StoreEntry => ({
-    folderName: "example.com-2026-12-03", path: "/certs/example.com-2026-12-03", domain: "example.com", created: "2026-12-03",
+    folderName: "example.com-2026-12-03", path: "/certs/example.com-2026-12-03", domain: "example.com", created: "2026-12-03", project: null,
     csr: { file: "example.com.csr", names: ["example.com", "www.example.com"], keyDescription: "RSA 3072" }, key: { file: "example.com.key", encrypted: true },
     certificate: certificate && { file: "example.com.crt", subject: "CN=example.com", issuer: "CN=Example CA", notAfter: certificate.notAfter, notBefore: certificate.notAfter - 365 * DAY, names: ["example.com"], selfSigned: "no", matchesRequest: certificate.matches ?? true },
     errors: [], ...patch,
   });
-  const card = (item: StoreEntry) => render(<EntryCard entry={item} now={NOW} onView={noop} onReveal={noop} onExport={noop} />);
+  const card = (item: StoreEntry) => render(<EntryCard entry={item} now={NOW} onView={noop} onReveal={noop} onExport={noop} onMove={noop} />);
   it("shows a badge per state", () => {
     const cases: [StoreEntry, string, string][] = [
       [entry(), "cert-badge-neutral", "Antrag offen"],
@@ -238,7 +241,7 @@ describe("overview entries", () => {
 
 describe("export dialog", () => {
   const item = (key: StoreEntry["key"]): StoreEntry => ({
-    folderName: "example.com-2026-12-03", path: "/certs/example.com-2026-12-03", domain: "example.com", created: null, csr: null, key,
+    folderName: "example.com-2026-12-03", path: "/certs/example.com-2026-12-03", domain: "example.com", created: null, project: null, csr: null, key,
     certificate: { file: "example.com.crt", subject: "CN=example.com", issuer: "CN=CA", notAfter: 1_900_000_000, notBefore: 1_800_000_000, names: ["example.com"], selfSigned: "no", matchesRequest: true }, errors: [],
   });
   it("lists every format with its description", () => {
@@ -255,6 +258,144 @@ describe("export dialog", () => {
     const html = render(<ExportDialog entry={item(null)} onClose={noop} />);
     expect(html).toMatch(/<option[^>]*disabled=""[^>]*>PKCS#12/);
     expect(html).toContain("PKCS#12 braucht die Schlüsseldatei im Ordner.");
+  });
+});
+
+describe("overview toolbar, summary and sections", () => {
+  const NOW = 1_800_000_000;
+  const DAY = 86400;
+  const item = (name: string, project: string | null, notAfter: number | null): StoreEntry => ({
+    folderName: name, path: `/certs/${name}`, domain: `${name}.example`, created: "2026-12-03", project,
+    csr: { file: "a.csr", names: [`${name}.example`], keyDescription: "RSA 3072" }, key: { file: "a.key", encrypted: false },
+    certificate: notAfter === null ? null : { file: "a.crt", subject: "CN=x", issuer: "CN=CA", notAfter, notBefore: notAfter - 365 * DAY, names: [`${name}.example`], selfSigned: "no", matchesRequest: true },
+    errors: [],
+  });
+  const entries = [item("a", "Kunde A", NOW + 90 * DAY), item("b", "Kunde A", NOW - DAY), item("c", null, null)];
+  const toolbar = (view = defaultOverviewView, copied = false) =>
+    render(<OverviewToolbar view={view} query="" copied={copied} projectFormOpen={false} onQuery={noop} onView={noop} onNewProject={noop} onCopyList={noop} />);
+  const results = (collapsed: string[] = [], groupMode: "none" | "project" = "project", total = entries.length, groups = groupEntries(entries, groupMode, NOW, "de-DE")) =>
+    render(<OverviewResults groups={groups} grouped={groupMode !== "none"} total={total} collapsed={new Set(collapsed)} onToggle={noop} onReset={noop} renderEntry={entry => <span>{entry.domain}</span>} />);
+
+  it("offers search, sort, direction, group, filter and the list actions with labels", () => {
+    const html = toolbar();
+    for (const text of ["Suchen", "Sortieren nach", "Handlungsbedarf", "Ablaufdatum", "Ausstellungsdatum", "Antragsdatum", "Gruppieren nach", "Ablaufmonat", "Nur mit Handlungsbedarf", "Neues Projekt…", "Ablaufliste kopieren"]) expect(html).toContain(text);
+    expect(html).toContain('for="cert-overview-search"');
+    expect(html).toContain('for="cert-overview-sort"');
+    expect(html).toContain('for="cert-overview-group"');
+    expect(html).toMatch(/<button(?=[^>]*aria-pressed="false")[^>]*>Absteigend<\/button>/);
+    expect(html).not.toContain("cert-primary");
+  });
+  it("reflects the stored view and the copied state", () => {
+    const html = toolbar({ sort: "expiry", direction: "desc", group: "project", onlyProblems: true }, true);
+    expect(html).toMatch(/<button(?=[^>]*aria-pressed="true")[^>]*>Absteigend<\/button>/);
+    expect(html).toMatch(/<option(?=[^>]*value="expiry")(?=[^>]*selected="")[^>]*>/);
+    expect(html).toMatch(/<option(?=[^>]*value="project")(?=[^>]*selected="")[^>]*>/);
+    expect(html).toMatch(/<input(?=[^>]*type="checkbox")(?=[^>]*checked="")[^>]*>/);
+    expect(html).toContain(">Kopiert<");
+    expect(html).not.toContain("Ablaufliste kopieren");
+  });
+  it("writes the summary line with the non-zero parts only", () => {
+    const html = render(<OverviewSummary entries={entries} now={NOW} />);
+    expect(html).toContain("1 abgelaufen · 1 gültig · 1 Antrag offen");
+    expect(render(<OverviewSummary entries={[]} now={NOW} />)).toBe("");
+  });
+  it("renders collapsible sections with label and count", () => {
+    const html = results();
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain("<span>Kunde A</span><span class=\"cert-muted\">(2)</span>");
+    expect(html).toContain("<span>Ohne Projekt</span><span class=\"cert-muted\">(1)</span>");
+    expect(html).toContain("a.example");
+    expect(html.match(/<section/g)).toHaveLength(2);
+  });
+  it("hides the entries of a collapsed section", () => {
+    const html = results(["project:Kunde A"]);
+    expect(html).toMatch(/<button(?=[^>]*aria-expanded="false")[^>]*><span>Kunde A<\/span>/);
+    expect(html).not.toContain("a.example");
+    expect(html).toContain("c.example");
+  });
+  it("renders a flat list without sections when not grouped", () => {
+    const html = results([], "none");
+    expect(html).not.toContain("<section");
+    expect(html).toContain("b.example");
+  });
+  it("shows the empty state with a reset button when the filter hides everything", () => {
+    const html = results([], "none", 3, []);
+    expect(html).toContain("Keine Treffer");
+    expect(html).toContain("Filter zurücksetzen");
+    expect(render(<NoMatches onReset={noop} />)).toContain("Filter zurücksetzen");
+  });
+  it("shows an empty project section", () => {
+    const html = results([], "project", 0, groupEntries([], "project", NOW, "de-DE", ["Leer"]));
+    expect(html).toContain("Leer");
+    expect(html).toContain("Keine Ordner in diesem Projekt.");
+  });
+  it("shows the project on the card and the move action", () => {
+    const html = render(<EntryCard entry={entries[0]} now={NOW} onView={noop} onReveal={noop} onExport={noop} onMove={noop} />);
+    expect(html).toContain("<dt>Projekt</dt><dd>Kunde A</dd>");
+    expect(html).toContain("In Projekt verschieben…");
+    expect(render(<EntryCard entry={entries[2]} now={NOW} onView={noop} onReveal={noop} onExport={noop} onMove={noop} />)).not.toContain("<dt>Projekt</dt>");
+  });
+  it("lists the projects in the move dialog and preselects the current one", () => {
+    const html = render(<MoveDialog entry={entries[0]} baseDir="/certs" projects={["Kunde B", "Kunde A"]} onClose={noop} onMoved={noop} />);
+    expect(html).toContain('aria-labelledby="cert-move-title"');
+    expect(html).toContain("In Projekt verschieben: a.example");
+    expect(html).toContain('for="cert-move-project"');
+    expect(html).toContain(">Ohne Projekt</option>");
+    expect(html).toMatch(/<option(?=[^>]*value="Kunde A")(?=[^>]*selected="")[^>]*>Kunde A<\/option>/);
+    expect(html.indexOf("Kunde A</option>")).toBeLessThan(html.indexOf("Kunde B</option>"));
+    expect(html).toContain("Neues Projekt…");
+    expect(html.match(/cert-primary/g)).toHaveLength(1);
+  });
+});
+
+describe("request form projects and default profile", () => {
+  const profiles = [
+    { name: "Zeta", organization: "Z", locality: "", state: "", country: "DE" },
+    { name: "Alpha", organization: "Alpha GmbH", locality: "Berlin", state: "", country: "DE", isDefault: true, project: "Kunde A" },
+  ];
+  const form = (extra: { initialProjects?: string[] } = {}) =>
+    render(<RequestSection folder="/certs" profiles={profiles} onProfilesChange={noop} onChooseFolder={noop} onCopy={async () => true} onOverview={noop} {...extra} />);
+  it("offers a project select with the existing projects and a button for a new one", () => {
+    const html = form({ initialProjects: ["Kunde B", "Kunde A"] });
+    expect(html).toContain('for="cert-req-project"');
+    expect(html).toContain(">Ohne Projekt</option>");
+    expect(html.indexOf("Kunde A</option>")).toBeLessThan(html.indexOf("Kunde B</option>"));
+    expect(html).toContain("Neues Projekt…");
+    expect(html.match(/cert-primary/g)).toHaveLength(1);
+  });
+  it("preselects the default profile with its data and lists profiles alphabetically", () => {
+    const html = form();
+    expect(html).toMatch(/<option(?=[^>]*value="Alpha")(?=[^>]*selected="")[^>]*>Alpha \(Standard\)<\/option>/);
+    expect(html.indexOf("Alpha (Standard)")).toBeLessThan(html.indexOf(">Zeta<"));
+    expect(html).toMatch(/<input(?=[^>]*id="cert-req-organization")(?=[^>]*value="Alpha GmbH")[^>]*>/);
+    expect(html).toMatch(/<input(?=[^>]*id="cert-req-locality")(?=[^>]*value="Berlin")[^>]*>/);
+  });
+  it("offers edit and default actions for the selected profile", () => {
+    const html = form();
+    expect(html).toContain("Profil bearbeiten");
+    expect(html).toContain("Standard aufheben");
+    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>Profil bearbeiten<\/button>/);
+  });
+  it("disables edit and default without a selection", () => {
+    const html = render(<RequestSection folder="/certs" profiles={[profiles[0]]} onProfilesChange={noop} onChooseFolder={noop} onCopy={async () => true} onOverview={noop} />);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Profil bearbeiten<\/button>/);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Als Standard festlegen<\/button>/);
+  });
+});
+
+describe("Enter in the profile editor", () => {
+  const press = (key: string, tagName: string) => {
+    const calls = { prevented: 0, saved: 0 };
+    actOnEnter(() => { calls.saved++; })({ key, target: { tagName }, preventDefault: () => { calls.prevented++; } });
+    return calls;
+  };
+  it("saves the profile and never reaches the form's submit", () => {
+    expect(press("Enter", "INPUT")).toEqual({ prevented: 1, saved: 1 });
+  });
+  it("leaves other keys and other elements alone", () => {
+    expect(press("a", "INPUT")).toEqual({ prevented: 0, saved: 0 });
+    expect(press("Enter", "BUTTON")).toEqual({ prevented: 0, saved: 0 });
+    expect(press("Enter", "SELECT")).toEqual({ prevented: 0, saved: 0 });
   });
 });
 

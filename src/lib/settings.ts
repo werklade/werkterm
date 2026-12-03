@@ -2,6 +2,7 @@ import { getDesign } from "./designs";
 import { ansiKeys, importedThemeId, terminalThemes, type TerminalTheme } from "./terminalThemes";
 import { emptyPasteRemember, normalizePasteRemember, type PasteRemember } from "./paste";
 import { t, type LanguageSetting } from "../i18n";
+import { defaultOverviewView, normalizeOverviewView, normalizeProjectName, validateProjectName, type CertOverviewView } from "./certProject";
 export type UpdateChannelSetting = "stable" | "test";
 /** Allowed overall interface sizes in percent (webview zoom). */
 export const uiScales = [90, 100, 110, 125, 150] as const;
@@ -33,9 +34,11 @@ export interface Settings {
   certStoreFolder: string;
   /** Saved organisation data for certificate requests; synced between devices. */
   certOrgProfiles: CertOrgProfile[];
+  /** Sorting, grouping and filter of the certificate overview. Per device (see localOnlyKeys). */
+  certOverviewView: CertOverviewView;
 }
-/** Organisation data of a certificate request, saved under a name. */
-export interface CertOrgProfile { name: string; organization: string; locality: string; state: string; country: string }
+/** Organisation data of a certificate request, saved under a name; optionally the default profile and linked to a project. */
+export interface CertOrgProfile { name: string; organization: string; locality: string; state: string; country: string; isDefault?: boolean; project?: string }
 export const maxCertOrgProfiles = 50;
 const profileFieldLimit = 64;
 /** Keeps only well-formed profiles: strings trimmed and length-limited, unique names, at most 50 entries. */
@@ -51,7 +54,12 @@ export function normalizeCertOrgProfiles(input: unknown): CertOrgProfile[] {
     const name = text(v.name);
     if (!name || result.some(item => item.name.toLowerCase() === name.toLowerCase())) continue;
     const country = text(v.country).toUpperCase();
-    result.push({ name, organization: text(v.organization), locality: text(v.locality), state: text(v.state), country: /^[A-Z]{2}$/.test(country) ? country : "" });
+    const item: CertOrgProfile = { name, organization: text(v.organization), locality: text(v.locality), state: text(v.state), country: /^[A-Z]{2}$/.test(country) ? country : "" };
+    // At most one default: the first one wins.
+    if (v.isDefault === true && !result.some(other => other.isDefault)) item.isDefault = true;
+    const project = normalizeProjectName(text(v.project, 200));
+    if (project && validateProjectName(project) === null) item.project = project;
+    result.push(item);
   }
   return result;
 }
@@ -74,11 +82,12 @@ export const defaultSettings: Settings = {
   uiScale: 100,
   certStoreFolder: "",
   certOrgProfiles: [],
+  certOverviewView: defaultOverviewView,
 };
 const storageKey = "werkterm.settings";
 export function normalizeSettings(input: unknown): Settings {
   const v = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
-  const result = { ...defaultSettings, pasteRemember: normalizePasteRemember(v.pasteRemember), certOrgProfiles: normalizeCertOrgProfiles(v.certOrgProfiles) };
+  const result = { ...defaultSettings, pasteRemember: normalizePasteRemember(v.pasteRemember), certOrgProfiles: normalizeCertOrgProfiles(v.certOrgProfiles), certOverviewView: normalizeOverviewView(v.certOverviewView) };
   if (input && typeof input === "object" && !Array.isArray(input)) {
     result.iconSet = typeof v.iconSet === "string" && v.iconSet.trim() ? v.iconSet.slice(0,64) : "Standard";
     result.design = typeof v.design === "string" ? v.design.slice(0,60) : "Werkterm Dunkel";
@@ -122,7 +131,7 @@ export function loadSettings(): Settings {
 /** Writes the localStorage cache only; the file write is done by SettingsSync. */
 export function saveSettings(settings: Settings): void { try { localStorage.setItem(storageKey, JSON.stringify(normalizeSettings(settings))); } catch { /* Session settings remain usable. */ } }
 /** Settings that describe this device (local paths, language, update channel, interface size). They live in localStorage only, never in settings.json. */
-export const localOnlyKeys = ["logFolder", "language", "updateChannel", "uiScale", "certStoreFolder"] as const;
+export const localOnlyKeys = ["logFolder", "language", "updateChannel", "uiScale", "certStoreFolder", "certOverviewView"] as const;
 const isLocalKey = (key: string): boolean => (localOnlyKeys as readonly string[]).includes(key);
 /** JSON text of the shared settings file: normalized, without device-local keys. */
 export function serializeSettings(settings: Settings): string {
@@ -131,7 +140,7 @@ export function serializeSettings(settings: Settings): string {
   return JSON.stringify(shared, null, 2);
 }
 const localValues = (cacheText: string | null): Pick<Settings, typeof localOnlyKeys[number]> => {
-  try { const { logFolder, language, updateChannel, uiScale, certStoreFolder } = normalizeSettings(JSON.parse(cacheText ?? "null")); return { logFolder, language, updateChannel, uiScale, certStoreFolder }; } catch { return { logFolder: defaultSettings.logFolder, language: defaultSettings.language, updateChannel: defaultSettings.updateChannel, uiScale: defaultSettings.uiScale, certStoreFolder: defaultSettings.certStoreFolder }; }
+  try { const { logFolder, language, updateChannel, uiScale, certStoreFolder, certOverviewView } = normalizeSettings(JSON.parse(cacheText ?? "null")); return { logFolder, language, updateChannel, uiScale, certStoreFolder, certOverviewView }; } catch { return { logFolder: defaultSettings.logFolder, language: defaultSettings.language, updateChannel: defaultSettings.updateChannel, uiScale: defaultSettings.uiScale, certStoreFolder: defaultSettings.certStoreFolder, certOverviewView: defaultSettings.certOverviewView }; }
 };
 
 const isPlainObject = (value: unknown): boolean => !!value && typeof value === "object" && !Array.isArray(value);
@@ -183,5 +192,5 @@ export function mergeSettings(base: Settings | null, mine: Settings, theirs: Set
     if (mineEntry === undefined) delete sessions[id]; else sessions[id] = mineEntry;
   }
   result.pasteRemember = { global, sessions };
-  return { ...normalizeSettings(result), logFolder: mine.logFolder, language: mine.language, updateChannel: mine.updateChannel, uiScale: mine.uiScale, certStoreFolder: mine.certStoreFolder };
+  return { ...normalizeSettings(result), logFolder: mine.logFolder, language: mine.language, updateChannel: mine.updateChannel, uiScale: mine.uiScale, certStoreFolder: mine.certStoreFolder, certOverviewView: mine.certOverviewView };
 }

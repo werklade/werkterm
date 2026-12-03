@@ -2,11 +2,12 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { errorText } from "../lib/backendError";
 import {
-  addExtraName, createRequest, DEFAULT_KEY_CHOICE, emptyOrg, finishAttempt, isCountryCode, KEY_CHOICES, localDate, MAX_EXTRA_NAMES, nameProblemText, removeExtraName,
-  requestDomain, requestFolderName, requestNames, validateName, type OrgForm, type RequestKind, type RequestResult,
+  addExtraName, createLatestGuard, createRequest, DEFAULT_KEY_CHOICE, defaultProfile, emptyOrg, finishAttempt, isCountryCode, KEY_CHOICES, listProjects, localDate, pathSeparator, MAX_EXTRA_NAMES, nameProblemText, profileForProject, profileNameProblem, profileOrg,
+  removeExtraName, requestDomain, requestFolderName, requestNames, setDefaultProfile, sortProfiles, validateName, type OrgForm, type RequestKind, type RequestResult,
 } from "../lib/certs";
 import { maxCertOrgProfiles, type CertOrgProfile } from "../lib/settings";
 import { useT, type TextKey } from "../i18n";
+import { NewProjectForm, projectOptions } from "./CertificateProjects";
 import { CertSetupPanel, chooseCertFolder } from "./CertificateSetup";
 import { PasswordField } from "./PasswordField";
 import "./CertificateTool.css";
@@ -14,10 +15,10 @@ import "./CertificateTool.css";
 const kinds: { id: RequestKind; label: TextKey }[] = [
   { id: "single", label: "cert.req.kind.single" }, { id: "multi", label: "cert.req.kind.multi" }, { id: "wildcard", label: "cert.req.kind.wildcard" },
 ];
-type ErrorField = "domain" | "extra" | "country" | "key" | "baseDir" | "repeat" | "organization" | "locality" | "state" | "passphrase";
+type ErrorField = "domain" | "extra" | "country" | "key" | "baseDir" | "repeat" | "organization" | "locality" | "state" | "passphrase" | "project";
 const fieldIds: Record<ErrorField, string> = {
   domain: "cert-req-domain", extra: "cert-req-extra", country: "cert-req-country", key: "cert-req-key", baseDir: "cert-req-folder-change", repeat: "cert-req-repeat",
-  organization: "cert-req-organization", locality: "cert-req-locality", state: "cert-req-state", passphrase: "cert-req-passphrase",
+  organization: "cert-req-organization", locality: "cert-req-locality", state: "cert-req-state", passphrase: "cert-req-passphrase", project: "cert-req-project",
 };
 type FieldErrors = Partial<Record<ErrorField, string>>;
 
@@ -31,9 +32,64 @@ function Input({ id, label, value, error, maxLength, hint, onChange }: { id: str
   </div>;
 }
 
+/** Key handler for a group of inputs inside a form: Enter in a text input runs `action` and never reaches the form's own submit. */
+export const actOnEnter = (action: () => void) => (event: { key: string; target: unknown; preventDefault(): void }): void => {
+  if (event.key !== "Enter" || (event.target as { tagName?: string } | null)?.tagName !== "INPUT") return;
+  event.preventDefault();
+  action();
+};
+
+/** Edits the fields, the name and the project link of one saved profile. Not a <form>: it sits inside the request form. */
+function ProfileEditor({ profile, profiles, projects, onSave, onCancel }: { profile: CertOrgProfile; profiles: readonly CertOrgProfile[]; projects: readonly string[]; onSave(next: CertOrgProfile): void; onCancel(): void }) {
+  const t = useT();
+  const [name, setName] = useState(profile.name);
+  const [fields, setFields] = useState<OrgForm>(profileOrg(profile));
+  const [project, setProject] = useState(profile.project ?? "");
+  const [errors, setErrors] = useState<{ name?: string; country?: string }>({});
+  useEffect(() => { document.getElementById("cert-profile-edit-name")?.focus(); }, []);
+  const setField = (field: keyof OrgForm, value: string) => setFields(current => ({ ...current, [field]: value }));
+  const save = () => {
+    const problem = profileNameProblem(name, profiles, profile.name);
+    const next: { name?: string; country?: string } = {};
+    if (problem) next.name = problem === "required" ? t("cert.req.profile.nameRequired") : t("cert.req.profile.duplicate");
+    if (!isCountryCode(fields.country)) next.country = t("cert.req.error.country");
+    if (next.name || next.country) { setErrors(next); document.getElementById(next.name ? "cert-profile-edit-name" : "cert-profile-edit-country")?.focus(); return; }
+    const { project: _link, ...base } = profile;
+    onSave({
+      ...base, name: name.trim().slice(0, 64), organization: fields.organization.trim(), locality: fields.locality.trim(), state: fields.state.trim(), country: fields.country.trim().toUpperCase(),
+      ...(project ? { project } : {}),
+    });
+  };
+  return <fieldset className="cert-profile-editor" onKeyDown={actOnEnter(save)}>
+    <legend>{t("cert.req.profile.edit")}</legend>
+    <div className="cert-form-grid">
+      <Input id="cert-profile-edit-name" label={t("cert.req.profile.name")} value={name} maxLength={64} error={errors.name} onChange={value => { setName(value); setErrors(({ name: _n, ...rest }) => rest); }} />
+      <Input id="cert-profile-edit-organization" label={t("cert.req.org.organization")} value={fields.organization} maxLength={64} onChange={value => setField("organization", value)} />
+      <Input id="cert-profile-edit-locality" label={t("cert.req.org.locality")} value={fields.locality} maxLength={64} onChange={value => setField("locality", value)} />
+      <Input id="cert-profile-edit-state" label={t("cert.req.org.state")} value={fields.state} maxLength={64} onChange={value => setField("state", value)} />
+      <Input id="cert-profile-edit-country" label={t("cert.req.org.country")} value={fields.country} maxLength={2} error={errors.country} onChange={value => { setField("country", value); setErrors(({ country: _c, ...rest }) => rest); }} />
+      <div className="cert-input">
+        <label htmlFor="cert-profile-edit-project">{t("cert.req.profile.project")}</label>
+        <select id="cert-profile-edit-project" value={project} onChange={event => setProject(event.target.value)}>
+          <option value="">{t("cert.project.none")}</option>
+          {projectOptions(projects, [profile.project]).map(item => <option key={item} value={item}>{item}</option>)}
+        </select>
+      </div>
+    </div>
+    <div className="cert-row">
+      <button type="button" onClick={save}>{t("common.save")}</button>
+      <button type="button" onClick={onCancel}>{t("common.cancel")}</button>
+    </div>
+  </fieldset>;
+}
+
 export interface RequestSectionProps {
   /** Main folder; empty shows the setup panel instead of the form. */
   folder: string;
+  /** True while the tab is shown; the project list is reloaded each time it becomes active. */
+  active?: boolean;
+  /** Projects known before the first load (the list is then replaced by the loaded one). */
+  initialProjects?: string[];
   profiles: CertOrgProfile[];
   onProfilesChange(profiles: CertOrgProfile[]): void;
   onChooseFolder(path: string): void;
@@ -43,9 +99,11 @@ export interface RequestSectionProps {
 }
 
 /** Antrag: creates folder, key and CSR in one step through the backend. */
-export function RequestSection({ folder, profiles, onProfilesChange, onChooseFolder, onCopy, onOverview }: RequestSectionProps) {
+export function RequestSection({ folder, active = true, initialProjects = [], profiles, onProfilesChange, onChooseFolder, onCopy, onOverview }: RequestSectionProps) {
   const t = useT();
   const mounted = useRef(true);
+  // True once the user picked a profile by hand; from then on a project choice no longer switches the profile.
+  const profileTouched = useRef(false);
   const inFlight = useRef(false);
   const focusId = useRef<string | null>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -57,8 +115,17 @@ export function RequestSection({ folder, profiles, onProfilesChange, onChooseFol
   const [extraNames, setExtraNames] = useState<string[]>([]);
   const [extraInput, setExtraInput] = useState("");
   const [extraInvalid, setExtraInvalid] = useState<number | null>(null);
-  const [org, setOrg] = useState<OrgForm>(emptyOrg);
-  const [profile, setProfile] = useState("");
+  // The default profile is preselected when the form opens.
+  const [org, setOrg] = useState<OrgForm>(() => { const preset = defaultProfile(profiles); return preset ? profileOrg(preset) : emptyOrg(); });
+  const [profile, setProfile] = useState(() => defaultProfile(profiles)?.name ?? "");
+  const [projectsGuard] = useState(createLatestGuard);
+  const [projects, setProjects] = useState<string[]>(initialProjects);
+  // False until a list of the current folder has arrived: a missing project is only reported against a known list.
+  const [projectsKnown, setProjectsKnown] = useState(false);
+  const [project, setProject] = useState("");
+  const [creatingProject, setCreatingProject] = useState(false);
+  const [projectStatus, setProjectStatus] = useState("");
+  const [editingProfile, setEditingProfile] = useState(false);
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileName, setProfileName] = useState("");
   const [profileError, setProfileError] = useState("");
@@ -86,11 +153,37 @@ export function RequestSection({ folder, profiles, onProfilesChange, onChooseFol
   }, [errors]);
   useEffect(() => { if (result) resultBox.current?.focus(); }, [result]);
   useEffect(() => { if (savingProfile) profileInput.current?.focus(); }, [savingProfile]);
+  // Existing projects: dropped at once when the folder changes, reloaded whenever the tab becomes active (the overview may have created some).
+  // Only the newest answer counts, so a slow answer of the old folder never fills the new one's list.
+  const reloadProjects = () => {
+    if (!folder) return;
+    const current = projectsGuard.next();
+    listProjects(folder).then(list => {
+      if (!mounted.current || !projectsGuard.isCurrent(current)) return;
+      setProjects(list); setProjectsKnown(true);
+    }).catch(() => undefined);
+  };
+  const reloadRef = useRef(reloadProjects);
+  reloadRef.current = reloadProjects;
+  const lastFolder = useRef(folder);
+  useEffect(() => {
+    if (lastFolder.current === folder) return;
+    lastFolder.current = folder;
+    projectsGuard.invalidate();
+    setProjects([]); setProjectsKnown(false); setProject(""); setCreatingProject(false); setProjectStatus("");
+  }, [folder]);
+  useEffect(() => { if (folder && active) reloadRef.current(); }, [folder, active]);
 
   const clearError = (field: ErrorField) => setErrors(({ [field]: _removed, ...rest }) => rest);
   const names = requestNames(kind, domain, includeWww, extraNames);
   const domainProblem = validateName(requestDomain(kind, domain));
+  const sortedProfiles = sortProfiles(profiles);
   const selectedProfile = profiles.some(item => item.name === profile) ? profile : "";
+  const selectedIsDefault = !!selectedProfile && defaultProfile(profiles)?.name === selectedProfile;
+  // The chosen project stays selected even if it vanished from the folder; then it is reported and submitting is blocked until another choice is made.
+  const projectChoices = projectOptions(projects, [project]);
+  const projectMissing = project !== "" && projectsKnown && !projects.includes(project);
+  const projectError = errors.project ?? (projectMissing ? t("cert.project.error.missing") : undefined);
   const extraFull = extraNames.length >= MAX_EXTRA_NAMES;
 
   const addExtra = () => {
@@ -100,10 +193,28 @@ export function RequestSection({ folder, profiles, onProfilesChange, onChooseFol
     setExtraNames(addExtraName(extraNames, extraInput)); setExtraInput(""); setExtraInvalid(null); clearError("extra");
     document.getElementById(fieldIds.extra)?.focus();
   };
-  const chooseProfile = (name: string) => {
-    setProfile(name); setProfileStatus("");
+  const applyProfile = (name: string) => {
+    setProfile(name); setProfileStatus(""); setEditingProfile(false);
     const entry = profiles.find(item => item.name === name);
-    if (entry) { setOrg({ organization: entry.organization, locality: entry.locality, state: entry.state, country: entry.country }); clearError("country"); }
+    if (entry) { setOrg(profileOrg(entry)); clearError("country"); }
+  };
+  const chooseProfile = (name: string) => { profileTouched.current = true; applyProfile(name); };
+  // A project linked to a profile preselects that profile, unless the user chose a profile by hand.
+  const chooseProject = (name: string) => {
+    setProject(name); setProjectStatus(""); clearError("project");
+    const linked = profileTouched.current ? undefined : profileForProject(profiles, name);
+    if (linked) applyProfile(linked.name);
+  };
+  const toggleDefault = () => {
+    if (!selectedProfile) return;
+    onProfilesChange(setDefaultProfile(profiles, selectedIsDefault ? null : selectedProfile));
+    setProfileStatus(selectedIsDefault ? t("cert.req.profile.defaultUnset") : t("cert.req.profile.defaultSet", { name: selectedProfile }));
+  };
+  const updateProfile = (next: CertOrgProfile) => {
+    onProfilesChange(profiles.map(item => item.name === selectedProfile ? next : item));
+    setProfile(next.name); setOrg(profileOrg(next)); clearError("country");
+    setEditingProfile(false); setProfileStatus(t("cert.req.profile.updated", { name: next.name }));
+    document.getElementById("cert-req-profile")?.focus();
   };
   const startSaveProfile = () => { setProfileName(selectedProfile || org.organization.trim().slice(0, 64)); setProfileError(""); setProfileStatus(""); setSavingProfile(true); };
   const saveProfile = () => {
@@ -112,7 +223,8 @@ export function RequestSection({ folder, profiles, onProfilesChange, onChooseFol
     if (!isCountryCode(org.country)) { setProfileError(t("cert.req.error.country")); return; }
     const index = profiles.findIndex(item => item.name.toLowerCase() === name.toLowerCase());
     if (index < 0 && profiles.length >= maxCertOrgProfiles) { setProfileError(t("cert.req.profile.limit", { max: maxCertOrgProfiles })); return; }
-    const entry: CertOrgProfile = { name: index >= 0 ? profiles[index].name : name, organization: org.organization.trim(), locality: org.locality.trim(), state: org.state.trim(), country: org.country.trim().toUpperCase() };
+    // An existing profile keeps its default flag and project link.
+    const entry: CertOrgProfile = { ...(index >= 0 ? profiles[index] : {}), name: index >= 0 ? profiles[index].name : name, organization: org.organization.trim(), locality: org.locality.trim(), state: org.state.trim(), country: org.country.trim().toUpperCase() };
     onProfilesChange(index >= 0 ? profiles.map((item, position) => position === index ? entry : item) : [...profiles, entry]);
     setProfile(entry.name); setSavingProfile(false); setProfileError(""); setProfileStatus(t("cert.req.profile.saved", { name: entry.name }));
     document.getElementById("cert-req-profile")?.focus();
@@ -120,7 +232,7 @@ export function RequestSection({ folder, profiles, onProfilesChange, onChooseFol
   const deleteProfile = () => {
     if (!selectedProfile) return;
     onProfilesChange(profiles.filter(item => item.name !== selectedProfile));
-    setProfile(""); setProfileStatus(t("cert.req.profile.deleted", { name: selectedProfile }));
+    setProfile(""); setEditingProfile(false); setProfileStatus(t("cert.req.profile.deleted", { name: selectedProfile }));
     document.getElementById("cert-req-profile")?.focus();
   };
   const changeFolder = async () => {
@@ -137,14 +249,15 @@ export function RequestSection({ folder, profiles, onProfilesChange, onChooseFol
     if (problem) next.domain = nameProblemText(problem);
     if (!isCountryCode(org.country)) next.country = t("cert.req.error.country");
     if (passphrase !== repeat) next.repeat = t("keygen.mismatch");
-    const first = (["domain", "country", "repeat"] as const).find(field => next[field]);
+    if (projectMissing) next.project = t("cert.project.error.missing");
+    const first = (["domain", "project", "country", "repeat"] as const).find(field => next[field]);
     if (first) { focusId.current = fieldIds[first]; setErrors(next); return; }
     inFlight.current = true;
     setBusy(true); setErrors({}); setExtraInvalid(null); setError(""); setResult(null); setCopied(false);
     try {
       // The passphrase never outlives an attempt, successful or not.
       const outcome = await finishAttempt(() => createRequest({
-        baseDir: folder, kind, domain, includeWww, extraNames, org, key: KEY_CHOICES.find(item => item.id === keyId) ?? KEY_CHOICES[0], passphrase,
+        baseDir: folder, kind, domain, includeWww, extraNames, org, key: KEY_CHOICES.find(item => item.id === keyId) ?? KEY_CHOICES[0], passphrase, project: project || null,
       }), () => { if (mounted.current) { setPassphrase(""); setRepeat(""); } });
       if (!mounted.current) return;
       if (outcome.kind === "ok") setResult(outcome.result);
@@ -186,6 +299,23 @@ export function RequestSection({ folder, profiles, onProfilesChange, onChooseFol
           </fieldset>
           <Input id={fieldIds.domain} label={t("cert.req.domain")} value={domain} error={errors.domain} maxLength={253}
             hint={domainProblem === "punycode" ? t("cert.req.error.punycode") : undefined} onChange={value => { setDomain(value); clearError("domain"); }} />
+          <div className="cert-row">
+            <div className="cert-input">
+              <label htmlFor={fieldIds.project}>{t("cert.project.label")}</label>
+              <select id={fieldIds.project} value={project} aria-invalid={projectError ? true : undefined} aria-describedby={projectError ? "cert-req-project-error" : undefined} onChange={event => chooseProject(event.target.value)}>
+                <option value="">{t("cert.project.none")}</option>
+                {projectChoices.map(item => <option key={item} value={item}>{item}</option>)}
+              </select>
+            </div>
+            <button id="cert-req-project-new-button" type="button" aria-expanded={creatingProject} aria-controls={creatingProject ? "cert-req-project-new-box" : undefined} onClick={() => setCreatingProject(value => !value)}>{t("cert.project.new")}</button>
+          </div>
+          {projectError && <p id="cert-req-project-error" className="cert-field-error" role="alert">{projectError}</p>}
+          {projectStatus && <p className="cert-muted" role="status">{projectStatus}</p>}
+          {creatingProject && <div id="cert-req-project-new-box">
+            <NewProjectForm baseDir={folder} id="cert-req-project-new" returnFocusId="cert-req-project-new-button"
+              onCancel={() => setCreatingProject(false)}
+              onCreated={name => { setProjects(current => projectOptions(current, [name])); chooseProject(name); setCreatingProject(false); setProjectStatus(t("cert.project.created", { name })); reloadProjects(); }} />
+          </div>}
           {kind === "single" && <div className="cert-input">
             <label className="cert-check"><input type="checkbox" checked={includeWww} aria-describedby="cert-req-www-hint" onChange={event => setIncludeWww(event.target.checked)} />{t("cert.req.www")}</label>
             <p id="cert-req-www-hint" className="cert-muted cert-hint">{t("cert.req.wwwHint")}</p>
@@ -216,12 +346,16 @@ export function RequestSection({ folder, profiles, onProfilesChange, onChooseFol
               <label htmlFor="cert-req-profile">{t("cert.req.profile")}</label>
               <select id="cert-req-profile" value={selectedProfile} onChange={event => chooseProfile(event.target.value)}>
                 <option value="">{t("cert.req.profile.none")}</option>
-                {profiles.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}
+                {sortedProfiles.map(item => <option key={item.name} value={item.name}>{item.isDefault ? t("cert.req.profile.defaultOption", { name: item.name }) : item.name}</option>)}
               </select>
             </div>
             <button type="button" onClick={startSaveProfile}>{t("cert.req.profile.save")}</button>
+            <button type="button" disabled={!selectedProfile} aria-expanded={editingProfile} onClick={() => setEditingProfile(value => !value)}>{t("cert.req.profile.edit")}</button>
+            <button type="button" disabled={!selectedProfile} onClick={toggleDefault}>{selectedIsDefault ? t("cert.req.profile.unsetDefault") : t("cert.req.profile.default")}</button>
             <button type="button" disabled={!selectedProfile} onClick={deleteProfile}>{t("cert.req.profile.delete")}</button>
           </div>
+          {editingProfile && selectedProfile && <ProfileEditor key={selectedProfile} profile={profiles.find(item => item.name === selectedProfile)!} profiles={profiles} projects={projects} onSave={updateProfile}
+            onCancel={() => { setEditingProfile(false); document.getElementById("cert-req-profile")?.focus(); }} />}
           {savingProfile && <div className="cert-prompt">
             <div className="cert-input">
               <label htmlFor="cert-req-profile-name">{t("cert.req.profile.name")}</label>
@@ -262,7 +396,7 @@ export function RequestSection({ folder, profiles, onProfilesChange, onChooseFol
 
         {names.length > 0 && <div className="cert-notice cert-notice-info cert-preview">
           <p>{t("cert.req.preview.names", { names: names.join(", ") })}</p>
-          <p>{t("cert.req.preview.folder", { folder: requestFolderName(kind, domain, localDate()) })}</p>
+          <p>{t("cert.req.preview.folder", { folder: project ? `${project}${pathSeparator(folder)}${requestFolderName(kind, domain, localDate())}` : requestFolderName(kind, domain, localDate()) })}</p>
         </div>}
         <div className="cert-row">
           <button type="submit" className="cert-primary" disabled={busy} aria-busy={busy}>{busy ? t("cert.req.creating") : t("cert.req.create")}</button>

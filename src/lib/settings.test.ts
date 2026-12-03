@@ -282,6 +282,50 @@ describe("certificate organisation profiles setting", () => {
     const many = Array.from({ length: 80 }, (_, index) => ({ name: `P${index}`, organization: "O", locality: "", state: "", country: "" }));
     expect(normalizeSettings({ certOrgProfiles: many }).certOrgProfiles).toHaveLength(50);
   });
+  it("keeps at most one default profile, the first one", () => {
+    const result = normalizeSettings({ certOrgProfiles: [
+      { name: "A", isDefault: false }, { name: "B", isDefault: true }, { name: "C", isDefault: true }, { name: "D", isDefault: "yes" },
+    ] }).certOrgProfiles;
+    expect(result.map(item => item.isDefault === true)).toEqual([false, true, false, false]);
+    expect(result[0]).not.toHaveProperty("isDefault");
+  });
+  it("keeps a valid project link and drops an invalid one", () => {
+    const result = normalizeSettings({ certOrgProfiles: [
+      { name: "ok", project: " Kunde A " }, { name: "slash", project: "a/b" }, { name: "reserved", project: "CON" }, { name: "dot", project: "x." },
+      { name: "long", project: "x".repeat(65) }, { name: "number", project: 5 }, { name: "empty", project: "  " },
+    ] }).certOrgProfiles;
+    expect(result[0].project).toBe("Kunde A");
+    for (const item of result.slice(1)) expect(item).not.toHaveProperty("project");
+  });
+  it("round-trips default flag and project link through the shared file", () => {
+    const linked = { name: "Firma", organization: "Example", locality: "", state: "", country: "DE", isDefault: true, project: "Kunde A" };
+    expect(JSON.parse(serializeSettings({ ...defaultSettings, certOrgProfiles: [linked] })).certOrgProfiles).toEqual([linked]);
+  });
+});
+
+describe("certificate overview view setting", () => {
+  const custom = { sort: "expiry", direction: "desc", group: "project", onlyProblems: true } as const;
+  it("defaults to the attention order without grouping or filter", () => {
+    expect(defaultSettings.certOverviewView).toEqual({ sort: "attention", direction: "asc", group: "none", onlyProblems: false });
+    expect(normalizeSettings({}).certOverviewView).toEqual(defaultSettings.certOverviewView);
+  });
+  it("accepts valid values and replaces invalid parts one by one", () => {
+    expect(normalizeSettings({ certOverviewView: custom }).certOverviewView).toEqual(custom);
+    expect(normalizeSettings({ certOverviewView: { sort: "nope", direction: "up", group: 3, onlyProblems: "yes" } }).certOverviewView).toEqual(defaultSettings.certOverviewView);
+    expect(normalizeSettings({ certOverviewView: { ...custom, sort: "bogus" } }).certOverviewView).toEqual({ ...custom, sort: "attention" });
+    for (const certOverviewView of [null, "x", 5, [], true]) expect(normalizeSettings({ certOverviewView }).certOverviewView).toEqual(defaultSettings.certOverviewView);
+  });
+  it("stays per device: not written to the file, taken from the cache when loading", () => {
+    expect(JSON.parse(serializeSettings({ ...defaultSettings, certOverviewView: custom }))).not.toHaveProperty("certOverviewView");
+    const outcome = interpretLoaded('{"certOverviewView":{"sort":"domain"},"fontSize":20}', JSON.stringify({ certOverviewView: custom }));
+    expect(outcome.ok && outcome.settings).toMatchObject({ certOverviewView: custom, fontSize: 20 });
+    const without = interpretLoaded('{"certOverviewView":{"sort":"domain"}}', null);
+    expect(without.ok && without.settings.certOverviewView).toEqual(defaultSettings.certOverviewView);
+  });
+  it("always keeps the local view when merging", () => {
+    const base = normalizeSettings({});
+    expect(mergeSettings(base, { ...base, certOverviewView: custom }, { ...base, certOverviewView: { ...custom, sort: "domain" } }).certOverviewView).toEqual(custom);
+  });
 });
 
 it("uses Werklade icons for new installs and Standard for existing settings", () => {

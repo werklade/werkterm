@@ -74,9 +74,10 @@ export function CertificateTool({ source, settings, onSettingsChange, onClose }:
     </div>
     <div className="cert-body">
       <div id="cert-panel-overview" role="tabpanel" aria-labelledby="cert-tab-overview" hidden={tab !== "overview"}>
-        <CertificateOverview folder={folder}active={tab === "overview"} onChooseFolder={setFolder} onView={showInView} /></div>
+        <CertificateOverview folder={folder} active={tab === "overview"} onChooseFolder={setFolder} onView={showInView} view={settings.certOverviewView}
+          onViewChange={certOverviewView => changeSettings({ certOverviewView })} onCopy={copy} /></div>
       <div id="cert-panel-request" role="tabpanel" aria-labelledby="cert-tab-request" hidden={tab !== "request"}>
-        <RequestSection folder={folder}profiles={settings.certOrgProfiles} onProfilesChange={setProfiles} onChooseFolder={setFolder} onCopy={copy} onOverview={() => setTab("overview")} /></div>
+        <RequestSection folder={folder} active={tab === "request"} profiles={settings.certOrgProfiles} onProfilesChange={setProfiles} onChooseFolder={setFolder} onCopy={copy} onOverview={() => setTab("overview")} /></div>
       <div id="cert-panel-view" role="tabpanel" aria-labelledby="cert-tab-view" hidden={tab !== "view"}><ViewSection initial={source ?? null} request={viewRequest} onCopy={copy} /></div>
       <div id="cert-panel-server" role="tabpanel" aria-labelledby="cert-tab-server" hidden={tab !== "server"}><ServerSection onCopy={copy} /></div>
     </div>
