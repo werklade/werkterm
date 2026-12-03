@@ -56,6 +56,14 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   erzeugen, Serverkette abrufen; Grenzen gegen feindliche Dateien (KDF-, PKCS#12- und Größenbudget). Umsetzung
   Codex, mehrere Review-Runden Codex und code-reviewer eingearbeitet; Clippy, Rust- und Vitest-Tests grün. Offen:
   Praxistest in der App, 0600 unter Linux und ACL-Erhalt unter Windows.
+- #58 (Projektordner, Sortieren/Gruppieren/Filter, Profile ordnen, Ablaufliste): auf `feature/13-certs`
+  (3260887, 115a926, 2026-12-03). Umsetzung desktop-app-engineer/ui-designer, Reviews Codex und code-reviewer
+  eingearbeitet; Clippy Windows und Linux, 416 Rust- und 1372 Vitest-Tests grün. Bekannt: unter Linux merkt der
+  Watcher erst beim nächsten Abgleich, wenn ein Antragsordner durch Unterordner mit Antragsdateien zum Projekt wird.
+- Testbuild 1.5.3 (Branch test/1.5.3 = feature/13-certs bis 115a926 plus Versionscommit, Run 47150635124) am
+  2026-12-03 im Testkanal und in APT `test`, von außen geprüft; Pre-release `test-1.5.3` angelegt, #58 auf In review.
+  Löst 1.5.2 ab: `downloads/1.5.1` und `downloads/1.5.2` entfernen und sperren (Nutzer), Pre-release `test-1.5.2`
+  nach Rückfrage löschen.
 - #13 Umbau nach Rückmeldung zu 1.5.1 (95a2863, 2026-12-03): Antrag erzeugt Schlüssel und CSR zusammen (Einzeldomain,
   SAN, Wildcard; RSA 3072 Standard) in `<Hauptordner>/<domain>-<Datum>/`, Organisationsprofile, Übersicht mit
   Ordnerüberwachung (notify), Export PEM/Kette/DER/P7B/PFX. Windows-ACL nur Nutzer/SYSTEM/Administratoren.
@@ -256,6 +264,6 @@ Hier nur, was nicht öffentlich geführt wird:
   Icon-Änderung.
 
 ## Nächster Schritt
-- #13 auf `feature/13-certs` fertigstellen: Rückmeldung zum Testbuild 1.5.2, danach Merge nach `main`.
+- #13 auf `feature/13-certs` fertigstellen: Rückmeldung zum Testbuild 1.5.3 (#13, #58), danach Merge nach `main`.
 - Danach 2.0.0: #47 (RDP/VNC); #46 und #57 ohne Milestone im Backlog.
 - Release-Ablauf: `docs/release.md`.
