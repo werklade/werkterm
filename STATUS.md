@@ -56,6 +56,14 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   erzeugen, Serverkette abrufen; Grenzen gegen feindliche Dateien (KDF-, PKCS#12- und Größenbudget). Umsetzung
   Codex, mehrere Review-Runden Codex und code-reviewer eingearbeitet; Clippy, Rust- und Vitest-Tests grün. Offen:
   Praxistest in der App, 0600 unter Linux und ACL-Erhalt unter Windows.
+- #13 Umbau nach Rückmeldung zu 1.5.1 (95a2863, 2026-12-03): Antrag erzeugt Schlüssel und CSR zusammen (Einzeldomain,
+  SAN, Wildcard; RSA 3072 Standard) in `<Hauptordner>/<domain>-<Datum>/`, Organisationsprofile, Übersicht mit
+  Ordnerüberwachung (notify), Export PEM/Kette/DER/P7B/PFX. Windows-ACL nur Nutzer/SYSTEM/Administratoren.
+  Umsetzung Codex und desktop-app-engineer/ui-designer (Codex-Limit), Reviews Codex und code-reviewer eingearbeitet;
+  Clippy Windows und Linux, 403 Rust- und 1294 Vitest-Tests grün.
+- Testbuild 1.5.2 (Branch test/1.5.2 = feature/13-certs bis 95a2863 plus Versionscommit, Run 47117736142) am
+  2026-12-03 im Testkanal und in APT `test`, von außen geprüft; Pre-release `test-1.5.2` angelegt. Löst 1.5.1 ab:
+  `downloads/1.5.1` entfernen und sperren (Nutzer), Pre-release `test-1.5.1` nach Rückfrage löschen.
 - Testbuild 1.5.1 (Branch test/1.5.1 = feature/13-certs bis a968851 plus Versionscommit, Run 47097546226)
   am 2026-12-03 im Testkanal und in APT `test`, von außen geprüft (latest.json, SHA256SUMS, MSI); Pre-release
   `test-1.5.1` angelegt, #13 auf In review. Enthält #13.
@@ -248,6 +256,6 @@ Hier nur, was nicht öffentlich geführt wird:
   Icon-Änderung.
 
 ## Nächster Schritt
-- #13 auf `feature/13-certs` fertigstellen: Rückmeldung zum Testbuild 1.5.1, danach Merge nach `main`.
+- #13 auf `feature/13-certs` fertigstellen: Rückmeldung zum Testbuild 1.5.2, danach Merge nach `main`.
 - Danach 2.0.0: #47 (RDP/VNC); #46 und #57 ohne Milestone im Backlog.
 - Release-Ablauf: `docs/release.md`.
