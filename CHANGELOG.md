@@ -7,9 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- Tools > Certificates: a certificate tool with three areas (issue #13).
+- Tools > Certificates: a certificate tool with four areas (issue #13).
   - View: certificate, chain, CSR and PKCS#12 files (PEM, DER, `.p12`/`.pfx` with password, including the older 3DES and RC2-40 formats) with subject, issuer, alternative names, key usage, validity state with expiry warning (30 days), self-signed state and SHA-256/SHA-1 fingerprints. Private keys in a file are only noted, never shown. The file browser opens a local, WSL or remote file (also symbolic links such as Let's Encrypt `live` files) with "Open as certificate".
-  - Key and CSR: generate RSA 2048/3072/4096, ECDSA P-256/P-384 or Ed25519 keys, or load an existing key (PKCS#8, encrypted PKCS#8, PKCS#1, SEC1); save it as PKCS#8 PEM, optionally encrypted with PBKDF2-SHA256 and AES-256; create a CSR with subject and alternative names (DNS, IP, e-mail). Keys stay inside the app's backend and are never passed to the interface.
+  - Request: create key and CSR in one step for a single domain (optionally with the www name), several domains (SAN, up to 100 extra names) or a wildcard. Each request gets its own folder `<domain>-<date>` in a main folder you choose per device; the key (RSA 2048/3072/4096, ECDSA P-256/P-384, optionally encrypted with a passphrase) and the CSR are written there and the key never reaches the interface. Organisation data can be saved as named profiles that sync between devices.
+  - Overview: lists the request folders of the main folder with state (request pending, valid, expiring soon, expired, certificate does not match the key, certificate only), expiry date and remaining days, names and per-file errors; certificates placed in a folder are checked against the key. The list refreshes itself when files change. Each entry can be viewed, opened in the file manager or exported.
+  - Export: save a certificate as PEM, PEM with chain (fullchain), DER, PKCS#7 (PEM or DER) or PKCS#12 (.pfx with key and chain, protected by an export password); an existing file is only replaced after confirmation.
   - Check server: fetch the certificate chain a TLS server sends for a host and port you choose, with TLS version, cipher suite and whether the name matches. Nothing is checked against trusted roots; the chain is shown even when the handshake fails afterwards.
   - Hostile files are bounded: key and PKCS#12 parameters that would take excessive time or memory are refused before decrypting, files are limited to 4 MiB, and the server check stops after 20 s.
 

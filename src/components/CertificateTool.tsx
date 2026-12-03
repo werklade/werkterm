@@ -5,44 +5,60 @@ import { errorText } from "../lib/backendError";
 import { fetchChain, fetchHostError, openCertView, parsePort, sourceLabel, type CertSource, type CertView, type FetchResult } from "../lib/certs";
 import { useT, type TextKey } from "../i18n";
 import { CertViewResult, FetchResultView } from "./CertificateCard";
-import { KeyAndCsrSection } from "./CertificateKeyTool";
+import { RequestSection } from "./CertificateRequest";
+import { CertificateOverview } from "./CertificateOverview";
 import { PasswordField } from "./PasswordField";
 import { useModal } from "./useModal";
+import type { CertOrgProfile, Settings } from "../lib/settings";
 import "./CertificateTool.css";
 
-type Tab = "view" | "key" | "server";
+type Tab = "overview" | "request" | "view" | "server";
 const tabs: { id: Tab; label: TextKey }[] = [
-  { id: "view", label: "cert.tab.view" }, { id: "key", label: "cert.tab.key" }, { id: "server", label: "cert.tab.server" },
+  { id: "overview", label: "cert.tab.overview" }, { id: "request", label: "cert.tab.request" }, { id: "view", label: "cert.tab.view" }, { id: "server", label: "cert.tab.server" },
 ];
 const certificateExtensions = ["pem", "crt", "cer", "der", "p12", "pfx", "csr", "req"];
 
-/** Certificate tool: view files, create key and request, inspect a server's chain. `source` opens the view section on that file. */
-export function CertificateTool({ source, onClose }: { source?: CertSource | null; onClose(): void }) {
+/**
+ * Certificate tool: overview of the main folder, request creation, file view, server check.
+ * `source` (from the file browser) opens the view tab on that file; otherwise the overview is shown.
+ */
+export function CertificateTool({ source, settings, onSettingsChange, onClose }: { source?: CertSource | null; settings: Settings; onSettingsChange(settings: Settings): void; onClose(): void }) {
   const t = useT();
   const dialog = useModal();
-  const [tab, setTab] = useState<Tab>("view");
-  const [keyVisited, setKeyVisited] = useState(false);
+  const initialTab: Tab = source ? "view" : "overview";
+  const [tab, setTab] = useState<Tab>(initialTab);
+  const [viewRequest, setViewRequest] = useState<{ source: CertSource; nonce: number } | null>(null);
   const [status, setStatus] = useState("");
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const changeSettings = (patch: Partial<Settings>) => onSettingsChange({ ...settingsRef.current, ...patch });
+  const setProfiles = (certOrgProfiles: CertOrgProfile[]) => changeSettings({ certOrgProfiles });
+  const setFolder = (certStoreFolder: string) => changeSettings({ certStoreFolder: certStoreFolder.trim() });
+  // The stored value may carry spaces typed in the settings dialog; the tool always works with the trimmed path.
+  const folder = settings.certStoreFolder.trim();
+  const showInView = (next: CertSource) => { setViewRequest(current => ({ source: next, nonce: (current?.nonce ?? 0) + 1 })); setTab("view"); };
   const mounted = useRef(true);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; clearTimeout(copyTimer.current); };
   }, []);
-  const copy = async (value: string) => {
+  const copy = async (value: string): Promise<boolean> => {
     try {
       await writeClipboardText(value);
-      if (!mounted.current) return;
+      if (!mounted.current) return false;
       clearTimeout(copyTimer.current);
       setStatus(t("tool.copied"));
       copyTimer.current = setTimeout(() => setStatus(""), 3000);
+      return true;
     } catch {
-      if (!mounted.current) return;
+      if (!mounted.current) return false;
       clearTimeout(copyTimer.current);
       setStatus(t("clipboard.unavailable"));
+      return false;
     }
   };
-  const choose = (next: Tab) => { setTab(next); if (next === "key") setKeyVisited(true); };
+  const choose = (next: Tab) => setTab(next);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
     if (!step && event.key !== "Home" && event.key !== "End") return;
@@ -54,11 +70,14 @@ export function CertificateTool({ source, onClose }: { source?: CertSource | nul
   return <dialog ref={dialog} className="ssh-dialog tool-dialog cert-dialog" aria-modal="true" aria-labelledby="cert-title" onCancel={event => { event.preventDefault(); onClose(); }}>
     <h2 id="cert-title">{t("menu.tools.certificates")}</h2>
     <div className="cert-tabs" role="tablist" aria-label={t("cert.tabs.label")} onKeyDown={onKeyDown}>
-      {tabs.map(item => <button key={item.id} id={`cert-tab-${item.id}`} type="button" role="tab" aria-selected={tab === item.id} aria-controls={`cert-panel-${item.id}`} tabIndex={tab === item.id ? 0 : -1} data-autofocus={item.id === "view" ? "" : undefined} onClick={() => choose(item.id)}>{t(item.label)}</button>)}
+      {tabs.map(item => <button key={item.id} id={`cert-tab-${item.id}`} type="button" role="tab" aria-selected={tab === item.id} aria-controls={`cert-panel-${item.id}`} tabIndex={tab === item.id ? 0 : -1} data-autofocus={item.id === initialTab ? "" : undefined} onClick={() => choose(item.id)}>{t(item.label)}</button>)}
     </div>
     <div className="cert-body">
-      <div id="cert-panel-view" role="tabpanel" aria-labelledby="cert-tab-view" hidden={tab !== "view"}><ViewSection initial={source ?? null} onCopy={copy} /></div>
-      <div id="cert-panel-key" role="tabpanel" aria-labelledby="cert-tab-key" hidden={tab !== "key"}>{keyVisited && <KeyAndCsrSection onCopy={copy} />}</div>
+      <div id="cert-panel-overview" role="tabpanel" aria-labelledby="cert-tab-overview" hidden={tab !== "overview"}>
+        <CertificateOverview folder={folder}active={tab === "overview"} onChooseFolder={setFolder} onView={showInView} /></div>
+      <div id="cert-panel-request" role="tabpanel" aria-labelledby="cert-tab-request" hidden={tab !== "request"}>
+        <RequestSection folder={folder}profiles={settings.certOrgProfiles} onProfilesChange={setProfiles} onChooseFolder={setFolder} onCopy={copy} onOverview={() => setTab("overview")} /></div>
+      <div id="cert-panel-view" role="tabpanel" aria-labelledby="cert-tab-view" hidden={tab !== "view"}><ViewSection initial={source ?? null} request={viewRequest} onCopy={copy} /></div>
       <div id="cert-panel-server" role="tabpanel" aria-labelledby="cert-tab-server" hidden={tab !== "server"}><ServerSection onCopy={copy} /></div>
     </div>
     {status && <p role="status">{status}</p>}
@@ -66,7 +85,7 @@ export function CertificateTool({ source, onClose }: { source?: CertSource | nul
   </dialog>;
 }
 
-function ViewSection({ initial, onCopy }: { initial: CertSource | null; onCopy(value: string): void }) {
+function ViewSection({ initial, request: external, onCopy }: { initial: CertSource | null; request: { source: CertSource; nonce: number } | null; onCopy(value: string): void }) {
   const t = useT();
   const mounted = useRef(true);
   const request = useRef(0);
@@ -95,6 +114,8 @@ function ViewSection({ initial, onCopy }: { initial: CertSource | null; onCopy(v
     return () => { mounted.current = false; };
   }, []);
   useEffect(() => { if (prompt) passwordInput.current?.focus(); }, [prompt]);
+  // A file chosen in the overview (the first render is covered by `initial`).
+  useEffect(() => { if (external) void run(external.source); }, [external?.nonce]);
 
   const chooseFile = async () => {
     try {

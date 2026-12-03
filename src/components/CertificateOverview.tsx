@@ -1,0 +1,259 @@
+import { useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { save } from "@tauri-apps/plugin-dialog";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { errorText } from "../lib/backendError";
+import {
+  createLatestGuard, entryState, entryViewSource, finishAttempt, exportErrorText, exportExtension, exportFileName, exportPassphraseProblem, EXPORT_FORMATS, exportWithOverwrite, formatDate, joinPath,
+  listStore, sortEntries, STORE_CHANGED_EVENT, unwatchStore, watchStore, type CertSource, type ExportFormat, type StoreEntry, type StoreList,
+} from "../lib/certs";
+import { tp, useT, type TextKey } from "../i18n";
+import { Badge } from "./CertificateCard";
+import { CertGuide, CertSetupPanel, chooseCertFolder } from "./CertificateSetup";
+import { PasswordField } from "./PasswordField";
+import { useModal } from "./useModal";
+import "./CertificateTool.css";
+
+function CertOverwriteDialog({ onAnswer }: { onAnswer(answer: boolean): void }) {
+  const t = useT();
+  const dialog = useModal();
+  return <dialog ref={dialog} className="ssh-dialog" aria-modal="true" aria-labelledby="cert-overwrite-title" onCancel={event => { event.preventDefault(); event.stopPropagation(); onAnswer(false); }}>
+    <h2 id="cert-overwrite-title">{t("cert.overwrite.title")}</h2>
+    <p>{t("cert.overwrite.text")}</p>
+    <div className="dialog-actions"><button autoFocus data-autofocus onClick={() => onAnswer(false)}>{t("common.cancel")}</button><button onClick={() => onAnswer(true)}>{t("keygen.overwrite.confirm")}</button></div>
+  </dialog>;
+}
+
+const formatKey = (format: ExportFormat) => `cert.export.format.${format}` as TextKey;
+type ExportErrors = Partial<Record<"pfx" | "repeat" | "key" | "general", string>>;
+const exportFocus = { pfx: "cert-export-pfx", repeat: "cert-export-pfx-repeat", key: "cert-export-key" } as const;
+
+/** Inner dialog: choose a format, then a target file. Escape closes only this dialog. */
+export function ExportDialog({ entry, onClose }: { entry: StoreEntry; onClose(): void }) {
+  const t = useT();
+  const dialog = useModal();
+  const mounted = useRef(true);
+  const inFlight = useRef(false);
+  const focusId = useRef<string | null>(null);
+  const overwriteAnswer = useRef<((answer: boolean) => void) | null>(null);
+  const [format, setFormat] = useState<ExportFormat>("pem");
+  const [pfxPassword, setPfxPassword] = useState("");
+  const [pfxRepeat, setPfxRepeat] = useState("");
+  const [keyPass, setKeyPass] = useState("");
+  const [visible, setVisible] = useState({ pfx: false, repeat: false, key: false });
+  const [errors, setErrors] = useState<ExportErrors>({});
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState("");
+  const [overwriteOpen, setOverwriteOpen] = useState(false);
+  const [needKey, setNeedKey] = useState(false);
+  const showKey = format === "pfx" && (!!entry.key?.encrypted || needKey);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; overwriteAnswer.current?.(false); overwriteAnswer.current = null; };
+  }, []);
+  useEffect(() => {
+    const id = focusId.current;
+    if (!id) return;
+    focusId.current = null;
+    document.getElementById(id)?.focus();
+  }, [errors]);
+
+  const ask = () => new Promise<boolean>(resolve => { overwriteAnswer.current = resolve; setOverwriteOpen(true); });
+  const run = async () => {
+    const certificate = entry.certificate;
+    if (busy || inFlight.current || !certificate) return;
+    const next: ExportErrors = {};
+    if (format === "pfx") {
+      if (!pfxPassword) next.pfx = t("cert.export.pfxRequired");
+      else if (pfxPassword !== pfxRepeat) next.repeat = t("keygen.mismatch");
+      if (showKey && !keyPass) next.key = t("cert.export.keyRequired");
+    }
+    const first = (["pfx", "repeat", "key"] as const).find(field => next[field]);
+    if (first) { focusId.current = exportFocus[first]; setErrors(next); return; }
+    inFlight.current = true;
+    setBusy(true); setErrors({}); setDone("");
+    try {
+      // Passwords never outlive an attempt, successful or not.
+      await finishAttempt(async () => {
+        const target = await save({
+          title: t("cert.export.saveTitle"), defaultPath: joinPath(entry.path, exportFileName(entry.domain, format)),
+          filters: [{ name: t(formatKey(format)), extensions: [exportExtension(format)] }],
+        });
+        if (!target || !mounted.current) return;
+        const result = await exportWithOverwrite({
+          folder: entry.path, certFile: certificate.file, format, target,
+          keyPassphrase: format === "pfx" && keyPass ? keyPass : null, pfxPassword: format === "pfx" ? pfxPassword : null,
+        }, ask);
+        if (result && mounted.current) setDone(result.path);
+      }, () => { if (mounted.current) { setPfxPassword(""); setPfxRepeat(""); setKeyPass(""); } });
+    } catch (reason: unknown) {
+      if (!mounted.current) return;
+      const problem = exportPassphraseProblem(reason);
+      if (problem && format === "pfx") {
+        // The key may be encrypted although the folder listing said otherwise: show the field now.
+        setNeedKey(true); focusId.current = exportFocus.key;
+        setErrors({ key: problem === "wrong" ? t("cert.export.passphraseWrong") : t("cert.export.keyRequired") });
+      } else setErrors({ general: problem ? errorText(reason) : exportErrorText(reason) });
+    } finally {
+      inFlight.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  };
+  const toggle = (field: keyof typeof visible) => setVisible(current => ({ ...current, [field]: !current[field] }));
+  return <dialog ref={dialog} className="ssh-dialog cert-export-dialog" aria-modal="true" aria-labelledby="cert-export-title"
+    onCancel={event => { event.preventDefault(); event.stopPropagation(); if (!busy) onClose(); }}>
+    <form className="cert-section" noValidate onSubmit={event => { event.preventDefault(); void run(); }}>
+      <h2 id="cert-export-title">{t("cert.export.title", { name: entry.domain })}</h2>
+      <div className="cert-input">
+        <label htmlFor="cert-export-format">{t("cert.export.format")}</label>
+        <select id="cert-export-format" data-autofocus="" value={format} disabled={busy} onChange={event => { setFormat(event.target.value as ExportFormat); setErrors({}); setDone(""); }}>
+          {EXPORT_FORMATS.map(item => <option key={item} value={item} disabled={item === "pfx" && !entry.key}>{t(formatKey(item))}</option>)}
+        </select>
+        {!entry.key && <p className="cert-muted cert-hint">{t("cert.export.noKey")}</p>}
+      </div>
+      {format === "pfx" && <>
+        <p className="cert-muted cert-hint">{t("cert.export.pfxHint")}</p>
+        <div className="cert-row">
+          <label>{t("cert.export.pfxPassword")}<PasswordField id={exportFocus.pfx} disabled={busy} autoComplete="new-password" value={pfxPassword} visible={visible.pfx} aria-invalid={errors.pfx ? true : undefined} aria-describedby={errors.pfx ? "cert-export-pfx-error" : undefined}
+            onToggle={() => toggle("pfx")} onChange={event => { setPfxPassword(event.target.value); setErrors(({ pfx: _a, repeat: _b, ...rest }) => rest); }} /></label>
+          <label>{t("cert.export.pfxRepeat")}<PasswordField id={exportFocus.repeat} disabled={busy} autoComplete="new-password" value={pfxRepeat} visible={visible.repeat} aria-invalid={errors.repeat ? true : undefined} aria-describedby={errors.repeat ? "cert-export-repeat-error" : undefined}
+            onToggle={() => toggle("repeat")} onChange={event => { setPfxRepeat(event.target.value); setErrors(({ repeat: _a, ...rest }) => rest); }} /></label>
+        </div>
+        {errors.pfx && <p id="cert-export-pfx-error" className="cert-field-error" role="alert">{errors.pfx}</p>}
+        {errors.repeat && <p id="cert-export-repeat-error" className="cert-field-error" role="alert">{errors.repeat}</p>}
+        {showKey && <div className="cert-input">
+          <label htmlFor={exportFocus.key}>{t("cert.export.keyPassphrase")}</label>
+          <PasswordField id={exportFocus.key} disabled={busy} autoComplete="off" value={keyPass} visible={visible.key} aria-invalid={errors.key ? true : undefined} aria-describedby={errors.key ? "cert-export-key-error" : undefined}
+            onToggle={() => toggle("key")} onChange={event => { setKeyPass(event.target.value); setErrors(({ key: _a, ...rest }) => rest); }} />
+          {errors.key && <p id="cert-export-key-error" className="cert-field-error" role="alert">{errors.key}</p>}
+        </div>}
+      </>}
+      {errors.general && <p className="cert-notice cert-notice-bad" role="alert">{errors.general}</p>}
+      {done && <p className="cert-notice cert-notice-info" role="status">{t("cert.export.done", { path: done })}</p>}
+      <div className="dialog-actions">
+        <button type="button" disabled={busy} onClick={onClose}>{done ? t("common.close") : t("common.cancel")}</button>
+        <button type="submit" className="cert-primary" disabled={busy || !entry.certificate} aria-busy={busy}>{t("cert.export.run")}</button>
+      </div>
+    </form>
+    {overwriteOpen && <CertOverwriteDialog onAnswer={answer => { setOverwriteOpen(false); overwriteAnswer.current?.(answer); overwriteAnswer.current = null; }} />}
+  </dialog>;
+}
+
+/** One store folder: state badge, validity, names, key and file errors, with the entry actions. */
+export function EntryCard({ entry, now, onView, onReveal, onExport }: { entry: StoreEntry; now: number; onView(): void; onReveal(): void; onExport(): void }) {
+  const t = useT();
+  const state = entryState(entry, now);
+  const certificate = entry.certificate;
+  const names = certificate?.names ?? entry.csr?.names ?? [];
+  const keyText = [entry.csr?.keyDescription, entry.key ? (entry.key.encrypted ? t("cert.overview.key.encrypted") : t("cert.overview.key.plain")) : t("cert.overview.key.missing")].filter(Boolean).join(", ");
+  const days = state.daysLeft;
+  const remaining = certificate && days !== null ? (days < 0 ? tp("cert.overview.daysAgo", Math.max(1, -days)) : days === 0 ? t("cert.overview.expiresToday") : tp("cert.overview.daysLeft", days)) : "";
+  return <article className="cert-card" aria-label={entry.domain}>
+    <header className="cert-card-head">
+      <div className="cert-card-title">
+        <h3>{entry.domain}</h3>
+        <span className="cert-muted cert-mono">{entry.created ? `${entry.folderName} · ${entry.created}` : entry.folderName}</span>
+      </div>
+      <Badge tone={state.tone}>{t(`cert.state.${state.kind}` as TextKey)}</Badge>
+    </header>
+    <dl className="cert-fields">
+      {certificate && <div className="cert-field"><dt>{t("cert.overview.validUntil")}</dt><dd>{`${formatDate(certificate.notAfter)} (${remaining})`}</dd></div>}
+      {certificate && <div className="cert-field"><dt>{t("cert.field.issuer")}</dt><dd>{certificate.issuer || "–"}</dd></div>}
+      <div className="cert-field"><dt>{t("cert.overview.key")}</dt><dd>{keyText}</dd></div>
+      <div className="cert-field cert-field-wide"><dt>{t("cert.req.result.names")}</dt><dd>{names.length ? <ul className="cert-sans">{names.map(name => <li key={name}>{name}</li>)}</ul> : "–"}</dd></div>
+    </dl>
+    {state.kind === "mismatch" && <p className="cert-notice cert-notice-bad">{t("cert.overview.mismatchNote")}</p>}
+    {entry.errors.length > 0 && <div className="cert-notice cert-notice-warn"><ul className="cert-store-errors">{entry.errors.map((item, index) => <li key={index}>{`${item.file}: ${errorText(item.code)}`}</li>)}</ul></div>}
+    <div className="cert-row cert-store-actions">
+      <button type="button" disabled={!entryViewSource(entry)} onClick={onView}>{t("cert.tab.view")}</button>
+      <button type="button" onClick={onReveal}>{t("cert.overview.openFolder")}</button>
+      <button type="button" disabled={!certificate} onClick={onExport}>{t("cert.overview.export")}</button>
+    </div>
+  </article>;
+}
+
+export interface OverviewProps {
+  folder: string;
+  /** True while the tab is shown; the list is reloaded each time it becomes active. */
+  active: boolean;
+  onChooseFolder(path: string): void;
+  onView(source: CertSource): void;
+}
+
+/** Übersicht: all request folders of the main folder with state, expiry and actions. */
+export function CertificateOverview({ folder, active, onChooseFolder, onView }: OverviewProps) {
+  const t = useT();
+  const mounted = useRef(true);
+  const [guard] = useState(createLatestGuard);
+  const [list, setList] = useState<StoreList | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
+  const [guide, setGuide] = useState(false);
+  const [exporting, setExporting] = useState<StoreEntry | null>(null);
+
+  const load = async () => {
+    if (!folder) return;
+    const current = guard.next();
+    setLoading(true); setError("");
+    try {
+      const value = await listStore(folder);
+      if (!mounted.current || !guard.isCurrent(current)) return;
+      setList(value); setNow(Math.floor(Date.now() / 1000));
+    } catch (reason: unknown) {
+      if (mounted.current && guard.isCurrent(current)) setError(errorText(reason));
+    } finally { if (mounted.current && guard.isCurrent(current)) setLoading(false); }
+  };
+  const loadRef = useRef(load);
+  loadRef.current = load;
+
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  // A new folder drops everything of the old one; answers of requests still in flight are ignored from now on.
+  useEffect(() => { guard.invalidate(); setList(null); setLoading(false); setError(""); }, [folder]);
+  useEffect(() => { if (folder && active) void loadRef.current(); }, [folder, active]);
+  useEffect(() => {
+    if (!folder) return;
+    let disposed = false;
+    // The payload is the folder the watcher was started with; events of another folder are not ours.
+    const subscription = listen<string>(STORE_CHANGED_EVENT, event => { if (!disposed && event.payload === folder) void loadRef.current(); });
+    void watchStore(folder).catch((reason: unknown) => { if (!disposed && mounted.current) setError(errorText(reason)); });
+    return () => {
+      disposed = true;
+      void subscription.then(unlisten => unlisten()).catch(() => undefined);
+      void unwatchStore().catch(() => undefined);
+    };
+  }, [folder]);
+
+  const changeFolder = async () => {
+    try {
+      const path = await chooseCertFolder(t("cert.setup.dialogTitle"), folder);
+      if (path && mounted.current) onChooseFolder(path);
+    } catch (reason: unknown) { if (mounted.current) setError(errorText(reason)); }
+  };
+  const reveal = (entry: StoreEntry) => {
+    const file = entry.certificate?.file ?? entry.csr?.file ?? entry.key?.file;
+    void revealItemInDir(file ? joinPath(entry.path, file) : entry.path).catch((reason: unknown) => { if (mounted.current) setError(errorText(reason)); });
+  };
+
+  if (!folder) return <div className="cert-section"><CertSetupPanel onChosen={onChooseFolder} /></div>;
+  const entries = list ? sortEntries(list.entries, now) : [];
+  return <div className="cert-section">
+    <div className="cert-row cert-store-head">
+      <span className="cert-muted cert-source">{t("cert.overview.folder", { path: folder })}</span>
+      <button type="button" className="cert-small-button" onClick={() => void changeFolder()}>{t("cert.overview.change")}</button>
+      <button type="button" className="cert-small-button" disabled={loading} onClick={() => void load()}>{t("app.refresh")}</button>
+      <button type="button" className="cert-small-button" aria-expanded={guide} aria-controls="cert-overview-guide" onClick={() => setGuide(value => !value)}>{t("cert.overview.guide")}</button>
+    </div>
+    {guide && <CertGuide id="cert-overview-guide" />}
+    {loading && <p role="status" className="cert-muted">{t("app.loading")}</p>}
+    {error && <p className="cert-notice cert-notice-bad" role="alert">{error}</p>}
+    {list?.truncated && <p className="cert-notice cert-notice-warn" role="status">{t("cert.overview.truncated")}</p>}
+    {list && entries.length === 0 && !error && <><p className="cert-muted">{t("cert.overview.empty")}</p>{!guide && <CertGuide />}</>}
+    {entries.length > 0 && <ul className="cert-store-list">{entries.map(entry => <li key={entry.folderName}>
+      <EntryCard entry={entry} now={now} onReveal={() => reveal(entry)} onExport={() => setExporting(entry)}
+        onView={() => { const source = entryViewSource(entry); if (source) onView(source); }} />
+    </li>)}</ul>}
+    {exporting && <ExportDialog entry={exporting} onClose={() => setExporting(null)} />}
+  </div>;
+}

@@ -3,7 +3,7 @@ import { tp, useT, type TextKey } from "../i18n";
 import { commonName, formatDateTime, handshakeText, hostMatchTone, statusBadge, type CertInfo, type CertView, type CsrView, type FetchResult, type Tone } from "../lib/certs";
 import "./CertificateTool.css";
 
-export function Badge({ tone, children }: { tone: Tone; children: ReactNode }) {
+export function Badge({ tone, children }: { tone: Tone | "neutral"; children: ReactNode }) {
   return <span className={`cert-badge cert-badge-${tone}`}>{children}</span>;
 }
 

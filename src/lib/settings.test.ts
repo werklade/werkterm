@@ -229,6 +229,61 @@ describe("language setting", () => {
   });
 });
 
+describe("certificate store folder setting", () => {
+  it("defaults to empty and accepts only strings", () => {
+    expect(defaultSettings.certStoreFolder).toBe("");
+    expect(normalizeSettings({}).certStoreFolder).toBe("");
+    // Not trimmed: a controlled input would lose typed spaces. Consumers trim.
+    expect(normalizeSettings({ certStoreFolder: " D:/Certs " }).certStoreFolder).toBe(" D:/Certs ");
+    expect(normalizeSettings({ certStoreFolder: "x".repeat(2000) }).certStoreFolder).toHaveLength(1024);
+    for (const certStoreFolder of [1, null, true, {}, ["x"]]) expect(normalizeSettings({ certStoreFolder }).certStoreFolder).toBe("");
+  });
+  it("stays per device: not written to the file, taken from the cache when loading", () => {
+    expect(JSON.parse(serializeSettings({ ...defaultSettings, certStoreFolder: "D:/Certs" }))).not.toHaveProperty("certStoreFolder");
+    const outcome = interpretLoaded('{"certStoreFolder":"/other","fontSize":20}', '{"certStoreFolder":"/mine"}');
+    expect(outcome.ok && outcome.settings).toMatchObject({ certStoreFolder: "/mine", fontSize: 20 });
+    const without = interpretLoaded('{"certStoreFolder":"/other"}', null);
+    expect(without.ok && without.settings.certStoreFolder).toBe("");
+  });
+  it("always keeps the local folder when merging", () => {
+    const base = normalizeSettings({});
+    expect(mergeSettings(base, { ...base, certStoreFolder: "/mine" }, { ...base, certStoreFolder: "/theirs" }).certStoreFolder).toBe("/mine");
+  });
+});
+
+describe("certificate organisation profiles setting", () => {
+  const profile = { name: "Firma", organization: "Example GmbH", locality: "Berlin", state: "Berlin", country: "DE" };
+  it("defaults to an empty list and is synced", () => {
+    expect(defaultSettings.certOrgProfiles).toEqual([]);
+    expect(normalizeSettings({ certOrgProfiles: "x" }).certOrgProfiles).toEqual([]);
+    expect(JSON.parse(serializeSettings({ ...defaultSettings, certOrgProfiles: [profile] })).certOrgProfiles).toEqual([profile]);
+  });
+  it("trims, limits and drops malformed entries", () => {
+    const long = "x".repeat(200);
+    const result = normalizeSettings({ certOrgProfiles: [
+      { name: "  Firma  ", organization: " Example ", locality: 5, state: null, country: "de-extra" },
+      { name: "firma", organization: "duplicate" }, { name: "  " }, "text", null, [], { organization: "no name" },
+      { name: long, organization: long },
+    ] }).certOrgProfiles;
+    expect(result).toHaveLength(2);
+    expect(result[0]).toEqual({ name: "Firma", organization: "Example", locality: "", state: "", country: "" });
+    expect(result[1].name).toHaveLength(64);
+    expect(result[1].organization).toHaveLength(64);
+  });
+  it("keeps only two-letter country codes, uppercased", () => {
+    const countries = ["de", " at ", "D", "DEU", "1A", "ü€", ""].map((country, index) => ({ name: `P${index}`, country }));
+    expect(normalizeSettings({ certOrgProfiles: countries }).certOrgProfiles.map(item => item.country)).toEqual(["DE", "AT", "", "", "", "", ""]);
+  });
+  it("strips control characters from every field", () => {
+    const [item] = normalizeSettings({ certOrgProfiles: [{ name: "Fir\nma\u0000", organization: "Ex\r\nample\u007f", locality: "Ber\tlin", state: "\u001bState", country: "D\nE" }] }).certOrgProfiles;
+    expect(item).toEqual({ name: "Firma", organization: "Example", locality: "Berlin", state: "State", country: "DE" });
+  });
+  it("keeps at most 50 profiles", () => {
+    const many = Array.from({ length: 80 }, (_, index) => ({ name: `P${index}`, organization: "O", locality: "", state: "", country: "" }));
+    expect(normalizeSettings({ certOrgProfiles: many }).certOrgProfiles).toHaveLength(50);
+  });
+});
+
 it("uses Werklade icons for new installs and Standard for existing settings", () => {
   expect(normalizeSettings(null).iconSet).toBe("Werklade");
   expect(normalizeSettings({}).iconSet).toBe("Standard");

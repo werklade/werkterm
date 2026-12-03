@@ -1,15 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
-import type { CertInfo, CertView, FetchResult, SanRow } from "../lib/certs";
+import type { CertInfo, CertView, FetchResult, StoreEntry } from "../lib/certs";
 import type { DirEntry } from "../lib/fs";
+import { defaultSettings } from "../lib/settings";
 import { BrowserContextMenu } from "./BrowserContextMenu";
 import { CertificateCard, CertViewResult, FetchResultView, StatusBadge } from "./CertificateCard";
 import { CertificateTool } from "./CertificateTool";
-import { SanEditor } from "./CertificateKeyTool";
+import { RequestSection } from "./CertificateRequest";
+import { EntryCard, ExportDialog } from "./CertificateOverview";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
 vi.mock("@tauri-apps/api/path", () => ({ join: vi.fn() }));
 afterEach(() => vi.unstubAllGlobals());
 
@@ -117,29 +121,140 @@ describe("server check result", () => {
   });
 });
 
-describe("SAN editor", () => {
-  const rows = (count: number): SanRow[] => Array.from({ length: count }, (_, index) => ({ kind: "dns", value: `host${index}.example.com` }));
-  it("lists rows with a remove button each", () => {
-    const html = render(<SanEditor rows={rows(2)} onChange={noop} />);
-    expect(html).toContain("host0.example.com");
-    expect(html).toContain('aria-label="host1.example.com entfernen"');
+describe("first setup", () => {
+  it("shows the setup panel with the guide in the overview and the request tab while no folder is set", () => {
+    const html = render(<CertificateTool settings={defaultSettings} onSettingsChange={noop} onClose={noop} />);
+    expect(html.match(/Hauptordner für Zertifikate festlegen/g)).toHaveLength(2);
+    expect(html.match(/role="note"/g)).toHaveLength(2);
+    expect(html).toContain("&lt;domain&gt;-&lt;Datum&gt;");
+    expect(html).toContain(".crt, .cer, .pem");
+    expect(html).toContain("Ordner wählen…");
+    expect(html).not.toContain("cert-req-domain");
   });
-  it("shows the empty state and no limit hint", () => {
-    const html = render(<SanEditor rows={[]} onChange={noop} />);
-    expect(html).toContain("Keine Einträge.");
-    expect(html).not.toContain("Höchstens");
+  it("lists the tabs in order with the overview selected first", () => {
+    const html = render(<CertificateTool settings={defaultSettings} onSettingsChange={noop} onClose={noop} />);
+    const positions = ["Übersicht", "Antrag", "Ansehen", "Server prüfen"].map(label => html.indexOf(`>${label}</button>`));
+    expect(positions.every(position => position > 0)).toBe(true);
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+    expect(html).toMatch(/id="cert-tab-overview"[^>]*aria-selected="true"/);
+    expect(html).toMatch(/id="cert-tab-view"[^>]*aria-selected="false"/);
   });
-  it("blocks adding at the limit of 100 entries", () => {
-    expect(render(<SanEditor rows={rows(99)} onChange={noop} />)).not.toContain("Höchstens 100 Einträge.");
-    const html = render(<SanEditor rows={rows(100)} onChange={noop} />);
-    expect(html).toContain("Höchstens 100 Einträge.");
-    expect(html).toMatch(/<input id="cert-san-value"[^>]*disabled=""/);
+  it("opens the view tab when a file is passed in", () => {
+    const html = render(<CertificateTool source={{ kind: "file", path: "/a.pem" }} settings={defaultSettings} onSettingsChange={noop} onClose={noop} />);
+    expect(html).toMatch(/id="cert-tab-view"[^>]*aria-selected="true"/);
   });
-  it("marks the error and the rows of the rejected kind", () => {
-    const html = render(<SanEditor rows={[...rows(1), { kind: "ip", value: "10.0.0.1" }]} onChange={noop} error="Mindestens ein DNS-Name ist ungültig." invalidKinds={["dns"]} />);
-    expect(html).toContain('aria-invalid="true"');
-    expect(html).toContain("Mindestens ein DNS-Name ist ungültig.");
-    expect(html.match(/cert-san-invalid/g)).toHaveLength(1);
+});
+
+describe("request form", () => {
+  const form = (profiles = [] as { name: string; organization: string; locality: string; state: string; country: string }[]) =>
+    render(<RequestSection folder="/certs" profiles={profiles} onProfilesChange={noop} onChooseFolder={noop} onCopy={async () => true} onOverview={noop} />);
+  it("starts with a single domain, www included and RSA 3072 selected", () => {
+    const html = form();
+    expect(html).toMatch(/<input(?=[^>]*value="single")(?=[^>]*checked="")[^>]*>/);
+    expect(html).not.toMatch(/<input(?=[^>]*value="multi")(?=[^>]*checked="")[^>]*>/);
+    expect(html).toMatch(/<input(?=[^>]*type="checkbox")(?=[^>]*checked="")[^>]*>/);
+    expect(html).toMatch(/<option[^>]*selected=""[^>]*>RSA 3072 \(empfohlen\)<\/option>/);
+    for (const text of ["Einzeldomain", "Mehrere Domains (SAN)", "Wildcard", "www-Variante einschließen", "z. B. PositiveSSL", "RSA 2048", "RSA 4096", "ECDSA P-256", "ECDSA P-384", "Profil speichern", "Profil löschen", "Hauptordner: /certs"]) expect(html).toContain(text);
+    expect(html).toContain("ignoriert die CA die Angaben zur Organisation");
+  });
+  it("has exactly one orange primary button and labelled fields", () => {
+    const html = form();
+    expect(html.match(/cert-primary/g)).toHaveLength(1);
+    expect(html).toMatch(/<button type="submit" class="cert-primary"[^>]*>Antrag erstellen<\/button>/);
+    expect(html).toContain('for="cert-req-domain"');
+    expect(html).toContain('for="cert-req-key"');
+    expect(html).toContain('id="cert-req-passphrase"');
+    expect(html).toContain('type="password"');
+    expect(html).not.toContain("cert-req-result");
+  });
+  it("offers saved profiles and disables deleting without a selection", () => {
+    const html = form([{ name: "Firma <b>", organization: "Example", locality: "Berlin", state: "Berlin", country: "DE" }]);
+    expect(html).toContain("Firma &lt;b&gt;");
+    expect(html).not.toContain("<b>");
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Profil löschen<\/button>/);
+  });
+  it("shows the setup panel instead of the form without a folder", () => {
+    const html = render(<RequestSection folder="" profiles={[]} onProfilesChange={noop} onChooseFolder={noop} onCopy={async () => true} onOverview={noop} />);
+    expect(html).toContain("Hauptordner für Zertifikate festlegen");
+    expect(html).not.toContain("Antrag erstellen");
+  });
+});
+
+describe("overview entries", () => {
+  const NOW = 1_800_000_000;
+  const DAY = 86400;
+  const entry = (patch: Partial<StoreEntry> = {}, certificate: { notAfter: number; matches?: boolean | null } | null = null): StoreEntry => ({
+    folderName: "example.com-2026-12-03", path: "/certs/example.com-2026-12-03", domain: "example.com", created: "2026-12-03",
+    csr: { file: "example.com.csr", names: ["example.com", "www.example.com"], keyDescription: "RSA 3072" }, key: { file: "example.com.key", encrypted: true },
+    certificate: certificate && { file: "example.com.crt", subject: "CN=example.com", issuer: "CN=Example CA", notAfter: certificate.notAfter, notBefore: certificate.notAfter - 365 * DAY, names: ["example.com"], selfSigned: "no", matchesRequest: certificate.matches ?? true },
+    errors: [], ...patch,
+  });
+  const card = (item: StoreEntry) => render(<EntryCard entry={item} now={NOW} onView={noop} onReveal={noop} onExport={noop} />);
+  it("shows a badge per state", () => {
+    const cases: [StoreEntry, string, string][] = [
+      [entry(), "cert-badge-neutral", "Antrag offen"],
+      [entry({}, { notAfter: NOW + 90 * DAY }), "cert-badge-ok", "Gültig"],
+      [entry({}, { notAfter: NOW + 10 * DAY }), "cert-badge-warn", "Läuft bald ab"],
+      [entry({}, { notAfter: NOW - 2 * DAY }), "cert-badge-bad", "Abgelaufen"],
+      [entry({}, { notAfter: NOW + 90 * DAY, matches: false }), "cert-badge-bad", "Passt nicht zum Schlüssel"],
+      [entry({ csr: null }, { notAfter: NOW + 90 * DAY, matches: null }), "cert-badge-ok", "Nur Zertifikat"],
+    ];
+    for (const [item, className, text] of cases) expect(card(item)).toContain(`${className}">${text}<`);
+  });
+  it("shows not yet valid in yellow and says when a certificate ends today", () => {
+    const future = entry({}, { notAfter: NOW + 400 * DAY });
+    future.certificate!.notBefore = NOW + DAY;
+    expect(card(future)).toContain('cert-badge-warn">Noch nicht gültig<');
+    expect(card(entry({}, { notAfter: NOW + 3600 }))).toContain("läuft heute ab");
+    expect(card(entry({}, { notAfter: NOW + 3600 }))).not.toContain("noch 0 Tage");
+  });
+  it("shows the remaining days, the key state and the names", () => {
+    const html = card(entry({}, { notAfter: NOW + 10 * DAY }));
+    expect(html).toContain("noch 10 Tage");
+    expect(html).toContain("RSA 3072, mit Passphrase verschlüsselt");
+    expect(html).toContain("<li>example.com</li>");
+    expect(html).not.toContain("www.example.com");
+    expect(card(entry())).toContain("<li>www.example.com</li>");
+    expect(card(entry({}, { notAfter: NOW - 2 * DAY }))).toContain("seit 2 Tagen abgelaufen");
+    expect(card(entry({ key: null }))).toContain("Schlüsseldatei fehlt");
+  });
+  it("notes a mismatch and lists file errors translated", () => {
+    expect(card(entry({}, { notAfter: NOW + 90 * DAY, matches: false }))).toContain("passt nicht zum Schlüssel in diesem Ordner");
+    const html = card(entry({ errors: [{ file: "old.pem", code: "CERT_UNRECOGNISED" }] }));
+    expect(html).toContain("old.pem: Kein Zertifikat oder Antrag erkannt");
+  });
+  it("offers view, folder and export, and disables export without a certificate", () => {
+    const html = card(entry());
+    for (const text of ["Ansehen", "Ordner öffnen", "Exportieren…"]) expect(html).toContain(text);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Exportieren…<\/button>/);
+    expect(card(entry({}, { notAfter: NOW + 90 * DAY }))).not.toMatch(/<button[^>]*disabled=""[^>]*>Exportieren…<\/button>/);
+  });
+  it("escapes markup in domain and file names", () => {
+    const html = card(entry({ domain: "<img src=x onerror=alert(1)>" }));
+    expect(html).not.toContain("<img");
+    expect(html).toContain("&lt;img");
+  });
+});
+
+describe("export dialog", () => {
+  const item = (key: StoreEntry["key"]): StoreEntry => ({
+    folderName: "example.com-2026-12-03", path: "/certs/example.com-2026-12-03", domain: "example.com", created: null, csr: null, key,
+    certificate: { file: "example.com.crt", subject: "CN=example.com", issuer: "CN=CA", notAfter: 1_900_000_000, notBefore: 1_800_000_000, names: ["example.com"], selfSigned: "no", matchesRequest: true }, errors: [],
+  });
+  it("lists every format with its description", () => {
+    const html = render(<ExportDialog entry={item({ file: "k.key", encrypted: false })} onClose={noop} />);
+    for (const text of [
+      "PEM – nur Zertifikat (.pem/.crt)", "PEM – mit Kette (fullchain.pem, z. B. nginx)", "DER (.cer, z. B. Windows)",
+      "PKCS#7 (.p7b, PEM)", "PKCS#7 (.p7b, DER)", "PKCS#12 (.pfx mit Schlüssel und Kette, z. B. IIS)",
+    ]) expect(html).toContain(text);
+    expect(html).toContain('aria-labelledby="cert-export-title"');
+    expect(html.match(/cert-primary/g)).toHaveLength(1);
+    expect(html).not.toContain("Exportpasswort");
+  });
+  it("disables PKCS#12 and explains why when the folder has no key", () => {
+    const html = render(<ExportDialog entry={item(null)} onClose={noop} />);
+    expect(html).toMatch(/<option[^>]*disabled=""[^>]*>PKCS#12/);
+    expect(html).toContain("PKCS#12 braucht die Schlüsseldatei im Ordner.");
   });
 });
 
@@ -164,7 +279,7 @@ describe("browser context menu", () => {
 });
 
 it("shows the file picker label with an ellipsis and identifies the remote session", () => {
-  const html = render(<CertificateTool source={{ kind: "remote", id: 7, sessionTitle: "Production", path: "/etc/a.pem" }} onClose={noop} />);
+  const html = render(<CertificateTool source={{ kind: "remote", id: 7, sessionTitle: "Production", path: "/etc/a.pem" }} settings={defaultSettings} onSettingsChange={noop} onClose={noop} />);
   expect(html).toContain("Datei öffnen…");
   expect(html).toContain("Production: /etc/a.pem");
 });

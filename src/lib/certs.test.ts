@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  addSan, commonName, createCsr, csrErrorTarget, fetchChain, fetchHostError, formatDateTime, generateKey, handshakeText, KEY_CHOICES, loadKey, MAX_SANS, openCertView, parsePort, removeSan, saveCsr, saveKey, saveWithOverwrite, sourceLabel, statusBadge,
-  type CertView, type SanRow,
+  addExtraName, commonName, createRequest, entryState, entryViewSource, exportErrorText, exportExtension, exportFileName, exportPassphraseProblem, exportWithOverwrite,
+  createLatestGuard, finishAttempt, requestDomain, fetchChain, fetchHostError, folderStem, formatDateTime, handshakeText, joinPath, KEY_CHOICES, listStore, localDate, MAX_EXTRA_NAMES, openCertView, organizationPayload,
+  parsePort, removeExtraName, requestFieldError, requestFolderName, requestNames, sortEntries, sourceLabel, statusBadge, unwatchStore, validateName, watchStore,
+  type CertView, type ExportInput, type RequestForm, type StoreEntry,
 } from "./certs";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -71,113 +73,353 @@ describe("openCertView", () => {
   });
 });
 
-describe("csrErrorTarget", () => {
-  it("maps backend field names to inputs", () => {
-    expect(csrErrorTarget("country")).toEqual({ target: "country", message: "Land besteht aus zwei Buchstaben, zum Beispiel DE." });
-    expect(csrErrorTarget("common_name")?.target).toBe("common_name");
-    expect(csrErrorTarget("sans.dns")?.target).toBe("sans.dns");
-    expect(csrErrorTarget("sans.ip")?.target).toBe("sans.ip");
-    expect(csrErrorTarget("sans.email")?.target).toBe("sans.email");
-    expect(csrErrorTarget("sans")?.target).toBe("sans");
-    expect(csrErrorTarget("sans.kind")).toEqual(csrErrorTarget("sans"));
-    expect(csrErrorTarget("organizational_unit")?.message).toBe("Wert ist ungültig: höchstens 64 Zeichen, keine Steuerzeichen.");
+describe("joinPath", () => {
+  it("uses the separator of the base path", () => {
+    expect(joinPath("C:\\Certs\\example.com-2026-12-03", "a.crt")).toBe("C:\\Certs\\example.com-2026-12-03\\a.crt");
+    expect(joinPath("/home/me/certs/example.com-2026-12-03", "a.crt")).toBe("/home/me/certs/example.com-2026-12-03/a.crt");
   });
-  it("leaves unknown details to the general error", () => {
-    expect(csrErrorTarget(undefined)).toBeNull();
+  it("uses a backslash only for drive-letter and UNC paths", () => {
+    expect(joinPath("\\\\server\\share\\certs", "a.crt")).toBe("\\\\server\\share\\certs\\a.crt");
+    expect(joinPath("C:/certs", "a.crt")).toBe("C:/certs\\a.crt");
+    expect(joinPath("/home/me/odd\\name", "a.crt")).toBe("/home/me/odd\\name/a.crt");
+    expect(joinPath("relative/dir", "a.crt")).toBe("relative/dir/a.crt");
   });
-});
-
-describe("createCsr", () => {
-  const form = { common_name: " example.com ", organization: " ", organizational_unit: " Unit ", locality: " City ", state: " State ", country: " de ", email: " admin@example.com " };
-  it("trims subject fields, sends blank fields as null and preserves SAN rows", async () => {
-    invokeMock.mockResolvedValue({ pem: "PEM", subject: "CN=example.com", sans: [] });
-    const sans: SanRow[] = [{ kind: "dns", value: "example.com" }];
-    expect(await createCsr(3, form, sans)).toMatchObject({ kind: "ok" });
-    expect(invokeMock).toHaveBeenCalledWith("cert_csr_create", {
-      id: 3, sans, subject: { common_name: "example.com", organization: null, organizational_unit: "Unit", locality: "City", state: "State", country: "de", email: "admin@example.com" },
-    });
-  });
-  it("maps CERT_CSR_INVALID details to the matching field", async () => {
-    invokeMock.mockRejectedValueOnce('CERT_CSR_INVALID: {"detail":"country"}')
-      .mockRejectedValueOnce('CERT_CSR_INVALID: {"detail":"sans.ip"}')
-      .mockRejectedValueOnce('CERT_CSR_INVALID: {"detail":"sans.kind"}');
-    expect(await createCsr(3, form, [])).toMatchObject({ kind: "field", target: "country" });
-    expect(await createCsr(3, form, [])).toMatchObject({ kind: "field", target: "sans.ip" });
-    expect(await createCsr(3, form, [])).toMatchObject({ kind: "field", target: "sans" });
-  });
-  it("keeps other failures as a general error", async () => {
-    invokeMock.mockRejectedValueOnce('CERT_CSR_INVALID: {"detail":"future_field"}').mockRejectedValueOnce("CERT_KEY_MISSING");
-    expect(await createCsr(3, form, [])).toMatchObject({ kind: "error" });
-    expect(await createCsr(3, form, [])).toMatchObject({ kind: "error" });
+  it("does not double a trailing separator", () => {
+    expect(joinPath("C:\\Certs\\", "a.crt")).toBe("C:\\Certs\\a.crt");
+    expect(joinPath("/", "a.crt")).toBe("/a.crt");
+    expect(joinPath("/data//", "a.crt")).toBe("/data/a.crt");
   });
 });
 
-describe("SAN list", () => {
-  it("adds trimmed values and ignores blanks and duplicates", () => {
-    let rows = addSan([], "dns", "  example.com ");
-    expect(rows).toEqual([{ kind: "dns", value: "example.com" }]);
-    rows = addSan(rows, "dns", "   ");
-    rows = addSan(rows, "dns", "EXAMPLE.com");
-    expect(rows).toHaveLength(1);
-    rows = addSan(rows, "email", "example.com");
-    expect(rows).toHaveLength(2);
+describe("names and validation", () => {
+  it("accepts DNS names and rejects the rest", () => {
+    for (const name of ["example.com", " Example.COM ", "a.b.c.example.org", "xn--bcher-kva.example", "localhost", "my_host.example.com"]) expect(validateName(name), name).toBeNull();
+    expect(validateName("")).toBe("required");
+    expect(validateName("   ")).toBe("required");
+    expect(validateName("bücher.example")).toBe("punycode");
+    for (const name of ["-a.com", "a-.com", "a..com", "example.com.", "ex ample.com", "*.example.com", "http://example.com", "a".repeat(64) + ".com"]) expect(validateName(name), name).toBe("invalid");
+  });
+  it("allows a leading wildcard only for extra names", () => {
+    expect(validateName("*.example.com", true)).toBeNull();
+    expect(validateName("*.*.example.com", true)).toBe("invalid");
+    expect(validateName("*", true)).toBe("invalid");
+  });
+  it("adds trimmed lowercase names and ignores blanks, duplicates and anything over the limit", () => {
+    let list = addExtraName([], "  WWW.Example.com ");
+    expect(list).toEqual(["www.example.com"]);
+    list = addExtraName(list, "   ");
+    list = addExtraName(list, "www.EXAMPLE.com");
+    expect(list).toHaveLength(1);
+    let many: string[] = [];
+    for (let index = 0; index < MAX_EXTRA_NAMES + 5; index++) many = addExtraName(many, `h${index}.example.com`);
+    expect(many).toHaveLength(MAX_EXTRA_NAMES);
+    expect(addExtraName(many, "more.example.com")).toHaveLength(MAX_EXTRA_NAMES);
   });
   it("removes by index", () => {
-    const rows: SanRow[] = [{ kind: "dns", value: "a" }, { kind: "ip", value: "1.1.1.1" }, { kind: "email", value: "x@y.z" }];
-    expect(removeSan(rows, 1).map(row => row.value)).toEqual(["a", "x@y.z"]);
-  });
-  it("stops at the limit", () => {
-    let rows: SanRow[] = [];
-    for (let index = 0; index < MAX_SANS + 5; index++) rows = addSan(rows, "dns", `host${index}.example.com`);
-    expect(rows).toHaveLength(MAX_SANS);
-    expect(addSan(rows, "dns", "more.example.com")).toHaveLength(MAX_SANS);
+    expect(removeExtraName(["a", "b", "c"], 1)).toEqual(["a", "c"]);
   });
 });
 
-describe("key commands", () => {
-  it.each(KEY_CHOICES.filter(choice => choice.kind !== "rsa"))("sends null bits for $kind", async choice => {
-    const info = { algorithm: choice.label, bits: 256, encrypted: false, public_key_pem: "PEM", spki_sha256: "AA:BB" };
-    invokeMock.mockResolvedValue(info);
-    expect(await generateKey(12, choice)).toEqual({ kind: "ok", info });
-    expect(invokeMock).toHaveBeenCalledWith("cert_key_generate", { id: 12, kind: choice.kind, bits: null });
+describe("requestNames and folder names", () => {
+  it("builds the names per certificate type", () => {
+    expect(requestNames("single", "Example.com ", true, [])).toEqual(["example.com", "www.example.com"]);
+    expect(requestNames("single", "example.com", false, ["ignored.example.com"])).toEqual(["example.com"]);
+    expect(requestNames("wildcard", "example.com", true, ["ignored.example.com"])).toEqual(["*.example.com", "example.com"]);
+    expect(requestNames("multi", "example.com", true, ["Mail.example.com", "mail.example.com", "example.com", "*.shop.example.com"])).toEqual(["example.com", "mail.example.com", "*.shop.example.com"]);
+    expect(requestNames("single", "  ", true, [])).toEqual([]);
   });
-  it("sends null for an empty passphrase when loading or saving", async () => {
-    await loadKey(12, "/key.pem", "");
-    await saveKey(12, "/key.pem", "", false);
-    expect(invokeMock.mock.calls).toEqual([
-      ["cert_key_load", { id: 12, path: "/key.pem", passphrase: null }],
-      ["cert_key_save", { id: 12, path: "/key.pem", passphrase: null, overwrite: false }],
-    ]);
+  it("adds no www to a domain that already starts with www.", () => {
+    expect(requestNames("single", "www.example.com", true, [])).toEqual(["www.example.com"]);
+    expect(requestNames("single", "wwwx.example.com", true, [])).toEqual(["wwwx.example.com", "www.wwwx.example.com"]);
   });
-  it.each([["CERT_KEY_PASSPHRASE_REQUIRED", false], ["CERT_KEY_PASSPHRASE_WRONG", true]])("maps %s to a passphrase prompt", async (code, wrong) => {
-    invokeMock.mockRejectedValueOnce(code);
-    expect(await loadKey(12, "/key.pem")).toEqual({ kind: "passphrase", wrong });
+  it("strips a typed leading *. for wildcard requests only", () => {
+    expect(requestDomain("wildcard", " *.Example.com ")).toBe("example.com");
+    expect(requestDomain("single", "*.example.com")).toBe("*.example.com");
+    expect(requestNames("wildcard", "*.example.com", true, [])).toEqual(["*.example.com", "example.com"]);
+    expect(folderStem("wildcard", "*.example.com")).toBe("wildcard.example.com");
+    expect(validateName(requestDomain("wildcard", "*.example.com"))).toBeNull();
+    expect(validateName(requestDomain("single", "*.example.com"))).toBe("invalid");
+  });
+  it("keeps the whole request within the backend limit of 100 names", () => {
+    expect(MAX_EXTRA_NAMES).toBe(99);
+    const extras = Array.from({ length: MAX_EXTRA_NAMES }, (_, index) => `h${index}.example.com`);
+    expect(requestNames("multi", "example.com", true, extras)).toHaveLength(100);
+  });
+  it("derives the folder stem and name", () => {
+    expect(folderStem("single", " Example.com ")).toBe("example.com");
+    expect(folderStem("multi", "example.com")).toBe("example.com");
+    expect(folderStem("wildcard", "example.com")).toBe("wildcard.example.com");
+    expect(requestFolderName("wildcard", "example.com", "2026-12-03")).toBe("wildcard.example.com-2026-12-03");
+  });
+  it("formats the local date with zero padding", () => {
+    expect(localDate(new Date(2026, 0, 5, 23, 59))).toBe("2026-01-05");
+    expect(localDate(new Date(2026, 11, 31, 0, 0))).toBe("2026-12-31");
   });
 });
 
-describe("saveWithOverwrite", () => {
-  it("saves directly when the file is new", async () => {
-    const save = vi.fn().mockResolvedValue(undefined);
-    expect(await saveWithOverwrite(save, async () => true)).toBe("saved");
-    expect(save.mock.calls).toEqual([[false]]);
+describe("organizationPayload", () => {
+  it("omits blank fields and uppercases the country", () => {
+    expect(organizationPayload({ organization: " Example GmbH ", locality: " ", state: "", country: " de " })).toEqual({ organization: "Example GmbH", country: "DE" });
   });
-  describe.each([
-    { command: "cert_key_save", args: { id: 12, path: "/key.pem", passphrase: "secret" }, save: (overwrite: boolean) => saveKey(12, "/key.pem", "secret", overwrite) },
-    { command: "cert_csr_save", args: { id: 12, path: "/request.csr" }, save: (overwrite: boolean) => saveCsr(12, "/request.csr", overwrite) },
-  ])("$command", ({ command, args, save }) => {
-    it.each([true, false])("asks on EXISTS and honours confirmation %s", async answer => {
-      invokeMock.mockRejectedValueOnce('EXISTS: {"args":{"name":"existing"}}').mockResolvedValueOnce(undefined);
-      const confirm = vi.fn(async () => {
-        expect(invokeMock.mock.calls).toEqual([[command, { ...args, overwrite: false }]]);
-        return answer;
-      });
-      expect(await saveWithOverwrite(save, confirm)).toBe(answer ? "saved" : "cancelled");
-      expect(confirm).toHaveBeenCalledTimes(1);
-      expect(invokeMock.mock.calls.slice(1)).toEqual(answer ? [[command, { ...args, overwrite: true }]] : []);
+  it("is null when everything is blank", () => {
+    expect(organizationPayload({ organization: " ", locality: "", state: "", country: "" })).toBeNull();
+  });
+});
+
+describe("createRequest", () => {
+  const form = (patch: Partial<RequestForm> = {}): RequestForm => ({
+    baseDir: "/certs", kind: "multi", domain: " Example.com ", includeWww: true, extraNames: ["Mail.example.com"],
+    org: { organization: "", locality: "", state: "", country: "" }, key: KEY_CHOICES[0], passphrase: "", ...patch,
+  });
+  const result = { folder: "/certs/example.com-2026-12-03", keyPath: "k", csrPath: "c", csrPem: "PEM", subject: "CN=example.com", names: ["example.com"], keyDescription: { algorithm: "RSA", bits: 3072, encrypted: false, publicKeyPem: "P", spkiSha256: "AA" } };
+  it("sends the normalized request without a date and with null for blank organisation and passphrase", async () => {
+    invokeMock.mockResolvedValue(result);
+    expect(await createRequest(form())).toEqual({ kind: "ok", result });
+    expect(invokeMock).toHaveBeenCalledWith("cert_request_create", { request: {
+      baseDir: "/certs", kind: "multi", domain: "example.com", includeWww: true, extraNames: ["mail.example.com"],
+      organization: null, key: { kind: "rsa", bits: 3072 }, passphrase: null,
+    } });
+    expect(Object.keys((invokeMock.mock.calls[0][1] as { request: object }).request)).not.toContain("date");
+  });
+  it("sends no extra names for other types, null bits for ECDSA and the passphrase when given", async () => {
+    invokeMock.mockResolvedValue(result);
+    const p384 = KEY_CHOICES.find(choice => choice.id === "p384")!;
+    await createRequest(form({ kind: "wildcard", key: p384, passphrase: "secret", org: { organization: "Org", locality: "", state: "", country: "de" } }));
+    expect(invokeMock).toHaveBeenCalledWith("cert_request_create", { request: expect.objectContaining({
+      kind: "wildcard", extraNames: [], key: { kind: "p384", bits: null }, passphrase: "secret", organization: { organization: "Org", country: "DE" },
+    }) });
+  });
+  it("maps invalid-input details to the matching field", async () => {
+    invokeMock.mockRejectedValueOnce('CERT_INVALID_INPUT: {"detail":"domain"}')
+      .mockRejectedValueOnce('CERT_INVALID_INPUT: {"detail":"punycode"}')
+      .mockRejectedValueOnce('CERT_INVALID_INPUT: {"detail":"country"}')
+      .mockRejectedValueOnce('CERT_INVALID_INPUT: {"detail":"base_dir"}')
+      .mockRejectedValueOnce('CERT_INVALID_INPUT: {"detail":"key"}');
+    expect(await createRequest(form())).toMatchObject({ kind: "field", target: "domain" });
+    expect(await createRequest(form())).toMatchObject({ kind: "field", target: "domain", message: "Umlaut-Domains als xn--… eingeben." });
+    expect(await createRequest(form())).toMatchObject({ kind: "field", target: "country" });
+    expect(await createRequest(form())).toMatchObject({ kind: "field", target: "baseDir" });
+    expect(await createRequest(form())).toMatchObject({ kind: "field", target: "key" });
+  });
+  it("points a sans error at the offending extra name", async () => {
+    invokeMock.mockRejectedValueOnce('CERT_INVALID_INPUT: {"detail":"sans","args":{"index":"1"}}');
+    expect(await createRequest(form({ extraNames: ["a.example.com", "b.example.com"] }))).toMatchObject({ kind: "field", target: "extra", index: 1, message: "Name b.example.com ist ungültig." });
+    expect(requestFieldError('CERT_INVALID_INPUT: {"detail":"sans"}', ["a"])).toMatchObject({ target: "extra", index: undefined });
+  });
+  it("sends a wildcard domain without a typed *.", async () => {
+    invokeMock.mockResolvedValue(result);
+    await createRequest(form({ kind: "wildcard", domain: "*.Example.com" }));
+    expect(invokeMock).toHaveBeenCalledWith("cert_request_create", { request: expect.objectContaining({ kind: "wildcard", domain: "example.com" }) });
+  });
+  it("maps organisation details and the passphrase to their fields", async () => {
+    for (const detail of ["organization", "locality", "state", "passphrase"]) invokeMock.mockRejectedValueOnce(`CERT_INVALID_INPUT: {"detail":"${detail}"}`);
+    expect(await createRequest(form())).toMatchObject({ kind: "field", target: "organization", message: "Wert ist ungültig: höchstens 64 Zeichen, keine Steuerzeichen." });
+    expect(await createRequest(form())).toMatchObject({ kind: "field", target: "locality" });
+    expect(await createRequest(form())).toMatchObject({ kind: "field", target: "state" });
+    expect(await createRequest(form())).toMatchObject({ kind: "field", target: "passphrase", message: "Passphrase ist ungültig." });
+  });
+  it("keeps other failures as a general error", async () => {
+    invokeMock.mockRejectedValueOnce('CERT_INVALID_INPUT: {"detail":"folder_exhausted"}').mockRejectedValueOnce("CERT_FAILED").mockRejectedValueOnce('CERT_INVALID_INPUT: {"detail":"future"}');
+    expect(await createRequest(form())).toEqual({ kind: "error", message: "Für diese Domain und dieses Datum gibt es schon zu viele Ordner." });
+    expect(await createRequest(form())).toMatchObject({ kind: "error" });
+    expect(await createRequest(form())).toMatchObject({ kind: "error" });
+  });
+});
+
+describe("certificate store commands", () => {
+  it("passes the base folder", async () => {
+    invokeMock.mockResolvedValue({ entries: [], truncated: false });
+    await listStore("/certs");
+    await watchStore("/certs");
+    await unwatchStore();
+    expect(invokeMock.mock.calls).toEqual([["cert_store_list", { baseDir: "/certs" }], ["cert_store_watch", { baseDir: "/certs" }], ["cert_store_unwatch"]]);
+  });
+  it("never lets unwatch overtake a slower watch", async () => {
+    const order: string[] = [];
+    let releaseWatch: () => void = () => undefined;
+    invokeMock.mockImplementation(async (command: string) => {
+      order.push(`start:${command}`);
+      if (command === "cert_store_watch") await new Promise<void>(resolve => { releaseWatch = resolve; });
+      order.push(`end:${command}`);
     });
+    const watching = watchStore("/certs");
+    const unwatching = unwatchStore();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(order).toEqual(["start:cert_store_watch"]);
+    releaseWatch();
+    await Promise.all([watching, unwatching]);
+    expect(order).toEqual(["start:cert_store_watch", "end:cert_store_watch", "start:cert_store_unwatch", "end:cert_store_unwatch"]);
+  });
+  it("still runs unwatch after a failed watch", async () => {
+    invokeMock.mockRejectedValueOnce("CERT_FAILED").mockResolvedValueOnce(undefined);
+    const watching = watchStore("/certs");
+    const unwatching = unwatchStore();
+    await expect(watching).rejects.toBe("CERT_FAILED");
+    await unwatching;
+    expect(invokeMock.mock.calls.map(call => call[0])).toEqual(["cert_store_watch", "cert_store_unwatch"]);
+  });
+});
+
+describe("latest-answer guard", () => {
+  it("accepts only the newest request and drops answers after invalidate", () => {
+    const guard = createLatestGuard();
+    const first = guard.next();
+    const second = guard.next();
+    expect(guard.isCurrent(first)).toBe(false);
+    expect(guard.isCurrent(second)).toBe(true);
+    guard.invalidate();
+    expect(guard.isCurrent(second)).toBe(false);
+  });
+  it("ignores the list of an old folder that arrives after a folder change", async () => {
+    // Mirrors CertificateOverview: load() takes a number, the folder change invalidates, only current answers are applied.
+    const guard = createLatestGuard();
+    let shown: string | null = null;
+    let release: (value: string) => void = () => undefined;
+    const load = async (answer: Promise<string>) => { const id = guard.next(); const value = await answer; if (guard.isCurrent(id)) shown = value; };
+    const slow = load(new Promise<string>(resolve => { release = resolve; }));
+    guard.invalidate();
+    release("old folder");
+    await slow;
+    expect(shown).toBeNull();
+    await load(Promise.resolve("new folder"));
+    expect(shown).toBe("new folder");
+  });
+});
+
+describe("finishAttempt", () => {
+  it("clears secrets after success, failure and a thrown error", async () => {
+    const clear = vi.fn();
+    expect(await finishAttempt(async () => "ok", clear)).toBe("ok");
+    await expect(finishAttempt(async () => { throw new Error("boom"); }, clear)).rejects.toThrow("boom");
+    expect(clear).toHaveBeenCalledTimes(2);
+  });
+  it("clears only after the attempt finished", async () => {
+    const events: string[] = [];
+    await finishAttempt(async () => { events.push("run"); }, () => events.push("clear"));
+    expect(events).toEqual(["run", "clear"]);
+  });
+  it("hands the passphrase to the backend before it is cleared", async () => {
+    invokeMock.mockResolvedValue({});
+    let passphrase = "secret";
+    await finishAttempt(() => createRequest({ baseDir: "/c", kind: "single", domain: "example.com", includeWww: true, extraNames: [], org: { organization: "", locality: "", state: "", country: "" }, key: KEY_CHOICES[0], passphrase }), () => { passphrase = ""; });
+    expect(passphrase).toBe("");
+    expect(invokeMock).toHaveBeenCalledWith("cert_request_create", { request: expect.objectContaining({ passphrase: "secret" }) });
+  });
+});
+
+const NOW = 1_800_000_000;
+const DAY = 86400;
+const entry = (patch: Partial<StoreEntry> & { notAfter?: number; matches?: boolean | null } = {}): StoreEntry => {
+  const { notAfter, matches, ...rest } = patch;
+  return {
+    folderName: "example.com-2026-12-03", path: "/certs/example.com-2026-12-03", domain: "example.com", created: "2026-12-03",
+    csr: { file: "example.com.csr", names: ["example.com"], keyDescription: "RSA 3072" }, key: { file: "example.com.key", encrypted: false },
+    certificate: notAfter === undefined ? null : { file: "example.com.crt", subject: "CN=example.com", issuer: "CN=CA", notAfter, notBefore: notAfter - 365 * DAY, names: ["example.com"], selfSigned: "no", matchesRequest: matches ?? true },
+    errors: [], ...rest,
+  };
+};
+
+describe("entryState", () => {
+  it("classifies each state", () => {
+    expect(entryState(entry(), NOW)).toMatchObject({ kind: "pending", tone: "neutral" });
+    expect(entryState(entry({ csr: null, key: null }), NOW).kind).toBe("empty");
+    expect(entryState(entry({ notAfter: NOW + 90 * DAY }), NOW)).toEqual({ kind: "valid", tone: "ok", daysLeft: 90 });
+    expect(entryState(entry({ notAfter: NOW + 10 * DAY }), NOW)).toMatchObject({ kind: "expiring", tone: "warn", daysLeft: 10 });
+    expect(entryState(entry({ notAfter: NOW - 2 * DAY }), NOW)).toMatchObject({ kind: "expired", tone: "bad", daysLeft: -2 });
+    expect(entryState(entry({ notAfter: NOW + 90 * DAY, matches: false }), NOW)).toMatchObject({ kind: "mismatch", tone: "bad" });
+    expect(entryState(entry({ notAfter: NOW + 90 * DAY, csr: null, matches: null }), NOW)).toMatchObject({ kind: "certOnly", tone: "ok" });
+  });
+  it("marks a certificate whose validity has not started as not yet valid", () => {
+    const future = entry({ notAfter: NOW + 400 * DAY });
+    future.certificate!.notBefore = NOW + DAY;
+    expect(entryState(future, NOW)).toMatchObject({ kind: "notYetValid", tone: "warn" });
+    expect(entryState({ ...future, certificate: { ...future.certificate!, notBefore: NOW } }, NOW).kind).toBe("valid");
+    expect(entryState({ ...future, certificate: { ...future.certificate!, matchesRequest: false } }, NOW).kind).toBe("mismatch");
+  });
+  it("reports a certificate that ends within the day with zero whole days left", () => {
+    expect(entryState(entry({ notAfter: NOW + 3600 }), NOW)).toMatchObject({ kind: "expiring", daysLeft: 0 });
+  });
+  it("treats exactly 30 days as expiring and 31 as valid", () => {
+    expect(entryState(entry({ notAfter: NOW + 30 * DAY }), NOW).kind).toBe("expiring");
+    expect(entryState(entry({ notAfter: NOW + 31 * DAY }), NOW).kind).toBe("valid");
+  });
+  it("lets problems win over certificate-only", () => {
+    expect(entryState(entry({ notAfter: NOW - DAY, csr: null }), NOW).kind).toBe("expired");
+    expect(entryState(entry({ notAfter: NOW + 5 * DAY, csr: null }), NOW).kind).toBe("expiring");
+  });
+});
+
+describe("sortEntries", () => {
+  it("orders problems first, then by expiry, then pending (newest first)", () => {
+    const list = [
+      entry({ folderName: "pending-old", domain: "p1", created: "2026-01-01" }),
+      entry({ folderName: "valid-late", domain: "v2", notAfter: NOW + 200 * DAY }),
+      entry({ folderName: "expiring", domain: "e", notAfter: NOW + 5 * DAY }),
+      entry({ folderName: "pending-new", domain: "p2", created: "2026-12-01" }),
+      entry({ folderName: "valid-soon", domain: "v1", notAfter: NOW + 60 * DAY }),
+      entry({ folderName: "mismatch", domain: "m", notAfter: NOW + 100 * DAY, matches: false }),
+      entry({ folderName: "expired", domain: "x", notAfter: NOW - 3 * DAY }),
+    ];
+    expect(sortEntries(list, NOW).map(item => item.folderName)).toEqual(["expired", "mismatch", "expiring", "valid-soon", "valid-late", "pending-new", "pending-old"]);
+  });
+  it("does not change the input", () => {
+    const list = [entry({ folderName: "b", notAfter: NOW + 90 * DAY }), entry({ folderName: "a", notAfter: NOW + 1 * DAY })];
+    sortEntries(list, NOW);
+    expect(list.map(item => item.folderName)).toEqual(["b", "a"]);
+  });
+});
+
+describe("entryViewSource", () => {
+  it("opens the certificate, else the request, with the path separator of the entry", () => {
+    expect(entryViewSource(entry({ notAfter: NOW + DAY }))).toEqual({ kind: "file", path: "/certs/example.com-2026-12-03/example.com.crt" });
+    expect(entryViewSource(entry({ path: "C:\\certs\\example.com-2026-12-03" }))).toEqual({ kind: "file", path: "C:\\certs\\example.com-2026-12-03\\example.com.csr" });
+    expect(entryViewSource(entry({ csr: null }))).toBeNull();
+  });
+});
+
+describe("export", () => {
+  it("names files per format", () => {
+    expect(exportFileName("example.com", "pem")).toBe("example.com.pem");
+    expect(exportFileName("example.com", "pem_chain")).toBe("example.com-fullchain.pem");
+    expect(exportFileName("example.com", "der")).toBe("example.com.cer");
+    expect(exportFileName("example.com", "p7b_pem")).toBe("example.com.p7b");
+    expect(exportFileName("example.com", "p7b_der")).toBe("example.com.p7b");
+    expect(exportFileName("example.com", "pfx")).toBe("example.com.pfx");
+    expect(exportFileName("*.example.com", "pem")).toBe("_.example.com.pem");
+    expect(exportFileName("", "pem")).toBe("certificate.pem");
+  });
+  it("uses the matching dialog extension", () => {
+    expect(["pem", "pem_chain", "der", "p7b_pem", "p7b_der", "pfx"].map(format => exportExtension(format as never))).toEqual(["pem", "pem", "cer", "p7b", "p7b", "pfx"]);
+  });
+  const input: Omit<ExportInput, "overwrite"> = { folder: "/certs/e", certFile: "e.crt", format: "pfx", target: "/out/e.pfx", keyPassphrase: null, pfxPassword: "pw" };
+  const done = { path: "/out/e.pfx", format: "pfx", certificates: 2 };
+  it("sends the input object and null for missing secrets", async () => {
+    invokeMock.mockResolvedValue(done);
+    expect(await exportWithOverwrite(input, async () => true)).toEqual(done);
+    expect(invokeMock.mock.calls).toEqual([["cert_store_export", { input: { ...input, overwrite: false } }]]);
+  });
+  it.each([true, false])("asks on EXISTS and honours confirmation %s", async answer => {
+    invokeMock.mockRejectedValueOnce('EXISTS: {"args":{"name":"e.pfx"}}').mockResolvedValueOnce(done);
+    const confirm = vi.fn(async () => {
+      expect(invokeMock.mock.calls).toHaveLength(1);
+      return answer;
+    });
+    expect(await exportWithOverwrite(input, confirm)).toEqual(answer ? done : null);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(invokeMock.mock.calls.map(call => (call[1] as { input: ExportInput }).input.overwrite)).toEqual(answer ? [false, true] : [false]);
   });
   it("rethrows other errors", async () => {
-    await expect(saveWithOverwrite(() => Promise.reject("CERT_FAILED"), async () => true)).rejects.toBe("CERT_FAILED");
+    invokeMock.mockRejectedValueOnce("CERT_FAILED");
+    await expect(exportWithOverwrite(input, async () => true)).rejects.toBe("CERT_FAILED");
+  });
+  it("recognises passphrase problems and texts the invalid-input details", () => {
+    expect(exportPassphraseProblem("PASSPHRASE_REQUIRED")).toBe("required");
+    expect(exportPassphraseProblem("CERT_KEY_PASSPHRASE_WRONG")).toBe("wrong");
+    expect(exportPassphraseProblem("CERT_FAILED")).toBeNull();
+    expect(exportErrorText('CERT_INVALID_INPUT: {"detail":"no_key"}')).toBe("Im Ordner liegt keine Schlüsseldatei.");
+    expect(exportErrorText('CERT_INVALID_INPUT: {"detail":"key_mismatch"}')).toContain("passt nicht");
+    expect(exportErrorText('CERT_INVALID_INPUT: {"detail":"pfx_unsupported"}')).toContain("PKCS#12");
+    expect(exportErrorText("CERT_FAILED")).toBe("Vorgang fehlgeschlagen");
   });
 });
 
