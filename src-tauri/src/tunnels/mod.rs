@@ -540,7 +540,8 @@ async fn run_once(
         connections: connections.clone(),
     };
     let (handle, _jumps, _socket) =
-        crate::ssh::tunnel_transport(session, jumps, prompter, cancel.clone(), sender).await?;
+        crate::ssh::tunnel_transport(session, jumps, prompter, cancel.clone(), Some(sender))
+            .await?;
     if rejected.load(Ordering::Relaxed) {
         return Err(ui_err("SSH_LOGIN_CANCELED").into());
     }
@@ -887,7 +888,7 @@ fn prompter(
         closed: Some(app),
         connect_token: u32::MAX,
         pending,
-        channel,
+        send: Arc::new(move |prompt| channel.send(prompt).is_ok()),
     })
 }
 #[tauri::command]

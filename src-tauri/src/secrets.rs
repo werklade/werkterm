@@ -125,6 +125,13 @@ pub async fn available() -> Result<bool, String> {
 }
 
 pub async fn set_password(account: String, password: String) -> Result<(), String> {
+    set_zeroizing_password(account, zeroize::Zeroizing::new(password)).await
+}
+
+pub(crate) async fn set_zeroizing_password(
+    account: String,
+    password: zeroize::Zeroizing<String>,
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         keyring::Entry::new(SERVICE, &account)
             .and_then(|entry| entry.set_password(&password))
@@ -184,8 +191,24 @@ pub async fn get_password(account: String) -> Result<Option<String>, String> {
         .map_err(|_| String::from(failed()))?
 }
 
+pub(crate) async fn get_zeroizing_password(
+    account: String,
+) -> Result<Option<zeroize::Zeroizing<String>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        read_secret(&OsStore, &account).map(|password| password.map(zeroize::Zeroizing::new))
+    })
+    .await
+    .map_err(|_| String::from(failed()))?
+}
+
 pub async fn delete_password(account: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || delete_secret(&OsStore, &account))
+        .await
+        .map_err(|_| String::from(failed()))?
+}
+
+pub(crate) async fn delete_password_strict(account: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || OsStore.delete(SERVICE, &account))
         .await
         .map_err(|_| String::from(failed()))?
 }

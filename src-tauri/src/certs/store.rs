@@ -54,6 +54,8 @@ struct StoreKey {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StoreCertificate {
+    #[serde(skip)]
+    sha256: String,
     file: String,
     subject: String,
     issuer: String,
@@ -496,6 +498,7 @@ fn certificate_summary(
     matches_request: Option<bool>,
 ) -> StoreCertificate {
     StoreCertificate {
+        sha256: cert.sha256,
         file,
         subject: cert.subject,
         issuer: cert.issuer,
@@ -727,6 +730,22 @@ fn list(base_dir: &str, limits: Limits) -> Result<StoreList, String> {
             .filter(|name| project::is_listable_project_name(name))
             .collect(),
     })
+}
+
+pub(crate) fn listed_fingerprints(
+    base_dir: &str,
+) -> impl Iterator<Item = (String, String, Option<String>)> {
+    list(base_dir, LIMITS)
+        .into_iter()
+        .flat_map(|list| list.entries)
+        .filter_map(|entry| {
+            let certificate = entry.certificate?;
+            Some((
+                certificate.sha256.replace(':', "").to_ascii_lowercase(),
+                entry.folder_name,
+                entry.project,
+            ))
+        })
 }
 
 #[tauri::command]

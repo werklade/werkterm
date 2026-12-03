@@ -13,7 +13,7 @@ use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tokio::sync::oneshot;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -110,7 +110,7 @@ pub(crate) struct TauriPrompter {
     pub(crate) closed: Option<tauri::AppHandle>,
     pub(crate) connect_token: u32,
     pub(crate) pending: Arc<PendingPrompts>,
-    pub(crate) channel: Channel<SshPrompt>,
+    pub(crate) send: Arc<dyn Fn(SshPrompt) -> bool + Send + Sync>,
 }
 
 impl Prompter for TauriPrompter {
@@ -123,7 +123,7 @@ impl Prompter for TauriPrompter {
     ) -> PromptFuture<bool> {
         let token = self.connect_token;
         let pending = Arc::clone(&self.pending);
-        let channel = self.channel.clone();
+        let send = self.send.clone();
         let closed = self.closed.clone();
         Box::pin(async move {
             let (sender, receiver) = oneshot::channel();
@@ -131,16 +131,13 @@ impl Prompter for TauriPrompter {
                 return false;
             };
             request.closed = closed;
-            if channel
-                .send(SshPrompt::HostKey {
-                    request_id: request.id,
-                    host,
-                    port,
-                    key_type,
-                    fingerprint,
-                })
-                .is_err()
-            {
+            if !send(SshPrompt::HostKey {
+                request_id: request.id,
+                host,
+                port,
+                key_type,
+                fingerprint,
+            }) {
                 return false;
             }
             let accepted = tokio::time::timeout(Duration::from_secs(120), receiver)
@@ -156,7 +153,7 @@ impl Prompter for TauriPrompter {
     fn ask_secret(&self, kind: SecretKind, label: String) -> PromptFuture<Option<String>> {
         let token = self.connect_token;
         let pending = Arc::clone(&self.pending);
-        let channel = self.channel.clone();
+        let send = self.send.clone();
         let closed = self.closed.clone();
         Box::pin(async move {
             let (sender, receiver) = oneshot::channel();
@@ -167,14 +164,11 @@ impl Prompter for TauriPrompter {
                 SecretKind::Password => "password",
                 SecretKind::Passphrase => "passphrase",
             };
-            if channel
-                .send(SshPrompt::Secret {
-                    request_id: request.id,
-                    kind,
-                    label,
-                })
-                .is_err()
-            {
+            if !send(SshPrompt::Secret {
+                request_id: request.id,
+                kind,
+                label,
+            }) {
                 return None;
             }
             let secret = tokio::time::timeout(Duration::from_secs(120), receiver)
@@ -465,7 +459,7 @@ pub async fn ssh_connect(
         closed: None,
         connect_token,
         pending: Arc::clone(pending.inner()),
-        channel: on_prompt,
+        send: Arc::new(move |prompt| on_prompt.send(prompt).is_ok()),
     });
     let exit_app = app.clone();
     state

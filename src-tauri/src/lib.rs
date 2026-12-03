@@ -16,6 +16,7 @@ pub mod local_fs;
 mod local_ports;
 mod macros;
 mod monitor;
+mod npm;
 #[cfg(any(target_os = "linux", test))]
 mod pinch;
 pub mod pty;
@@ -42,6 +43,7 @@ fn shutdown(app: &tauri::AppHandle) {
     use tauri::Manager;
     let manager = app.state::<Arc<tunnels::TunnelManager>>();
     tauri::async_runtime::block_on(manager.stop_all());
+    let _ = tauri::async_runtime::block_on(npm::npm_disconnect_all(app.state::<npm::NpmManager>()));
     app.state::<Arc<monitor::local::LocalMonitors>>().stop_all();
     telnet::stop_all();
     session_log::stop_all();
@@ -66,6 +68,7 @@ fn updater_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 pub fn run() {
     tauri::Builder::default()
         .manage(Arc::new(tunnels::TunnelManager::default()))
+        .manage(npm::NpmManager::default())
         .manage(Arc::new(keygen::KeygenState::default()))
         .manage(certs::watch::CertState::default())
         .manage(Arc::new(editor::EditorDocs::default()))
@@ -91,6 +94,12 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(updater_plugin())
         .invoke_handler(tauri::generate_handler![
+            npm::npm_fetch,
+            npm::npm_disconnect,
+            npm::npm_disconnect_all,
+            npm::npm_set_password,
+            npm::npm_has_password,
+            npm::npm_delete_password,
             drag_out::drag_out_check_names,
             drag_out::drag_out_prepare,
             drag_out::drag_out_discard,

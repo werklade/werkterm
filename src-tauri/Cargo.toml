@@ -53,7 +53,14 @@ cms = "=0.3.0-rc.2"
 der = { version = "0.8.3", features = ["alloc", "oid"] }
 pkcs5 = { version = "0.8.1", features = ["pbes2", "alloc"] }
 rustls = { version = "0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
+hyper = { version = "=1.12.0", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
+http-body-util = "=0.1.5"
+http = "=1.5.0"
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+rustls-native-certs = "=0.8.5"
 sha1 = "0.11"
+time = { version = "0.3", features = ["formatting", "parsing"] }
 tokio = { version = "1.54", features = ["sync", "time", "net", "macros", "io-util", "rt"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2.5.0"
@@ -73,7 +80,6 @@ keyring = { version = "4.2.0", default-features = false, features = ["v1"] }
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["rustls-tls", "system-proxy"] }
 reqwest = { version = "0.13", default-features = false }
-time = { version = "0.3", features = ["formatting"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
