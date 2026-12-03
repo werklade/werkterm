@@ -8,7 +8,7 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 - Release 1.6.0 (2026-12-03): Zertifikatswerkzeug (#13, #58), vom Nutzer mit Testbuild 1.5.3 geprüft. Tag v1.6.0
   (35a3941), CI-Lauf 47164308262, pkg.werklade.de `test` und `stable`, APT beide, AppStream stable; von außen geprüft
   (latest.json beider Kanäle 1.6.0, SHA256SUMS identisch, MSI gegen Prüfsumme). GitHub-Release v1.6.0 (Latest).
-  Sicherung der vorigen latest.json (1.5.0) in `%LOCALAPPDATA%\werkterm-publishackups`. #13 und #58 geschlossen.
+  Sicherung der vorigen latest.json (1.5.0) in `%LOCALAPPDATA%\werkterm-publish\backups`. #13 und #58 geschlossen.
 - Aufräumen nach 1.5.0 (2026-12-03): Server-Downloads 1.3.0 und 1.4.2 entfernt und gesperrt (Nutzer), von außen 404;
   Server hält 1.4.0 und 1.5.0. GitHub-Pre-release test-1.4.2 samt Tag und Branch gelöscht.
 - Release 1.5.0 (2026-12-03): Tag v1.5.0 (125f193), CI-Lauf 47080755840, pkg.werklade.de `test` und `stable`, APT beide;
