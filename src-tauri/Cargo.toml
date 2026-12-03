@@ -47,6 +47,11 @@ tempfile = "3.27.0"
 zeroize = "1"
 x509-parser = { version = "0.18.1", features = ["verify"] }
 p12-keystore = "0.4.1"
+# Pre-releases pinned to the versions p12-keystore uses; needed to pre-scan PKCS#12 files before decrypting.
+pkcs12 = "=0.2.0-rc.0"
+cms = "=0.3.0-rc.2"
+der = { version = "0.8.3", features = ["alloc", "oid"] }
+pkcs5 = { version = "0.8.1", features = ["pbes2", "alloc"] }
 rustls = { version = "0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
 sha1 = "0.11"
 tokio = { version = "1.54", features = ["sync", "time", "net", "macros", "io-util", "rt"] }
