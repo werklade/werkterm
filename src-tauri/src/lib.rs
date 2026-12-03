@@ -1,3 +1,4 @@
+mod certs;
 mod child_env;
 mod commands;
 mod data_dir;
@@ -66,6 +67,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(Arc::new(tunnels::TunnelManager::default()))
         .manage(Arc::new(keygen::KeygenState::default()))
+        .manage(certs::CertState::default())
         .manage(Arc::new(editor::EditorDocs::default()))
         .setup(|app| {
             // Dragging out is optional: without a staging folder the commands report an error.
@@ -152,6 +154,13 @@ pub fn run() {
             keygen::keygen_generate,
             keygen::keygen_save,
             keygen::keygen_close,
+            certs::cert_key_begin,
+            certs::cert_key_generate,
+            certs::cert_key_load,
+            certs::cert_key_save,
+            certs::cert_csr_create,
+            certs::cert_csr_save,
+            certs::cert_key_close,
             local_ports::local_ports,
             sessions::recent::recent_list,
             sessions::recent::recent_add,

@@ -69,7 +69,7 @@ impl KeygenState {
     }
 }
 
-struct OsRandom;
+pub(crate) struct OsRandom;
 impl TryRng for OsRandom {
     type Error = std::io::Error;
     fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
