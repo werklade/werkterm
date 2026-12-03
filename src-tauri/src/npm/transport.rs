@@ -114,18 +114,26 @@ impl ServerCertVerifier for Verifier {
     }
 }
 
-fn webpki_verifier(provider: &Arc<crypto::CryptoProvider>) -> Option<Arc<WebPkiServerVerifier>> {
-    static VERIFIER: OnceLock<Option<Arc<WebPkiServerVerifier>>> = OnceLock::new();
-    VERIFIER
-        .get_or_init(|| {
-            let mut roots = RootCertStore::empty();
-            roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-            // Revocation checks are disabled. Certificate verification is offline by design.
-            WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
-                .build()
-                .ok()
-        })
-        .clone()
+async fn native_roots() -> Option<Arc<RootCertStore>> {
+    static ROOTS: OnceLock<Arc<RootCertStore>> = OnceLock::new();
+    if let Some(roots) = ROOTS.get() {
+        return Some(roots.clone());
+    }
+    tokio::task::spawn_blocking(|| {
+        let result = rustls_native_certs::load_native_certs();
+        if !result.errors.is_empty() {
+            eprintln!("NPM TLS native root load errors: {}", result.errors.len());
+        }
+        let mut roots = RootCertStore::empty();
+        roots.add_parsable_certificates(result.certs);
+        if roots.is_empty() {
+            return None;
+        }
+        Some(ROOTS.get_or_init(|| Arc::new(roots)).clone())
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 async fn tls(
@@ -136,7 +144,12 @@ async fn tls(
     let verifier = Arc::new(Verifier {
         pin: connection.pinned_sha256.clone(),
         webpki: if connection.pinned_sha256.is_none() {
-            webpki_verifier(&provider)
+            native_roots().await.and_then(|roots| {
+                // Certificate verification is offline, without revocation checks.
+                WebPkiServerVerifier::builder_with_provider(roots, provider.clone())
+                    .build()
+                    .ok()
+            })
         } else {
             None
         },

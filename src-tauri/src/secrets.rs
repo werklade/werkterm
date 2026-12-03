@@ -207,12 +207,6 @@ pub async fn delete_password(account: String) -> Result<(), String> {
         .map_err(|_| String::from(failed()))?
 }
 
-pub(crate) async fn delete_password_strict(account: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || OsStore.delete(SERVICE, &account))
-        .await
-        .map_err(|_| String::from(failed()))?
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,6 +237,7 @@ mod tests {
 
     #[test]
     fn cleanup_ignores_only_unavailable_store_and_no_collection() {
+        assert_eq!(cleanup_result(Ok(())), Ok(()));
         for error in [unavailable(), no_collection()] {
             assert!(cleanup_result(Err(error.into())).is_ok());
         }

@@ -275,6 +275,25 @@ async fn version_and_login_token_reuse_and_disconnect() {
     finish(server).await;
 }
 
+#[tokio::test]
+async fn disconnect_signals_cancellation_before_waiting_for_connection_lock() {
+    let manager = NpmManager::default();
+    let slot = manager.slot("fixture");
+    let guard = slot.state.lock().await;
+    let disconnect = manager.disconnect("fixture");
+    tokio::pin!(disconnect);
+
+    tokio::select! {
+        biased;
+        () = &mut disconnect => panic!("disconnect returned while the connection lock was held"),
+        () = std::future::ready(()) => {}
+    }
+    assert!(*slot.cancel.borrow());
+
+    drop(guard);
+    disconnect.await;
+}
+
 #[test]
 fn password_commands_validate_npm_account_ids() {
     for id in ["", "npm:fixture", "a/b", "a b", "ä", &"a".repeat(65)] {
@@ -361,6 +380,17 @@ async fn two_factor_required_correct_and_wrong() {
         "NPM_2FA_FAILED",
     )
     .await;
+    expect_error(
+        vec![
+            version(),
+            challenge(),
+            login(SECOND_FACTOR),
+            step(CERTS, 401, json!({})),
+        ],
+        Some("123456"),
+        "NPM_AUTH_FAILED",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -374,28 +404,38 @@ async fn auth_failure_and_single_relogin() {
         .await;
     }
     let rejected = || step(CERTS, 401, json!({}));
-    let (conn, server) = serve(
-        vec![version(), login(LOGIN), rejected(), login(LOGIN), empty()],
-        None,
-        0,
-    )
-    .await;
-    fetch(&NpmManager::default(), &conn, None, None)
-        .await
-        .unwrap();
-    finish(server).await;
     expect_error(
-        vec![
-            version(),
-            login(LOGIN),
-            rejected(),
-            login(LOGIN),
-            rejected(),
-        ],
+        vec![version(), login(LOGIN), rejected()],
         None,
         "NPM_AUTH_FAILED",
     )
     .await;
+    for retry_succeeds in [true, false] {
+        let (conn, server) = serve(
+            vec![
+                version(),
+                login(LOGIN),
+                empty(),
+                version(),
+                rejected(),
+                login(LOGIN),
+                if retry_succeeds { empty() } else { rejected() },
+            ],
+            None,
+            0,
+        )
+        .await;
+        let manager = NpmManager::default();
+        fetch(&manager, &conn, None, None).await.unwrap();
+        let result = fetch(&manager, &conn, None, None).await;
+        if retry_succeeds {
+            result.unwrap();
+        } else {
+            assert_eq!(code_of(&result.unwrap_err()), Some("NPM_AUTH_FAILED"));
+            assert!(manager.slot(&conn.id).state.lock().await.token.is_none());
+        }
+        finish(server).await;
+    }
 }
 
 #[tokio::test]

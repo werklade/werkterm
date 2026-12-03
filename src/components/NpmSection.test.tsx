@@ -57,6 +57,16 @@ describe.each(["de", "en"] as const)("NPM section (%s)", language => {
     expect(html).toContain(Array(32).fill("ab").join(":"));
   });
 
+  it("shows a hostname hint without offering to trust a mismatched certificate", () => {
+    setLanguage(language);
+    const html = renderSection({ kind: "error", error: `NPM_TLS_UNTRUSTED: ${JSON.stringify({ args: { sha256: pin, reason: "nameMismatch" } })}` });
+    expect(html).toContain(localized(
+      "Der Name passt nicht zum Zertifikat. Als Host den Namen verwenden, für den das Zertifikat ausgestellt ist.",
+      "The name does not match the certificate. Use the name the certificate was issued for as the host.",
+    ));
+    expect(html).not.toContain(localized("Fingerabdruck vertrauen", "Trust fingerprint"));
+  });
+
   it("shows both certificate types, ordered by expiry", () => {
     setLanguage(language);
     const html = renderSection(data);

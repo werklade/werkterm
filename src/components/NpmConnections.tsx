@@ -99,20 +99,26 @@ export function NpmConnections({ connections, sessions, initialId, onUpsert, onD
   const [editing, setEditing] = useState(() => connections.find(connection => connection.id === initialId) ?? null);
   const [deleting, setDeleting] = useState<NpmConnection | null>(null);
   const [passwords, setPasswords] = useState(() => new Map<string, boolean | string>());
-  const [passwordRevision, setPasswordRevision] = useState(0);
+  const [openingIds] = useState(() => connections.map(connection => connection.id));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   useEffect(() => {
     let current = true;
-    for (const { id } of connections) {
-      void npmHasPassword(id).then(
-        exists => { if (current) setPasswords(values => new Map(values).set(id, exists)); },
-        reason => { if (current) setPasswords(values => new Map(values).set(id, errorText(reason))); },
-      );
-    }
+    const record = (id: string, status: boolean | string) => {
+      if (current) setPasswords(values => values.has(id) ? values : new Map(values).set(id, status));
+    };
+    queueMicrotask(() => {
+      if (!current) return;
+      for (const id of openingIds) {
+        void npmHasPassword(id).then(
+          exists => record(id, exists),
+          reason => record(id, errorText(reason)),
+        );
+      }
+    });
     return () => { current = false; };
-  }, [connections, passwordRevision]);
+  }, [openingIds]);
 
   const perform = async (operation: () => Promise<void>) => {
     if (pending.current) return;
@@ -136,15 +142,26 @@ export function NpmConnections({ connections, sessions, initialId, onUpsert, onD
       port: 81, email: "", pinnedSha256: null, allowHttp: false });
   };
   const save = (connection: NpmConnection, password: string) => {
-    const exists = connections.some(item => item.id === connection.id);
+    const previous = connections.find(item => item.id === connection.id);
+    if (!password && previous && (previous.transport !== connection.transport
+      || previous.host !== connection.host || previous.port !== connection.port
+      || previous.sessionId !== connection.sessionId)) {
+      setError(t("npm.validation.endpointPassword"));
+      return;
+    }
     void perform(async () => {
+      try {
+        if (previous) await npmDisconnect(connection.id);
+        if (password) {
+          await npmSetPassword(connection.id, password);
+          setPasswords(values => new Map(values).set(connection.id, true));
+        } else if (!previous) {
+          setPasswords(values => new Map(values).set(connection.id, false));
+        }
+      } finally {
+        password = "";
+      }
       onUpsert(connection);
-      const disconnect = exists ? npmDisconnect(connection.id) : Promise.resolve();
-      const write = password ? npmSetPassword(connection.id, password) : Promise.resolve();
-      password = "";
-      const results = await Promise.allSettled([disconnect, write]);
-      for (const result of results) if (result.status === "rejected") throw result.reason;
-      setPasswordRevision(revision => revision + 1);
       onSaved(connection.id);
       setEditing(null);
     });
@@ -177,7 +194,7 @@ export function NpmConnections({ connections, sessions, initialId, onUpsert, onD
             <button type="button" disabled={busy} onClick={cancel}>{t("common.cancel")}</button>
             <button type="button" disabled={busy} onClick={() => void perform(async () => {
               await npmDeletePassword(deleting.id);
-              await npmDisconnect(deleting.id);
+              setPasswords(values => new Map(values).set(deleting.id, false));
               onDelete(deleting.id);
               setDeleting(null);
             })}>{t("common.delete")}</button>

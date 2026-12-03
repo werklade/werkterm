@@ -17,7 +17,7 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::{collections::HashMap, future::Future, time::Duration};
+use std::{collections::HashMap, future::Future, io, time::Duration};
 use time::{
     OffsetDateTime, PrimitiveDateTime,
     format_description::{
@@ -130,14 +130,33 @@ impl Client<'_> {
         }));
         let response = sender.send_request(request).await.map_err(http_error)?;
         let (parts, mut incoming) = response.into_parts();
-        if incoming.size_hint().lower() > MAX_BODY as u64 {
+        let size_hint = incoming.size_hint();
+        if size_hint.lower() > MAX_BODY as u64 {
             return Err(ui_err("NPM_TOO_LARGE").into());
         }
-        let mut body = Zeroizing::new(Vec::new());
+        let expected = size_hint.upper().or_else(|| {
+            parts
+                .headers
+                .get(header::CONTENT_LENGTH)?
+                .to_str()
+                .ok()?
+                .parse()
+                .ok()
+        });
+        let capacity = expected.unwrap_or(0).min(MAX_BODY as u64) as usize;
+        let mut body = Zeroizing::new(Vec::with_capacity(capacity));
         while let Some(frame) = incoming.frame().await {
             if let Ok(data) = frame.map_err(http_error)?.into_data() {
                 if data.len() > MAX_BODY - body.len() {
                     return Err(ui_err("NPM_TOO_LARGE").into());
+                }
+                let required = body.len() + data.len();
+                if required > body.capacity() {
+                    let capacity = (body.capacity() * 2).max(required).min(MAX_BODY);
+                    // Replacing the buffer wipes the previous allocation before freeing it.
+                    let mut larger = Zeroizing::new(Vec::with_capacity(capacity));
+                    larger.extend_from_slice(&body);
+                    body = larger;
                 }
                 body.extend_from_slice(&data);
             }
@@ -161,7 +180,8 @@ impl Client<'_> {
         password: impl Fn() -> F,
     ) -> Result<NpmSnapshot, String> {
         let VersionResponse { version } = self.request("/api/", None, None).await?.json()?;
-        if token.as_ref().is_none_or(|token| !token.usable()) {
+        let used_cached_token = token.as_ref().is_some_and(Token::usable);
+        if !used_cached_token {
             *token = None;
             *token = Some(
                 self.login(password().await?, code.as_deref().map(String::as_str))
@@ -169,7 +189,7 @@ impl Client<'_> {
             );
         }
         let mut response = self.request(CERTIFICATES, None, token.as_ref()).await?;
-        if response.status == StatusCode::UNAUTHORIZED {
+        if used_cached_token && response.status == StatusCode::UNAUTHORIZED {
             *token = None;
             *token = Some(
                 self.login(password().await?, code.as_deref().map(String::as_str))
@@ -261,10 +281,43 @@ fn http_error(error: hyper::Error) -> String {
     }
 }
 
+#[derive(Default)]
+struct CountingWriter(usize);
+
+impl io::Write for CountingWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_add(bytes.len())
+            .ok_or_else(|| io::Error::other("JSON length exceeds usize"))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 fn encode(value: &impl Serialize) -> Result<Zeroizing<Vec<u8>>, String> {
-    let mut buffer = Zeroizing::new(Vec::new());
-    serde_json::to_writer(&mut *buffer, value).map_err(|_| ui_err("NPM_BAD_RESPONSE"))?;
+    let bad_response = |_| ui_err("NPM_BAD_RESPONSE");
+    let mut count = CountingWriter::default();
+    serde_json::to_writer(&mut count, value).map_err(bad_response)?;
+    let mut buffer = Zeroizing::new(Vec::with_capacity(count.0));
+    let capacity = buffer.capacity();
+    serde_json::to_writer(&mut *buffer, value).map_err(bad_response)?;
+    debug_assert_eq!(buffer.capacity(), capacity);
     Ok(buffer)
+}
+
+#[cfg(test)]
+#[test]
+fn encode_preserves_capacity() {
+    let value = serde_json::json!({"secret": "\"\\\n\t🔑".repeat(100)});
+    let expected = serde_json::to_vec(&value).unwrap();
+    let initial_capacity = Vec::<u8>::with_capacity(expected.len()).capacity();
+    let encoded = encode(&value).unwrap();
+    assert_eq!(encoded.as_slice(), expected);
+    assert_eq!(encoded.capacity(), initial_capacity);
 }
 
 fn secret<'de, D: serde::Deserializer<'de>>(

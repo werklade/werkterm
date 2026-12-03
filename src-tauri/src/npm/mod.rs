@@ -461,7 +461,7 @@ pub async fn npm_has_password(id: String) -> Result<bool, String> {
 #[tauri::command]
 pub async fn npm_delete_password(state: State<'_, NpmManager>, id: String) -> Result<(), String> {
     let account = password_account(&id)?;
-    crate::secrets::delete_password_strict(account).await?;
+    crate::secrets::delete_password(account).await?;
     state.disconnect(&id).await;
     Ok(())
 }

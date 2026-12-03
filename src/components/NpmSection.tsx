@@ -68,10 +68,12 @@ function NpmSectionError({ error, connection, retry, onEdit, onTrust }: {
       <button type="submit">{t("npm.twoFactor.signIn")}</button>
     </form>}
     {problem.kind === "untrusted" && <>
-      {problem.reason === "unknownIssuer" && <p className="cert-hint">{t("npm.tls.unknownIssuer")}</p>}
       {problem.reason === "nameMismatch" && <p className="cert-hint">{t("npm.tls.nameMismatch")}</p>}
-      <p className="cert-hint cert-mono">{t("npm.tls.fingerprint", { fingerprint: formatFingerprint(problem.sha256) })}</p>
-      <div className="cert-row"><button type="button" onClick={() => onTrust(problem.sha256)}>{t("npm.tls.trust")}</button></div>
+      {problem.reason === "unknownIssuer" && <>
+        <p className="cert-hint">{t("npm.tls.unknownIssuer")}</p>
+        <p className="cert-hint cert-mono">{t("npm.tls.fingerprint", { fingerprint: formatFingerprint(problem.sha256) })}</p>
+        <div className="cert-row"><button type="button" onClick={() => onTrust(problem.sha256)}>{t("npm.tls.trust")}</button></div>
+      </>}
     </>}
     {problem.kind === "changed" && <>
       <p className="cert-hint cert-mono">{t("npm.tls.old", { fingerprint: connection.pinnedSha256 ? formatFingerprint(connection.pinnedSha256) : "–" })}</p>
