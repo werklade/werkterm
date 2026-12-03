@@ -8,7 +8,7 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 - Release 1.5.0 (2026-12-03): Tag v1.5.0 (125f193), CI-Lauf 47080755840, pkg.werklade.de `test` und `stable`, APT beide;
   von außen geprüft (latest.json identisch, Pakete gegen SHA256SUMS, InRelease signiert, .deb im APT-Index, DEP-11 mit
   Release 1.5.0 neu hochgeladen). GitHub-Release v1.5.0 (Latest) per gh. Sicherung der vorigen latest.json (1.4.0) in
-  `%LOCALAPPDATA%\werkterm-publishackups\werkterm-updates-1.4.0.json`. Pakete in `../werkterm-release-1.5.0`.
+  `%LOCALAPPDATA%\werkterm-publish\backups\werkterm-updates-1.4.0.json`. Pakete in `../werkterm-release-1.5.0`.
   Milestone 1.5.0 geschlossen, Issues #10, #32, #35, #51, #56 verweisen auf v1.5.0.
 - #10 AppStream-Screenshots und DEP-11 auf pkg.werklade.de (stable und test), am 2026-12-03 im Ubuntu-App-Zentrum
   bestätigt. App-Zentrum ignoriert `cached`-Icons, daher zusätzlich `stock`- und `remote`-Icons (ce1dc82);
