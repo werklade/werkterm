@@ -5,6 +5,8 @@ Stand: 2026-12-03
 Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 
 ## Erledigt
+- Aufräumen nach 1.5.0 (2026-12-03): Server-Downloads 1.3.0 und 1.4.2 entfernt und gesperrt (Nutzer), von außen 404;
+  Server hält 1.4.0 und 1.5.0. GitHub-Pre-release test-1.4.2 samt Tag und Branch gelöscht.
 - Release 1.5.0 (2026-12-03): Tag v1.5.0 (125f193), CI-Lauf 47080755840, pkg.werklade.de `test` und `stable`, APT beide;
   von außen geprüft (latest.json identisch, Pakete gegen SHA256SUMS, InRelease signiert, .deb im APT-Index, DEP-11 mit
   Release 1.5.0 neu hochgeladen). GitHub-Release v1.5.0 (Latest) per gh. Sicherung der vorigen latest.json (1.4.0) in
@@ -237,7 +239,5 @@ Hier nur, was nicht öffentlich geführt wird:
   Icon-Änderung.
 
 ## Nächster Schritt
-- Aufräumen nach der Regel: Server-Downloads 1.3.0 und 1.4.2 entfernen und sperren (Nutzer). GitHub-Pre-release
-  test-1.4.2 samt Tag und Branch test/1.4.2 am 2026-12-03 gelöscht.
 - Danach 2.0.0: #47 (RDP/VNC), #13 (Zertifikate mit CSR); #46 ohne Milestone im Backlog.
 - Release-Ablauf: `docs/release.md`.
