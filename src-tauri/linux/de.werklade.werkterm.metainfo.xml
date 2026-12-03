@@ -65,19 +65,9 @@
 
   <screenshots>
     <screenshot type="default">
-      <caption>Terminal with a file browser that follows the terminal folder</caption>
-      <caption xml:lang="de">Terminal mit Dateibrowser, der dem Terminal-Ordner folgt</caption>
-      <image type="source" width="2938" height="1664">https://pkg.werklade.de/werkterm/media/werkterm-terminal-1.png</image>
-    </screenshot>
-    <screenshot>
-      <caption>Editor with color code preview and line ending switch</caption>
-      <caption xml:lang="de">Editor mit Farbcode-Vorschau und Zeilenende-Umschalter</caption>
-      <image type="source" width="2938" height="1664">https://pkg.werklade.de/werkterm/media/werkterm-editor-1.png</image>
-    </screenshot>
-    <screenshot>
-      <caption>File comparison</caption>
-      <caption xml:lang="de">Dateivergleich</caption>
-      <image type="source" width="2938" height="1664">https://pkg.werklade.de/werkterm/media/werkterm-compare-1.png</image>
+      <caption>Start page with quick connect and session search</caption>
+      <caption xml:lang="de">Startseite mit Schnellverbindung und Sitzungssuche</caption>
+      <image type="source" width="2938" height="1664">https://pkg.werklade.de/werkterm/media/werkterm-home-1.png</image>
     </screenshot>
     <screenshot>
       <caption>Saved sessions in folders and split view</caption>
@@ -85,9 +75,19 @@
       <image type="source" width="2938" height="1664">https://pkg.werklade.de/werkterm/media/werkterm-sessions-1.png</image>
     </screenshot>
     <screenshot>
-      <caption>Start page with quick connect and session search</caption>
-      <caption xml:lang="de">Startseite mit Schnellverbindung und Sitzungssuche</caption>
-      <image type="source" width="2938" height="1664">https://pkg.werklade.de/werkterm/media/werkterm-home-1.png</image>
+      <caption>File comparison</caption>
+      <caption xml:lang="de">Dateivergleich</caption>
+      <image type="source" width="2938" height="1664">https://pkg.werklade.de/werkterm/media/werkterm-compare-1.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Editor with color code preview and line ending switch</caption>
+      <caption xml:lang="de">Editor mit Farbcode-Vorschau und Zeilenende-Umschalter</caption>
+      <image type="source" width="2938" height="1664">https://pkg.werklade.de/werkterm/media/werkterm-editor-1.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Terminal with a file browser that follows the terminal folder</caption>
+      <caption xml:lang="de">Terminal mit Dateibrowser, der dem Terminal-Ordner folgt</caption>
+      <image type="source" width="2938" height="1664">https://pkg.werklade.de/werkterm/media/werkterm-terminal-1.png</image>
     </screenshot>
   </screenshots>
 

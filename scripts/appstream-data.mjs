@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 
@@ -17,6 +17,12 @@ const ICONS = [
   { size: 64, scale: 2, source: "128x128.png" },
   { size: 128, scale: 1, source: "128x128.png" },
   { size: 128, scale: 2, source: "128x128@2x.png" },
+];
+// App Center (Ubuntu) ignores cached icons and only uses stock or remote ones; it takes the first remote icon.
+const STOCK_ICON = "werkterm";
+const REMOTE_ICONS = [
+  { size: 128, source: "128x128.png" },
+  { size: 64, source: "64x64.png" },
 ];
 const PNG_SIGNATURE = Buffer.from("89504e470d0a1a0a", "hex");
 
@@ -249,7 +255,7 @@ function appendMetadata(lines, xml) {
   for (const [id, value] of ratings) lines.push(`    ${scalar(id)}: ${scalar(value)}`);
 }
 
-export function dep11Yaml({ dist, metainfo, screenshots = [], icons, version }) {
+export function dep11Yaml({ dist, metainfo, screenshots = [], icons, remoteIcons = [], stockIcon, version }) {
   checkDist(dist);
   const xml = withoutComments(metainfo);
   const component = xml.replace(/<developer\b[^>]*>[\s\S]*?<\/developer>/g, "");
@@ -287,10 +293,22 @@ export function dep11Yaml({ dist, metainfo, screenshots = [], icons, version }) 
     `ProjectLicense: ${scalar(license && xmlText(license))}`, "Url:",
     `  homepage: ${scalar(urls.homepage)}`, `  bugtracker: ${scalar(urls.bugtracker)}`);
   appendMetadata(lines, component);
-  lines.push("Icon:", "  cached:");
+  lines.push("Icon:");
+  if (stockIcon !== undefined) {
+    if (!/^[a-z0-9][a-z0-9._-]*$/.test(stockIcon)) throw new Error(`Ungültiger Stock-Icon-Name: ${stockIcon}`);
+    lines.push(`  stock: ${scalar(stockIcon)}`);
+  }
+  lines.push("  cached:");
   for (const { name, width, height, scale } of icons) {
     lines.push(`    - name: ${scalar(name)}`, `      width: ${width}`, `      height: ${height}`);
     if (scale === 2) lines.push("      scale: 2");
+  }
+  if (remoteIcons.length) {
+    lines.push("  remote:");
+    for (const { url, width, height } of remoteIcons) {
+      mediaName(url);
+      lines.push(`    - url: ${scalar(url)}`, `      width: ${width}`, `      height: ${height}`);
+    }
   }
   if (screenshots.length) {
     lines.push("Screenshots:");
@@ -351,6 +369,16 @@ export function iconTarballs(iconDir) {
   return tarballs;
 }
 
+export function remoteIconFiles(iconDir) {
+  return REMOTE_ICONS.map(({ size, source }) => {
+    const data = readFileSync(join(iconDir, source));
+    const { width, height } = pngSize(data);
+    if (width !== size || height !== size) throw new Error(`Falsche PNG-Bildgröße für ${source}: ${width}x${height}`);
+    const name = `werkterm-icon-${size}.png`;
+    return { name, data, icon: { url: MEDIA_URL + name, width, height } };
+  });
+}
+
 export function readScreenshotFiles(screenshots, mediaDir = MEDIA_DIR, warn = console.warn) {
   const names = new Set(screenshots.map(({ url }) => mediaName(url)));
   if (names.size > MAX_MEDIA_FILES) throw new Error(`Höchstens ${MAX_MEDIA_FILES} Screenshot-Dateien erlaubt`);
@@ -391,11 +419,18 @@ export function buildAppstreamData({
 }) {
   checkDist(dist);
   const { screenshots, files } = readScreenshotFiles(parseMetainfoScreenshots(metainfo), mediaDir);
-  if (files.reduce((sum, { data }) => sum + data.length, 0) > MAX_TOTAL_MEDIA_BYTES) {
-    throw new Error("Screenshot-Dateien für den Upload sind zusammen größer als 40 MiB");
+  const remote = remoteIconFiles(iconDir);
+  const media = [...files, ...remote.map(({ name, data }) => ({ name, data }))];
+  const clash = files.find(({ name }) => remote.some(icon => icon.name === name));
+  if (clash) throw new Error(`Screenshot-Name ist für ein Icon reserviert: ${clash.name}`);
+  if (media.length > MAX_MEDIA_FILES) throw new Error(`Höchstens ${MAX_MEDIA_FILES} Mediendateien erlaubt`);
+  if (media.reduce((sum, { data }) => sum + data.length, 0) > MAX_TOTAL_MEDIA_BYTES) {
+    throw new Error("Mediendateien für den Upload sind zusammen größer als 40 MiB");
   }
   const icons = ICONS.map(({ size, scale }) => ({ name: ICON_NAME, width: size, height: size, scale }));
-  const yaml = dep11Yaml({ dist, metainfo, screenshots, icons, version });
+  const yaml = dep11Yaml({
+    dist, metainfo, screenshots, icons, remoteIcons: remote.map(({ icon }) => icon), stockIcon: STOCK_ICON, version,
+  });
   const tarballs = iconTarballs(iconDir);
   const appstream = tarFiles([
     { name: "Components-amd64.yml.gz", data: gzipSync(yaml) },
@@ -406,9 +441,8 @@ export function buildAppstreamData({
   const appstreamPath = join(out, `appstream-${dist}.tar`);
   const mediaPath = join(out, "media.tar");
   writeFileSync(appstreamPath, appstream);
-  if (files.length) writeFileSync(mediaPath, tarFiles(files));
-  else rmSync(mediaPath, { force: true });
-  return { appstreamPath, mediaPath: files.length ? mediaPath : undefined };
+  writeFileSync(mediaPath, tarFiles(media));
+  return { appstreamPath, mediaPath };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
@@ -420,7 +454,7 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
     try {
       const { appstreamPath, mediaPath } = buildAppstreamData({ dist, out });
       console.log(`Erstellt: ${appstreamPath}`);
-      if (mediaPath) console.log(`Erstellt: ${mediaPath}`);
+      console.log(`Erstellt: ${mediaPath}`);
     } catch (error) {
       console.error(`Abbruch: ${error.message}`);
       process.exitCode = 1;

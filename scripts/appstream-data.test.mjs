@@ -92,6 +92,8 @@ it("emits deterministic DEP-11 YAML with localized text and absolute media URLs"
   const options = {
     dist: "test", metainfo, screenshots, version: "1.0.0",
     icons: [{ name: iconName, width: 64, height: 64, scale: 2 }],
+    remoteIcons: [{ url: "https://pkg.werklade.de/werkterm/media/werkterm-icon-64.png", width: 64, height: 64 }],
+    stockIcon: "werkterm",
   };
   const yaml = dep11Yaml(options);
   expect(yaml).toBe(dep11Yaml(options));
@@ -104,7 +106,10 @@ it("emits deterministic DEP-11 YAML with localized text and absolute media URLs"
   expect(yaml).toContain("ContentRating:\n  oars-1.1: {}\n");
   expect(yaml).toContain('Summary:\n  "C": "SSH terminal"\n  "de": "SSH-Terminal"');
   expect(yaml).toContain('  "de": "<p>Terminal &lt;Editor&gt;</p><ul><li>Reiter</li></ul>"');
-  expect(yaml).toContain(`Icon:\n  cached:\n    - name: "${iconName}"\n      width: 64\n      height: 64\n      scale: 2`);
+  expect(yaml).toContain(`Icon:\n  stock: "werkterm"\n  cached:\n    - name: "${iconName}"\n      width: 64\n      height: 64\n      scale: 2\n` +
+    '  remote:\n    - url: "https://pkg.werklade.de/werkterm/media/werkterm-icon-64.png"\n      width: 64\n      height: 64\n');
+  expect(() => dep11Yaml({ ...options, stockIcon: "../x" })).toThrow(/Stock-Icon/);
+  expect(() => dep11Yaml({ ...options, remoteIcons: [{ url: "https://example.com/x.png", width: 64, height: 64 }] })).toThrow();
   expect(yaml).toContain('Screenshots:\n  - default: true');
   expect(yaml).toContain('    caption:\n      "C": "Terminal & editor"\n      "de": "Terminal \\"Editor\\""');
   expect(yaml).toContain(`    source-image:\n      url: "${url}"\n      width: 1600\n      height: 900`);
@@ -198,7 +203,15 @@ describe("AppStream archives", () => {
     expect(existsSync(out)).toBe(false);
   });
 
-  it("packs only referenced PNGs and removes stale media.tar when screenshots are omitted", () => {
+  it("rejects a screenshot named like a remote icon", () => {
+    const name = "werkterm-icon-64.png";
+    writeFileSync(join(temp, name), pngHeader(1600, 900));
+    const xml = metainfo.replace(url, url.replace(screenshotName, name));
+    expect(() => buildAppstreamData({ dist: "test", out: join(temp, "out"), metainfo: xml, mediaDir: temp, version: "1.0.0" }))
+      .toThrow(/für ein Icon reserviert/);
+  });
+
+  it("packs only referenced PNGs plus the remote icons", () => {
     const data = pngHeader(1600, 900);
     writeFileSync(join(temp, screenshotName), data);
     writeFileSync(join(temp, "werkterm-editor-1.png"), data);
@@ -207,13 +220,18 @@ describe("AppStream archives", () => {
       const options = { dist: "stable", out: join(temp, "out"), mediaDir: temp, version: "1.0.0" };
       const { appstreamPath, mediaPath } = buildAppstreamData({ ...options, metainfo });
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("werkterm-editor-1.png"));
-      expect(inspectTar(mediaPath)).toEqual([{ name: screenshotName, type: "0", size: data.length, sha256: sha256(data) }]);
+      const iconEntries = [[128, "128x128.png"], [64, "64x64.png"]].map(([size, source]) => {
+        const icon = readFileSync(join(iconDir, source));
+        return { name: `werkterm-icon-${size}.png`, type: "0", size: icon.length, sha256: sha256(icon) };
+      });
+      expect(inspectTar(mediaPath)).toEqual([
+        { name: screenshotName, type: "0", size: data.length, sha256: sha256(data) }, ...iconEntries,
+      ]);
       expect(inspectTar(appstreamPath).map(entry => entry.name)).toEqual([
         "Components-amd64.yml.gz", "icons-64x64.tar.gz", "icons-64x64@2.tar.gz", "icons-128x128.tar.gz", "icons-128x128@2.tar.gz",
       ]);
       const noMedia = buildAppstreamData({ ...options, metainfo: metainfo.replace(screenshotBlock, "") });
-      expect(noMedia.mediaPath).toBeUndefined();
-      expect(existsSync(mediaPath)).toBe(false);
+      expect(inspectTar(noMedia.mediaPath)).toEqual(iconEntries);
       const tar = readFileSync(appstreamPath);
       const [components] = inspectTar(appstreamPath);
       expect(gunzipSync(tar.subarray(512, 512 + components.size)).toString()).not.toContain("Screenshots:");
@@ -235,12 +253,13 @@ describe("AppStream archives", () => {
     expect(() => readScreenshotFiles(screenshots, temp)).toThrow(/8 MiB/);
   });
 
-  it("accepts 40 MiB of screenshots and rejects one byte more before writing media.tar", () => {
+  it("accepts 40 MiB of media and rejects one byte more before writing media.tar", () => {
+    const iconBytes = ["64x64.png", "128x128.png"].reduce((sum, source) => sum + readFileSync(join(iconDir, source)).length, 0);
     const images = Array.from({ length: 6 }, (_, index) => {
       const name = `werkterm-terminal-${index + 1}.png`;
       const path = join(temp, name);
       writeFileSync(path, pngHeader(1600, 900));
-      truncateSync(path, (index < 4 ? 8 : 4) * 1024 * 1024);
+      truncateSync(path, (index < 4 ? 8 : 4) * 1024 * 1024 - (index === 5 ? iconBytes : 0));
       return `<screenshot${index === 0 ? ' type="default"' : ""}><image>${url.replace(screenshotName, name)}</image></screenshot>`;
     });
     const xml = metainfo.replace(screenshotBlock, `<screenshots>${images.join("")}</screenshots>`);
@@ -248,7 +267,7 @@ describe("AppStream archives", () => {
     const { mediaPath } = buildAppstreamData({ ...options, out: join(temp, "at-limit") });
     expect(existsSync(mediaPath)).toBe(true);
 
-    truncateSync(join(temp, "werkterm-terminal-6.png"), 4 * 1024 * 1024 + 1);
+    truncateSync(join(temp, "werkterm-terminal-6.png"), 4 * 1024 * 1024 - iconBytes + 1);
     const out = join(temp, "over-limit");
     expect(() => buildAppstreamData({ ...options, out })).toThrow(/zusammen größer als 40 MiB/);
     expect(existsSync(join(out, "media.tar"))).toBe(false);
