@@ -1,6 +1,8 @@
 //! Private keys stay in backend-owned tool entries. IPC returns public data only.
 mod csr;
+pub mod fetch;
 mod keys;
+pub mod view;
 
 use self::{
     csr::{CsrInfo, CsrSan, CsrSubject},

@@ -161,6 +161,8 @@ pub fn run() {
             certs::cert_csr_create,
             certs::cert_csr_save,
             certs::cert_key_close,
+            certs::view::cert_view_file,
+            certs::fetch::cert_fetch_chain,
             local_ports::local_ports,
             sessions::recent::recent_list,
             sessions::recent::recent_add,

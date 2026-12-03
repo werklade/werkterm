@@ -48,7 +48,7 @@ fn invalid(field: &str) -> String {
     ui_err("CERT_CSR_INVALID").detail(field).into()
 }
 
-fn dns_valid(value: &str, wildcard: bool) -> bool {
+pub(super) fn dns_valid(value: &str, wildcard: bool) -> bool {
     if value.len() > 253 {
         return false;
     }
