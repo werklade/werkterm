@@ -91,7 +91,7 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 - #35 ("SSH-Vorgang fehlgeschlagen: Failure: Failure" kurz nach dem Verbinden, Neu laden hilft): auf `main` (2026-11-30).
   Erste Auflistung wird bei SFTP-„Failure“ einmal nach 300 ms wiederholt, Meldung nennt Schritt und Pfad. Gegen echten
   sshd in WSL mit absichtlich gestörter SFTP-Antwort belegt (alt: Fehler, neu: gelingt). Ursache auf dem betroffenen
-  Server nicht belegt; schließen, wenn der Fehler in den nächsten Testbuilds ausbleibt.
+  Server nicht belegt. Am 2026-12-03 geschlossen: seit 1.4.0 nicht erneut aufgetreten.
 - #7 (Unterstriche): Ursache bestätigt (Mint 22.3, 1.3.0: bei Zeilenhöhe 1 unsichtbar, bei 1.2 sichtbar), xterm.js
   #4067 – der DOM-Renderer schneidet jede Zeile ab, DejaVu Sans Mono zeichnet `_` unter die Zelle. Fix auf `main`
   (Zeilen dürfen nach unten überstehen, `src/App.css`); vom Tester mit 1.3.1 bestätigt, geschlossen.
