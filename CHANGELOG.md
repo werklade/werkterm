@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- SSH tunnels: the editor groups the listening side (this computer or the SSH server) and the target side with hints such as "localhost = the SSH server itself", shows the route as a preview line (e.g. `127.0.0.1:8181 → via "server" → localhost:81`) and the list column is now "Listens on"; IPv6 addresses are shown in brackets (issue #59).
+
 ## [1.6.0] – 2026-12-03
 
 ### Added

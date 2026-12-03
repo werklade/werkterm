@@ -55,6 +55,7 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   für Fehler und Funktionswünsche auf GitHub.
 
 ## In Arbeit
+- #59 (Tunnel-Dialog verständlicher, Ziel 1.7.0): auf `feature/59-tunnel-dialog` (2026-12-03). Gruppen "Auf diesem Rechner"/"Auf dem SSH-Server" und "Ziel – vom … aus gesehen" mit Hinweisen, Vorschauzeile aus ganzen Satzvorlagen (de/en), Spalte "Lauscht auf", IPv6 in Klammern. Umsetzung Codex, Reviews Codex und code-reviewer eingearbeitet (Kontrast --fg-secondary, Vorschau als Beschreibung statt aria-live, Zonen-ID, Hinweise per aria-describedby); 1390 Vitest-Tests grün. Offen: Sichtprüfung in der App.
 - #13 (Zertifikatswerkzeug, Ziel Stable 1.6.0): auf Branch `feature/13-certs` (bis 26de043, 2026-12-03). Backend in reinem
   Rust (rcgen/ring, x509-parser, p12-keystore, rustls): Ansehen von Dateien (lokal, SSH, WSL), Schlüssel und CSR
   erzeugen, Serverkette abrufen; Grenzen gegen feindliche Dateien (KDF-, PKCS#12- und Größenbudget). Umsetzung
