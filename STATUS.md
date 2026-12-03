@@ -5,6 +5,9 @@ Stand: 2026-12-02
 Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 
 ## Erledigt
+- #10 AppStream-Screenshots und DEP-11 auf pkg.werklade.de (stable und test), am 2026-12-03 im Ubuntu-App-Zentrum
+  bestätigt. App-Zentrum ignoriert `cached`-Icons, daher zusätzlich `stock`- und `remote`-Icons (ce1dc82);
+  Startseite ist Hauptbild. Die Metainfo im .deb enthält die Screenshots ab dem nächsten Release.
 - Terminals: lokal (PowerShell bzw. `$SHELL`, WSL-Tab), SSH, Telnet, seriell; Split-Ansicht (1/2/4), MultiExec,
   Sitzungs-Logging, Terminal-Kontextmenü, Einfügen mit Rückfrage (Auswahl merkbar: Tab, Profil, dauerhaft),
   Terminal-Zoom (Strg+Mausrad, Zwei-Finger-Geste).
@@ -41,12 +44,6 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   für Fehler und Funktionswünsche auf GitHub.
 
 ## In Arbeit
-- #10 (AppStream-Screenshots und DEP-11): werkterm-Teil auf `main` (efa24c9, Screenshots und Metainfo 461908d),
-  Server-Teil in werklade/packages gepusht (94695b3, 4da751d). Am 2026-12-03 auf dem VPS eingespielt (Nutzer: Hook,
-  Publish-Skript, `DebIndices` in beiden Distributionen, nginx-Location `/<produkt>/media/`) und Daten für `test`
-  und `stable` hochgeladen; von außen geprüft (Bilder identisch, InRelease signiert, alle DEP-11-Prüfsummen ok).
-  Offen: Anzeige in GNOME Software/Discover prüfen; die Metainfo im .deb enthält die Screenshots ab dem nächsten
-  Release.
 - #32 (Drag & Drop im Dateibrowser): Schritt 1 Verschieben (08ceda1) und Schritt 2 Herausziehen (90d05c8) auf
   `main`, Umsetzung Codex, Reviews Codex und code-reviewer eingearbeitet; Windows- und Linux-Clippy, Rust- und
   Vitest-Tests grün. Herausziehen unter Linux mit eigener GTK-Umsetzung (drag-rs kodiert URIs nicht). Mit Testbuild
