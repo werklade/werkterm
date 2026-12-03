@@ -46,3 +46,30 @@ export function sessionRoute(id: string, sessions: SavedSession[]): string {
   const name = route[0] ?? t("tunnel.sessionMissing");
   return route.length > 1 ? t("tunnel.route", { name, route: route.slice(1).reverse().join(" → ") }) : name;
 }
+
+/** Display form of host:port. Every host containing ":" (IPv6, also with a zone id such as
+ * fe80::1%eth0) is put in brackets; an already bracketed host is kept. Display only, not validation. */
+export function formatTunnelEndpoint(host: string, port: number | string | null): string {
+  const bare = /^\[.*\]$/.test(host) ? host.slice(1, -1) : host;
+  const address = bare.includes(":") ? `[${bare}]` : host;
+  return port === null ? address : `${address}:${port}`;
+}
+
+/** Port as shown in the preview: "?" while the entered value is outside the allowed range. */
+function previewPort(port: number | null, min: number): number | string {
+  return port !== null && Number.isInteger(port) && port >= min && port <= 65535 ? port : "?";
+}
+
+export function tunnelPreview(tunnel: Tunnel, sessions: SavedSession[]): {
+  key: "tunnel.preview.local" | "tunnel.preview.remote" | "tunnel.preview.dynamic";
+  params: { bind: string; session: string; target: string };
+} {
+  return {
+    key: `tunnel.preview.${tunnel.kind}`,
+    params: {
+      bind: formatTunnelEndpoint(tunnel.bind_address, previewPort(tunnel.bind_port, tunnel.kind === "remote" ? 0 : 1)),
+      session: tunnel.session_id ? sessionRoute(tunnel.session_id, sessions) : "",
+      target: tunnel.kind === "dynamic" ? "" : formatTunnelEndpoint(tunnel.target_host, previewPort(tunnel.target_port, 1)),
+    },
+  };
+}

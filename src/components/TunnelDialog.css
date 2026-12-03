@@ -2,12 +2,35 @@
 .tunnel-dialog td { max-width: 240px; overflow-wrap: anywhere; }
 .tunnel-dialog td button { margin: 2px; }
 .tunnel-editor { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
-.tunnel-editor > h3, .tunnel-editor > p, .tunnel-editor > .dialog-actions, .tunnel-warning { grid-column: 1 / -1; }
+.tunnel-editor > h3, .tunnel-editor > p, .tunnel-editor > fieldset,
+.tunnel-editor > .tunnel-session, .tunnel-editor > .dialog-actions, .tunnel-warning { grid-column: 1 / -1; }
 .tunnel-editor label { display: flex; gap: 8px; align-items: center; }
 .tunnel-editor input:not([type=checkbox]), .tunnel-editor select { flex: 1; min-width: 0; }
 .tunnel-warning { padding: 12px; border: 1px solid var(--warning); background: var(--warning-bg); }
 .tunnel-warning label { margin-top: 8px; }
-.tunnel-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--fg-muted); margin-right: 6px; }
+.tunnel-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--fg-muted); margin-inline-end: 6px; }
 .tunnel-dot.running { background: var(--success); }
 .tunnel-dot.connecting, .tunnel-dot.reconnecting { background: var(--warning); }
 .tunnel-dot.error { background: var(--danger); }
+
+.tunnel-editor fieldset {
+  min-inline-size: 0;
+  margin-inline: 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.tunnel-editor legend { max-inline-size: 100%; padding-inline: 4px; }
+.tunnel-endpoint {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto min(8em, 40%);
+  align-items: end;
+  gap: 8px;
+}
+.tunnel-endpoint label { display: grid; align-items: stretch; min-inline-size: 0; gap: 4px; }
+.tunnel-endpoint input { box-sizing: border-box; inline-size: 100%; }
+.tunnel-endpoint > span { padding-block-end: 4px; }
+.tunnel-hint, .tunnel-preview, .tunnel-editor legend { overflow-wrap: anywhere; }
+.tunnel-hint, .tunnel-preview { color: var(--fg-secondary); }
+.tunnel-hint { margin-block: 8px 0; }
+.tunnel-preview { margin-block: 0; }
