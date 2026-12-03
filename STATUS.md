@@ -51,11 +51,11 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   für Fehler und Funktionswünsche auf GitHub.
 
 ## In Arbeit
-- #13 (Zertifikatswerkzeug, Ziel 1.6.0): auf Branch `feature/13-certs` (bis 26de043, 2026-12-03). Backend in reinem
+- #13 (Zertifikatswerkzeug, Ziel Stable 1.6.0): auf Branch `feature/13-certs` (bis 26de043, 2026-12-03). Backend in reinem
   Rust (rcgen/ring, x509-parser, p12-keystore, rustls): Ansehen von Dateien (lokal, SSH, WSL), Schlüssel und CSR
   erzeugen, Serverkette abrufen; Grenzen gegen feindliche Dateien (KDF-, PKCS#12- und Größenbudget). Umsetzung
   Codex, mehrere Review-Runden Codex und code-reviewer eingearbeitet; Clippy, Rust- und Vitest-Tests grün. Offen:
-  Praxistest in der App, 0600 unter Linux und ACL-Erhalt unter Windows, Testbuild 1.6.0.
+  Praxistest in der App, 0600 unter Linux und ACL-Erhalt unter Windows, Testbuild 1.5.1.
 - #57 (Zertifikate aus Nginx Proxy Manager abfragen): Idee, Backlog.
 - #32 (Drag & Drop im Dateibrowser): Schritt 1 Verschieben (08ceda1) und Schritt 2 Herausziehen (90d05c8) auf
   `main`, Umsetzung Codex, Reviews Codex und code-reviewer eingearbeitet; Windows- und Linux-Clippy, Rust- und
@@ -245,6 +245,6 @@ Hier nur, was nicht öffentlich geführt wird:
   Icon-Änderung.
 
 ## Nächster Schritt
-- #13 auf `feature/13-certs` fertigstellen: Praxistest, Testbuild 1.6.0, danach Merge nach `main`.
+- #13 auf `feature/13-certs` fertigstellen: Praxistest, Testbuild 1.5.1, danach Merge nach `main`.
 - Danach 2.0.0: #47 (RDP/VNC); #46 und #57 ohne Milestone im Backlog.
 - Release-Ablauf: `docs/release.md`.
