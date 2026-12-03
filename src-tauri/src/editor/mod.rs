@@ -107,7 +107,7 @@ fn check_size(size: u64) -> Result<(), String> {
         Ok(())
     }
 }
-fn io_error(error: impl std::fmt::Display) -> String {
+pub(crate) fn io_error(error: impl std::fmt::Display) -> String {
     UiError::new("FILE_ACCESS_FAILED").detail(error).into()
 }
 

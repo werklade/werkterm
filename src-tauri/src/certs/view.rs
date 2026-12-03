@@ -525,6 +525,82 @@ pub async fn cert_view_file(path: String, password: Option<String>) -> Result<Ce
     .map_err(|_| super::FAILED)?
 }
 
+fn validate_remote_path(path: &str) -> Result<(), String> {
+    if path.is_empty() || path.contains('\0') {
+        return Err(super::INVALID_INPUT.into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn cert_view_remote(
+    ssh: tauri::State<'_, std::sync::Arc<crate::ssh::SshManager>>,
+    id: u32,
+    path: String,
+    password: Option<String>,
+) -> Result<CertView, String> {
+    use crate::{editor::io_error, ui_error::UiError};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let password = password.map(Zeroizing::new);
+    validate_remote_path(&path)?;
+    let sftp = ssh.editor_sftp(id, ssh.sudo_active(id).await?).await?;
+    let metadata = sftp.metadata(path.clone()).await.map_err(io_error)?;
+    if !metadata.is_regular() {
+        return Err(UiError::new("CERT_INVALID_INPUT").detail("not_file").into());
+    }
+    if metadata.size.ok_or(ui_code("FILE_SIZE_UNKNOWN"))? > MAX_FILE_BYTES {
+        return Err(super::file_too_large("4 MiB"));
+    }
+    let mut remote = sftp.open(path).await.map_err(io_error)?;
+    let mut data = Zeroizing::new(Vec::new());
+    let read = (&mut remote)
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut data)
+        .await
+        .map_err(io_error);
+    let closed = remote.shutdown().await.map_err(io_error);
+    read?;
+    closed?;
+    if data.len() as u64 > MAX_FILE_BYTES {
+        return Err(super::file_too_large("4 MiB"));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        view_bytes(&data, password.as_deref().map(String::as_str), now_unix())
+    })
+    .await
+    .map_err(|_| super::FAILED)?
+}
+
+#[tauri::command]
+pub async fn cert_view_wsl(
+    distro: String,
+    path: String,
+    password: Option<String>,
+) -> Result<CertView, String> {
+    let password = password.map(Zeroizing::new);
+    if !cfg!(windows) {
+        return Err(super::INVALID_INPUT.into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let local_path = crate::local_fs::wsl_local_path(&distro, &path)?;
+        let local_path = local_path
+            .canonicalize()
+            .or_else(|original_error| {
+                crate::local_fs::wsl_resolved_local_path(&distro, &path)
+                    .and_then(|resolved| resolved.canonicalize().ok())
+                    .ok_or(original_error)
+            })
+            .map_err(super::file_error)?;
+        if !local_path.is_absolute() {
+            return Err(super::INVALID_INPUT.into());
+        }
+        view_file(&local_path, password.as_deref().map(String::as_str))
+    })
+    .await
+    .map_err(|_| super::FAILED)?
+}
+
 mod p12 {
     use super::*;
     use cms::{
@@ -536,9 +612,14 @@ mod p12 {
         AnyRef, Decode, Reader, Tagged,
         asn1::{ContextSpecific, ObjectIdentifier, OctetStringRef, UintRef},
     };
+    use p12_keystore::{
+        KeyStore, KeyStoreEntry, Pkcs12ImportPolicy, error::Error as KeyStoreError,
+    };
     use pkcs5::pbes2;
     use pkcs12::{
-        CertBag, MacData, PKCS_12_CERT_BAG_OID, PKCS_12_KEY_BAG_OID, PKCS_12_PKCS8_KEY_BAG_OID,
+        CertBag, MacData, PKCS_12_CERT_BAG_OID, PKCS_12_KEY_BAG_OID,
+        PKCS_12_PBE_WITH_SHAAND3_KEY_TRIPLE_DES_CBC, PKCS_12_PBE_WITH_SHAAND128_BIT_RC2_CBC,
+        PKCS_12_PBEWITH_SHAAND40_BIT_RC2_CBC, PKCS_12_PKCS8_KEY_BAG_OID,
         PKCS_12_SAFE_CONTENTS_BAG_OID, PKCS_12_SECRET_BAG_OID, PKCS_12_X509_CERT_OID,
         pbe_params::{EncryptedPrivateKeyInfo, Pbes2Params},
     };
@@ -807,6 +888,17 @@ mod p12 {
             Ok(())
         })?;
         let password = password.unwrap_or_default();
+        if safes.iter().any(|safe| {
+            matches!(safe, Safe::Encrypted(encrypted) if matches!(
+                encrypted.enc_content_info.content_enc_alg.oid,
+                PKCS_12_PBE_WITH_SHAAND3_KEY_TRIPLE_DES_CBC
+                    | PKCS_12_PBEWITH_SHAAND40_BIT_RC2_CBC
+                    | PKCS_12_PBE_WITH_SHAAND128_BIT_RC2_CBC
+            ))
+        }) {
+            return inspect_legacy(data, password, now, contains_private_key);
+        }
+
         if let Some(mac) = mac {
             verify_mac(&mac.decode_as()?, password, auth_safe.as_bytes())?;
         }
@@ -858,6 +950,41 @@ mod p12 {
         Ok(view)
     }
 
+    fn inspect_legacy(
+        data: &[u8],
+        password: &str,
+        now: i64,
+        contains_private_key: bool,
+    ) -> Result<CertView, Error> {
+        // Raw policy keeps standalone certificates and does not duplicate linked chains.
+        let store =
+            KeyStore::from_pkcs12(data, password, Pkcs12ImportPolicy::Raw).map_err(|error| {
+                match error {
+                    KeyStoreError::MacError(_) | KeyStoreError::UnpadError => Error::Password,
+                    _ => Error::Invalid,
+                }
+            })?;
+        let mut view = CertView::new("pkcs12");
+        view.contains_private_key = contains_private_key;
+        for (_, entry) in store.entries() {
+            match entry {
+                KeyStoreEntry::Certificate(cert) => {
+                    let der = cert.as_der();
+                    if view.certificates.len() >= MAX_CERTS {
+                        return Err(Error::CertificateLimit);
+                    }
+                    let cert = parse_certificate(der).ok_or(Error::Invalid)?;
+                    view.certificates.push(cert_info(&cert, der, now));
+                }
+                KeyStoreEntry::PrivateKeyChain(_) => view.contains_private_key = true,
+                KeyStoreEntry::Secret(_) => {}
+            }
+        }
+        // The keystore does not zeroize its private keys on drop.
+        drop(store);
+        Ok(view)
+    }
+
     pub(super) fn view(data: &[u8], password: Option<&str>, now: i64) -> Result<CertView, String> {
         inspect(data, password, now)
             .map_err(|error| {
@@ -877,8 +1004,8 @@ mod p12 {
         use super::*;
         use der::{Any, Encode, asn1::OctetString};
         use pkcs12::{
-            AuthenticatedSafe, PKCS_12_PBE_WITH_SHAAND3_KEY_TRIPLE_DES_CBC, Pfx, SafeBag,
-            pbe_params::Pkcs12PbeParams, pfx::Version, safe_bag::SafeContents,
+            AuthenticatedSafe, Pfx, SafeBag, pbe_params::Pkcs12PbeParams, pfx::Version,
+            safe_bag::SafeContents,
         };
 
         fn with_clear_bags(fixture: Option<&[u8]>, bags: SafeContents) -> Vec<u8> {
@@ -1305,7 +1432,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn validates_remote_view_paths() {
+        for path in ["", "/tmp/bad\0name"] {
+            assert_eq!(
+                validate_remote_path(path).unwrap_err(),
+                super::super::INVALID_INPUT
+            );
+        }
+        for path in ["certificate.p12", "/tmp/my certificate.p12"] {
+            assert!(validate_remote_path(path).is_ok());
+        }
+    }
+
     pub(super) fn pkcs12_fixture(password: &str) -> Vec<u8> {
+        pkcs12_fixture_with_algorithm(
+            password,
+            p12_keystore::EncryptionAlgorithm::PbeWithHmacSha256AndAes256,
+        )
+    }
+
+    fn pkcs12_fixture_with_algorithm(
+        password: &str,
+        algorithm: p12_keystore::EncryptionAlgorithm,
+    ) -> Vec<u8> {
         let key = KeyPair::generate().unwrap();
         let cert = CertificateParams::default().self_signed(&key).unwrap();
         let entry = PrivateKeyChain::new(
@@ -1317,10 +1467,63 @@ mod tests {
         store.add_entry("test", KeyStoreEntry::PrivateKeyChain(entry));
         store
             .writer(password)
+            .encryption_algorithm(algorithm)
             .encryption_iterations(10)
             .mac_iterations(10)
             .write()
             .unwrap()
+    }
+
+    #[test]
+    fn views_legacy_pkcs12_and_reports_password_errors() {
+        use p12_keystore::EncryptionAlgorithm::*;
+
+        // The writer's Rc4-named variant emits the 40-bit RC2 OID.
+        for algorithm in [PbeWithShaAnd3KeyTripleDesCbc, PbeWithShaAnd40BitRc4Cbc] {
+            let data = pkcs12_fixture_with_algorithm("test", algorithm);
+            let view = view_bytes(&data, Some("test"), 0).unwrap();
+            assert_eq!(view.kind, "pkcs12");
+            assert!(view.contains_private_key);
+            assert_eq!(view.certificates.len(), 1);
+            assert_eq!(
+                view_bytes(&data, Some("wrong"), 0).unwrap_err(),
+                "CERT_P12_PASSWORD_WRONG"
+            );
+            assert_eq!(
+                view_bytes(&data, None, 0).unwrap_err(),
+                "CERT_P12_PASSWORD_REQUIRED"
+            );
+            let data = pkcs12_fixture_with_algorithm("", algorithm);
+            assert!(view_bytes(&data, None, 0).unwrap().contains_private_key);
+        }
+    }
+
+    #[test]
+    fn rejects_expensive_legacy_safe_before_import() {
+        use cms::encrypted_data::EncryptedData;
+        use der::{Decode, Encode, asn1::Any};
+        use p12_keystore::EncryptionAlgorithm::PbeWithShaAnd3KeyTripleDesCbc;
+        use pkcs12::{AuthenticatedSafe, Pfx, pbe_params::Pkcs12PbeParams};
+
+        let data = pkcs12_fixture_with_algorithm("test", PbeWithShaAnd3KeyTripleDesCbc);
+        let mut pfx = Pfx::from_der(&data).unwrap();
+        let mut safes = AuthenticatedSafe::from_der(pfx.auth_safe.content.value()).unwrap();
+        let safe = safes
+            .iter_mut()
+            .find(|safe| safe.content_type.to_string() == "1.2.840.113549.1.7.6")
+            .unwrap();
+        let mut encrypted: EncryptedData = safe.content.decode_as().unwrap();
+        let algorithm = &mut encrypted.enc_content_info.content_enc_alg;
+        let mut params: Pkcs12PbeParams =
+            algorithm.parameters.as_ref().unwrap().decode_as().unwrap();
+        params.iterations = 200_001;
+        algorithm.parameters = Some(Any::encode_from(&params).unwrap());
+        safe.content = Any::encode_from(&encrypted).unwrap();
+        pfx.auth_safe.content = Any::new(der::Tag::OctetString, safes.to_der().unwrap()).unwrap();
+        assert_eq!(
+            view_bytes(&pfx.to_der().unwrap(), Some("test"), 0).unwrap_err(),
+            "CERT_P12_TOO_EXPENSIVE"
+        );
     }
 
     #[test]
