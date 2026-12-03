@@ -51,6 +51,8 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   für Fehler und Funktionswünsche auf GitHub.
 
 ## In Arbeit
+- Release 1.6.0 (2026-12-03): Zertifikatswerkzeug (#13, #58), vom Nutzer mit Testbuild 1.5.3 geprüft;
+  `feature/13-certs` per Fast-Forward nach `main`. Veröffentlichung siehe unten.
 - #13 (Zertifikatswerkzeug, Ziel Stable 1.6.0): auf Branch `feature/13-certs` (bis 26de043, 2026-12-03). Backend in reinem
   Rust (rcgen/ring, x509-parser, p12-keystore, rustls): Ansehen von Dateien (lokal, SSH, WSL), Schlüssel und CSR
   erzeugen, Serverkette abrufen; Grenzen gegen feindliche Dateien (KDF-, PKCS#12- und Größenbudget). Umsetzung
@@ -264,6 +266,8 @@ Hier nur, was nicht öffentlich geführt wird:
   Icon-Änderung.
 
 ## Nächster Schritt
-- #13 auf `feature/13-certs` fertigstellen: Rückmeldung zum Testbuild 1.5.3 (#13, #58), danach Merge nach `main`.
-- Danach 2.0.0: #47 (RDP/VNC); #46 und #57 ohne Milestone im Backlog.
+- 1.6.0 veröffentlichen (Stable), danach #13 und #58 schließen.
+- 1.7.0: #57 (Zertifikate aus Nginx Proxy Manager), Stufe 1 Ansehen über SSH-Tunnel oder HTTPS, Stufe 2 Hochladen,
+  Erneuern, Proxy-Host zuweisen.
+- Danach 2.0.0: #47 (RDP/VNC); #46 ohne Milestone im Backlog.
 - Release-Ablauf: `docs/release.md`.

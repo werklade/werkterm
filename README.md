@@ -47,7 +47,7 @@ Werkterm is an independent project with no affiliation to Mobatek. It has not be
 - **SFTP browser:** Follow Terminal Folder via OSC 7, navigation, sorting, multi-selection with Shift/Ctrl, queued file and folder transfers with progress/cancellation and drag and drop. Entries are moved by dragging them onto a folder; files and folders can be dragged out to the desktop or a file manager after a short download step. Create and rename files/directories, confirmed recursive deletion, recursive chmod with separate file/directory settings, sudo mode and “remember for comparison”. Context menu with copy path, insert path into the terminal (also by middle click) and properties. Local and WSL directory browsing is also available; WSL tabs can open mounted Windows drives such as `/mnt/c` and follow symbolic links to folders.
 - **Sessions:** folders (move by mouse or keyboard, rename, create empty, with undo), search, quick connect, recent sessions and last-tab restoration. Selectable data folder, for example for several devices through a cloud client. Session import from MobaXterm and WindTerm; color import from MobaXterm. Saved passwords use the system keyring. Encrypted imported passwords are not recovered.
 - **Editor:** syntax highlighting, folding, search/replace and live color-code backgrounds with BT.601 contrast selection. CRLF/LF/CR detection and conversion, mixed-line-ending warning, UTF-8 with/without BOM, conflict checks and in-place saving with permissions preserved. Saving to a server asks for confirmation first (can be turned off in Settings).
-- **Tools:** read-only file comparison (local/remote/mixed), recursive folder comparison with optional content comparison, macros with recording, text/wait/prompt steps and shortcuts, SSH key generation, open local ports, ASCII table and Tux wanderer idle animation. Linux serial-permission assistance identifies device groups such as dialout/uucp and offers a confirmed command in a local terminal.
+- **Tools:** certificate tool: view certificates, chains, CSRs and PKCS#12, create key and CSR in one step in a domain folder (single domain, SAN, wildcard), overview of the certificate folder with expiry warning, project folders, sorting, grouping and expiry list, export as PEM, chain, DER, PKCS#7 and PKCS#12, fetch the certificate chain of a TLS server. read-only file comparison (local/remote/mixed), recursive folder comparison with optional content comparison, macros with recording, text/wait/prompt steps and shortcuts, SSH key generation, open local ports, ASCII table and Tux wanderer idle animation. Linux serial-permission assistance identifies device groups such as dialout/uucp and offers a confirmed command in a local terminal.
 
 ## Requirements
 
@@ -248,9 +248,9 @@ The Rust backend uses Tauri 2, `russh`, `russh-sftp`, `portable-pty`, `keyring` 
 
 ## Roadmap
 
-Planned work is tracked as GitHub issues: see the [milestones](https://github.com/werklade/werkterm/milestones) (open: 2.0.0). Progress is shown by the GitHub issue status (Backlog, Todo, In progress, In review, Done); bugs and features are told apart by the issue type. Finished but unreleased changes are listed under "Unreleased" in [CHANGELOG.md](CHANGELOG.md). Feature requests: [new issue](https://github.com/werklade/werkterm/issues/new/choose).
+Planned work is tracked as GitHub issues: see the [milestones](https://github.com/werklade/werkterm/milestones) (open: 1.7.0, 2.0.0). Progress is shown by the GitHub issue status (Backlog, Todo, In progress, In review, Done); bugs and features are told apart by the issue type. Finished but unreleased changes are listed under "Unreleased" in [CHANGELOG.md](CHANGELOG.md). Feature requests: [new issue](https://github.com/werklade/werkterm/issues/new/choose).
 
-Planned: RDP/VNC for 2.0.0 ([issue #47](https://github.com/werklade/werkterm/issues/47)).
+Planned: certificates from Nginx Proxy Manager for 1.7.0 ([issue #57](https://github.com/werklade/werkterm/issues/57)), RDP/VNC for 2.0.0 ([issue #47](https://github.com/werklade/werkterm/issues/47)).
 
 Deferred: detached tabs, popup console, Mosh.
 

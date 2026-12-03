@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.6.0] – 2026-12-03
+
 ### Added
 
 - Tools > Certificates: a certificate tool with four areas (issue #13).
