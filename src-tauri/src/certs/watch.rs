@@ -162,6 +162,16 @@ struct Base {
     projects: Projects,
 }
 
+fn archive_relative(path: &Path) -> Option<&Path> {
+    let mut parts = path.components();
+    match parts.next() {
+        Some(Component::Normal(name)) if super::archive::is_archive_name(name) => {
+            Some(parts.as_path())
+        }
+        _ => None,
+    }
+}
+
 impl Base {
     fn new(path: &Path, projects: Projects) -> Self {
         let mut paths = vec![path.to_path_buf()];
@@ -186,11 +196,7 @@ impl Base {
         event.need_rescan()
             || event.paths.iter().any(|path| {
                 self.relative(path).is_some_and(|rest| {
-                    if let Ok(archived) = rest.strip_prefix(super::archive::NAME) {
-                        archived.components().count() <= 3
-                    } else {
-                        rest.components().count() <= 3
-                    }
+                    archive_relative(rest).unwrap_or(rest).components().count() <= 3
                 })
             })
     }
@@ -207,7 +213,7 @@ impl Base {
     /// in a request folder, folders in a project): the classification may flip. Files in
     /// request folders of a project: the project may turn into a request folder.
     fn changes_folders(&self, rest: &Path) -> Option<bool> {
-        if let Ok(archived) = rest.strip_prefix(super::archive::NAME) {
+        if let Some(archived) = archive_relative(rest) {
             return match archived.components().count() {
                 0..=2 => Some(true),
                 3 => Some(false),
@@ -298,11 +304,13 @@ impl Folders {
             .as_ref()
             .and_then(|root| store::layout(root, store::LIMITS).ok())
             .unwrap_or_default();
-        let wanted: BTreeSet<_> = archive
+        let wanted: BTreeSet<_> = layout
+            .projects
             .into_iter()
-            .chain(layout.projects.into_iter().map(|(_, path)| path))
-            .chain(archived.projects.into_iter().map(|(_, path)| path))
+            .map(|(_, path)| path)
             .chain(layout.requests.into_iter().map(|(path, _)| path))
+            .chain(archive)
+            .chain(archived.projects.into_iter().map(|(_, path)| path))
             .chain(archived.requests.into_iter().map(|(path, _)| path))
             .take(MAX_WATCHED_FOLDERS)
             .collect();
@@ -631,6 +639,49 @@ mod tests {
         base.note(&event, &mut resync);
         assert!(resync.folders);
         assert!(!base.relevant(&Event::new(kind).add_path(request.join("more/deep.crt"))));
+    }
+
+    #[test]
+    fn matches_archive_events_case_insensitively_by_component() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = Base::new(temp.path(), Projects::default());
+        let kind = EventKind::Create(notify::event::CreateKind::File);
+        for name in ["_archive", "_ARCHIVE", "_Archive"] {
+            let path = PathBuf::from(name).join("project/request/cert.crt");
+            assert_eq!(base.changes_folders(&path), Some(false));
+            assert!(base.relevant(&Event::new(kind).add_path(temp.path().join(path))));
+        }
+        assert!(!base.relevant(
+            &Event::new(kind).add_path(temp.path().join("_archive-other/project/request/cert.crt"))
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prioritizes_live_requests_over_archived_folders_at_the_watch_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        for index in 0..store::LIMITS.projects {
+            std::fs::create_dir(base.join(format!("project-{index:03}"))).unwrap();
+        }
+        for index in 0..(store::LIMITS.requests - 2) {
+            let request = base.join(format!("request-{index:03}"));
+            std::fs::create_dir(&request).unwrap();
+            std::fs::write(request.join("test.csr"), b"").unwrap();
+        }
+        let root = base.join("_ARCHIVE");
+        let project = root.join("project");
+        let archived = project.join("request");
+        std::fs::create_dir_all(&archived).unwrap();
+        let mut folders = Folders::default();
+        folders
+            .sync(&mut Recorder::default(), base, &BTreeSet::new())
+            .unwrap();
+        assert_eq!(folders.0.len(), MAX_WATCHED_FOLDERS);
+        assert!(folders.0.contains(&base.join("request-497")));
+        assert!(folders.0.contains(&root));
+        assert!(folders.0.contains(&project));
+        assert!(!folders.0.contains(&archived));
     }
 
     #[test]

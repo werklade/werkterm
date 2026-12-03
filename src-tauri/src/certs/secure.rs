@@ -109,7 +109,7 @@ pub(super) mod win {
         Ok(())
     }
 
-    /// Deletes the opened entry even if read-only, without changing file attributes.
+    /// Deletes the opened entry, clearing read-only on legacy filesystems if needed.
     pub(in super::super) fn delete_file(path: &Path) -> io::Result<()> {
         use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
         use windows_sys::Win32::Storage::FileSystem::{
@@ -136,9 +136,72 @@ pub(super) mod win {
             )
         } == 0
         {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            if !legacy_delete_required(&error) {
+                return Err(error);
+            }
+            drop(file);
+            return delete_file_legacy(path);
         }
         Ok(())
+    }
+
+    pub(super) fn legacy_delete_required(error: &io::Error) -> bool {
+        use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED};
+        error.raw_os_error().is_some_and(|code| {
+            code == ERROR_INVALID_PARAMETER as i32 || code == ERROR_NOT_SUPPORTED as i32
+        })
+    }
+
+    pub(super) fn delete_file_legacy(path: &Path) -> io::Result<()> {
+        use std::{fs, os::windows::fs::OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_BASIC_INFO,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES,
+            FileBasicInfo, GetFileInformationByHandleEx, SetFileInformationByHandle,
+        };
+        let file = fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let mut info = FILE_BASIC_INFO::default();
+        let size = size_of::<FILE_BASIC_INFO>() as u32;
+        // SAFETY: the live file handle and buffer match the FileBasicInfo class.
+        if unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileBasicInfo,
+                (&mut info as *mut FILE_BASIC_INFO).cast(),
+                size,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let attributes = info.FileAttributes & !FILE_ATTRIBUTE_READONLY;
+        let info = FILE_BASIC_INFO {
+            FileAttributes: if attributes == 0 {
+                FILE_ATTRIBUTE_NORMAL
+            } else {
+                attributes
+            },
+            ..Default::default()
+        };
+        // SAFETY: this updates attributes on the entry opened without following links.
+        if unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileBasicInfo,
+                (&info as *const FILE_BASIC_INFO).cast(),
+                size,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        drop(file);
+        // On Windows remove_file uses DeleteFileW, which deletes the link itself.
+        fs::remove_file(path)
     }
 
     /// NUL-terminated wide path for Win32 calls without the MAX_PATH limit: made absolute
@@ -400,6 +463,26 @@ pub(super) mod tests {
             );
         }
         assert!(restrict_error(io::Error::from_raw_os_error(5)).starts_with("CERT_FAILED"));
+    }
+
+    #[test]
+    fn legacy_delete_clears_read_only_and_only_retries_unsupported_errors() {
+        for code in [50, 87] {
+            assert!(win::legacy_delete_required(&io::Error::from_raw_os_error(
+                code
+            )));
+        }
+        assert!(!win::legacy_delete_required(&io::Error::from_raw_os_error(
+            5
+        )));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("readonly.key");
+        fs::write(&path, b"key").unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+        win::delete_file_legacy(&path).unwrap();
+        assert!(!path.exists());
     }
 
     #[test]

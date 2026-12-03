@@ -8,12 +8,13 @@ export interface CertificateUsage {
   proxyHosts: number;
 }
 
-export function CertificateRemoveDialog({ mode, name, project, info, usages, entries, now, busy, error, onClose, onConfirm, onExport }: {
+export function CertificateRemoveDialog({ mode, name, project, info, usages, uncheckedConnections, entries, now, busy, error, onClose, onConfirm, onExport }: {
   mode: "archive" | "delete";
   name: string;
   project: boolean;
   info: StoreRemoveInfo;
   usages: CertificateUsage[];
+  uncheckedConnections: readonly string[];
   entries: readonly StoreEntry[];
   now: number;
   busy: boolean;
@@ -27,7 +28,8 @@ export function CertificateRemoveDialog({ mode, name, project, info, usages, ent
   const dialog = useModal();
   const [checked, setChecked] = useState(false);
   const deleting = mode === "delete";
-  const needsCheck = deleting && (info.validCertificates.length > 0 || usages.length > 0);
+  const needsCheck = info.unknown > 0 || uncheckedConnections.length > 0
+    || (deleting && (info.validCertificates.length > 0 || usages.length > 0));
   const exportable = entries.filter(entry => entry.certificate);
   const title = deleting ? t("cert.archive.deleteTitle", { name }) : project
     ? t("cert.archive.projectTitle", { name }) : t("cert.archive.title", { name });
@@ -35,7 +37,7 @@ export function CertificateRemoveDialog({ mode, name, project, info, usages, ent
     onCancel={event => { event.preventDefault(); event.stopPropagation(); if (!busy) onClose(); }}>
     <h2 id={id}>{title}</h2>
     <div className="cert-section">
-      <p>{t(deleting ? "cert.archive.deleteCounts" : "cert.archive.counts", {
+      <p>{t("cert.archive.counts", {
         requests: info.requests, keys: info.keys, certificates: info.certificates,
       })}</p>
       {info.validCertificates.length > 0 && <ul>
@@ -50,6 +52,11 @@ export function CertificateRemoveDialog({ mode, name, project, info, usages, ent
           <li key={index}>{tp("cert.archive.npmUsage", proxyHosts, { connection })}</li>)}</ul>
         {!deleting && <p>{t("cert.archive.npmNote")}</p>}
       </div>}
+      {info.unknown > 0 && <p className="cert-notice cert-notice-warn">{tp("cert.archive.unknown", info.unknown)}</p>}
+      {uncheckedConnections.length > 0 && <ul className="cert-notice cert-notice-warn">
+        {uncheckedConnections.map((connection, index) =>
+          <li key={index}>{t("cert.archive.npmUnchecked", { connection })}</li>)}
+      </ul>}
       {deleting && <p className="cert-notice cert-notice-bad">{t("cert.archive.deleteNote")}</p>}
       {needsCheck && <label className="cert-check">
         <input type="checkbox" required disabled={busy} checked={checked} onChange={event => setChecked(event.target.checked)} />

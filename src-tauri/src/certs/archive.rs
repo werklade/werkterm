@@ -19,29 +19,87 @@ pub(super) fn is_archive_name(name: &OsStr) -> bool {
 
 pub(super) fn archive_root(base: &Path) -> Result<Option<PathBuf>, String> {
     let path = base.join(NAME);
+    #[cfg(target_os = "linux")]
+    let path = if matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+    {
+        let mut alternate = None;
+        for entry in fs::read_dir(base).map_err(file_error)? {
+            let entry = entry.map_err(file_error)?;
+            let name = entry.file_name();
+            if is_archive_name(&name)
+                && alternate.as_ref().is_none_or(|first| &name < first)
+                && entry.file_type().map_err(file_error)?.is_dir()
+            {
+                alternate = Some(name);
+            }
+        }
+        match alternate {
+            Some(name) => base.join(name),
+            None => path,
+        }
+    } else {
+        path
+    };
     match fs::symlink_metadata(&path) {
-        Ok(metadata) if real_dir(&metadata) => Ok(Some(path)),
+        Ok(metadata) if real_dir(&path, &metadata).map_err(file_error)? => Ok(Some(path)),
         Ok(_) => Err(invalid("folder").into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(file_error(error)),
     }
 }
 
-fn real_dir(metadata: &fs::Metadata) -> bool {
+pub(super) fn real_dir(_path: &Path, metadata: &fs::Metadata) -> io::Result<bool> {
     #[cfg(windows)]
-    {
+    if metadata.is_dir() {
         use std::os::windows::fs::MetadataExt;
         use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
         if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return false;
+            return Ok(!name_surrogate(&windows_directory(_path)?)?);
         }
     }
-    metadata.is_dir()
+    Ok(metadata.is_dir())
+}
+
+#[cfg(windows)]
+fn windows_directory(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+#[cfg(windows)]
+fn name_surrogate(handle: &fs::File) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_TAG_INFO, FileAttributeTagInfo, GetFileInformationByHandleEx,
+    };
+    let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
+    // SAFETY: the handle is live and the buffer matches the requested information class.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            handle.as_raw_handle(),
+            FileAttributeTagInfo,
+            (&mut info as *mut FILE_ATTRIBUTE_TAG_INFO).cast(),
+            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // IsReparseTagNameSurrogate: symlinks and junctions redirect names, cloud placeholders do not.
+    Ok(info.ReparseTag & 0x20000000 != 0)
 }
 
 fn ensure_dir(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if real_dir(&metadata) => Ok(false),
+        Ok(metadata) if real_dir(path, &metadata).map_err(file_error)? => Ok(false),
         Ok(_) => Err(invalid("folder").into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             project::create_secure_dir(path)?;
@@ -52,11 +110,30 @@ fn ensure_dir(path: &Path) -> Result<bool, String> {
 }
 
 fn checked_base(base_dir: &str) -> Result<PathBuf, String> {
-    let base = base_directory(base_dir)?;
-    if !real_dir(&fs::symlink_metadata(&base).map_err(file_error)?) {
-        return Err(invalid("base_dir").into());
+    fs::canonicalize(base_directory(base_dir)?).map_err(file_error)
+}
+
+fn rebase_path(base_dir: &str, base: &Path, path: &Path) -> Result<PathBuf, String> {
+    let relative = path
+        .strip_prefix(base)
+        .or_else(|_| path.strip_prefix(base_dir))
+        .map_err(|_| String::from(invalid("folder")))?;
+    if !relative.components().all(allowed_component) {
+        return Err(invalid("folder").into());
     }
-    Ok(base)
+    Ok(base.join(relative))
+}
+
+fn allowed_component(component: Component<'_>) -> bool {
+    let Component::Normal(_name) = component else {
+        return false;
+    };
+    #[cfg(windows)]
+    return _name
+        .to_str()
+        .is_some_and(|name| !name.ends_with(['.', ' ']) && !name.contains([':', '~']));
+    #[cfg(not(windows))]
+    true
 }
 
 /// Validates each component before doing any I/O through it. A root child can be a
@@ -65,21 +142,25 @@ fn relative_folder<'a>(root: &Path, path: &'a Path) -> Result<&'a Path, String> 
     let bad = || -> String { invalid("folder").into() };
     let relative = path.strip_prefix(root).map_err(|_| bad())?;
     let mut parts = relative.components();
-    let Some(Component::Normal(first)) = parts.next() else {
+    let Some(first @ Component::Normal(name)) = parts.next() else {
         return Err(bad());
     };
-    if is_archive_name(first) {
+    let second = parts.next();
+    if is_archive_name(name)
+        || !allowed_component(first)
+        || second.is_some_and(|part| !allowed_component(part))
+        || parts.next().is_some()
+    {
         return Err(bad());
     }
-    let top = root.join(first);
-    if !fs::symlink_metadata(&top).is_ok_and(|metadata| real_dir(&metadata)) {
-        return Err(bad());
-    }
-    if let Some(part) = parts.next()
-        && (!matches!(part, Component::Normal(_))
-            || parts.next().is_some()
-            || store::is_request_folder(&top)
-            || !fs::symlink_metadata(path).is_ok_and(|metadata| real_dir(&metadata)))
+    let top = root.join(name);
+    let valid_dir = |path: &Path| {
+        fs::symlink_metadata(path)
+            .and_then(|metadata| real_dir(path, &metadata))
+            .unwrap_or(false)
+    };
+    if !valid_dir(&top)
+        || (second.is_some() && (store::is_request_folder(&top) || !valid_dir(path)))
     {
         return Err(bad());
     }
@@ -122,15 +203,22 @@ fn move_to_parent(path: &Path, parent: &Path, created_parent: bool) -> Result<St
 
 fn archive(base_dir: &str, path: &Path) -> Result<String, String> {
     let base = checked_base(base_dir)?;
-    let relative = relative_folder(&base, path)?;
-    let root = base.join(NAME);
+    let path = rebase_path(base_dir, &base, path)?;
+    let relative = relative_folder(&base, &path)?;
+    let root = archive_root(&base)?;
+    {
+        let dir = checked_target(&base, root.as_deref(), &path)?;
+        plan_delete(&dir, 1, &mut 0, &mut |_, _, _| {})?;
+    }
+    let root = root.unwrap_or_else(|| base.join(NAME));
     ensure_dir(&root)?;
     let parent = root.join(relative.parent().ok_or(FAILED)?);
     let created_parent = parent != root && ensure_dir(&parent)?;
     if parent != root && !created_parent && store::is_request_folder(&parent) {
         return Err(invalid("folder").into());
     }
-    move_to_parent(path, &parent, created_parent)
+    let target = move_to_parent(&path, &parent, created_parent)?;
+    Ok(display_path(base_dir, &base, &target))
 }
 
 fn archived_folder<'a>(base: &Path, path: &'a Path) -> Result<(PathBuf, &'a Path), String> {
@@ -150,30 +238,78 @@ fn clean_parent(root: &Path, path: &Path) {
 
 fn restore(base_dir: &str, path: &Path) -> Result<String, String> {
     let base = checked_base(base_dir)?;
-    let (root, relative) = archived_folder(&base, path)?;
-    let parent = base.join(relative.parent().ok_or(FAILED)?);
-    // The last request may have left only loose certificate files behind,
-    // temporarily making the original project look like a request.
-    let created_parent = parent != base && ensure_dir(&parent)?;
-    let target = move_to_parent(path, &parent, created_parent)?;
-    clean_parent(&root, path);
-    Ok(target)
+    let path = rebase_path(base_dir, &base, path)?;
+    let (root, relative) = archived_folder(&base, &path)?;
+    checked_target(&base, Some(&root), &path)?;
+    let mut parent = base.join(relative.parent().ok_or(FAILED)?);
+    let mut created_parent = parent != base && ensure_dir(&parent)?;
+    // Loose certificate files left by the last request do not block restoration.
+    if parent != base && !created_parent && has_request_files(&parent)? {
+        let project = parent.file_name().ok_or(FAILED)?;
+        let mut available = None;
+        for number in 2..=99 {
+            let mut name = project.to_os_string();
+            name.push(format!("-{number}"));
+            let candidate = base.join(name);
+            match fs::symlink_metadata(&candidate) {
+                Ok(_) => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    project::create_secure_dir(&candidate)?;
+                    available = Some(candidate);
+                    break;
+                }
+                Err(error) => return Err(file_error(error)),
+            }
+        }
+        parent = available.ok_or_else(|| String::from(invalid("folder_exhausted")))?;
+        created_parent = true;
+    }
+    let target = move_to_parent(&path, &parent, created_parent)?;
+    clean_parent(&root, &path);
+    Ok(display_path(base_dir, &base, &target))
+}
+
+fn has_request_files(path: &Path) -> Result<bool, String> {
+    for entry in fs::read_dir(path).map_err(file_error)? {
+        let entry = entry.map_err(file_error)?;
+        if matches!(store::extension(&entry.path()).as_str(), "csr" | "key")
+            && entry.file_type().map_err(file_error)?.is_file()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn display_path(base_dir: &str, base: &Path, path: &str) -> String {
+    Path::new(path)
+        .strip_prefix(base)
+        .map(|relative| {
+            Path::new(base_dir)
+                .join(relative)
+                .to_string_lossy()
+                .into_owned()
+        })
+        .unwrap_or_else(|_| path.to_owned())
 }
 
 #[derive(serde::Serialize)]
 pub struct ArchiveList {
     archived: bool,
+    root: Option<PathBuf>,
     #[serde(flatten)]
     store: store::StoreList,
 }
 
 fn list(base_dir: &str) -> Result<ArchiveList, String> {
-    let store = match archive_root(&checked_base(base_dir)?)? {
-        Some(root) => store::list_root(&root, store::LIMITS)?,
+    let root = archive_root(&checked_base(base_dir)?)?;
+    let store = match &root {
+        Some(root) => store::list_root(root, store::LIMITS)?,
         None => store::StoreList::default(),
     };
     Ok(ArchiveList {
         archived: true,
+        root,
         store,
     })
 }
@@ -182,12 +318,14 @@ fn list(base_dir: &str) -> Result<ArchiveList, String> {
 /// Windows denies renames of the open directory by omitting FILE_SHARE_DELETE.
 struct OpenDirectory {
     path: PathBuf,
-    #[cfg(any(target_os = "linux", windows))]
+    name: std::ffi::OsString,
+    #[cfg(any(unix, windows))]
     _handle: fs::File,
 }
 
 impl OpenDirectory {
     fn open(path: &Path) -> io::Result<Self> {
+        let name = path.file_name().unwrap_or_default().to_owned();
         #[cfg(target_os = "linux")]
         {
             use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
@@ -196,40 +334,87 @@ impl OpenDirectory {
                 .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
                 .open(path)?;
             Ok(Self {
+                name,
                 path: PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd())),
                 _handle: handle,
             })
         }
         #[cfg(windows)]
         {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::{
-                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-                FILE_SHARE_WRITE,
-            };
-            let handle = fs::OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(path)?;
-            if !real_dir(&handle.metadata()?) {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            let handle = windows_directory(path)?;
+            let metadata = handle.metadata()?;
+            if !metadata.is_dir()
+                || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                    && name_surrogate(&handle)?)
+            {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             Ok(Self {
+                name,
                 path: path.to_owned(),
                 _handle: handle,
             })
         }
         #[cfg(not(any(target_os = "linux", windows)))]
         {
-            if !real_dir(&fs::symlink_metadata(path)?) {
+            if !real_dir(path, &fs::symlink_metadata(path)?)? {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             Ok(Self {
+                name,
                 path: path.to_owned(),
+                #[cfg(unix)]
+                _handle: fs::File::open(path)?,
             })
         }
     }
+}
+
+#[cfg(any(unix, windows))]
+fn identity(dir: &OpenDirectory) -> io::Result<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = dir._handle.metadata()?;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the handle is live and the output buffer is correctly sized.
+        if unsafe { GetFileInformationByHandle(dir._handle.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((
+            u64::from(info.dwVolumeSerialNumber),
+            (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        ))
+    }
+}
+
+fn checked_target(
+    base: &Path,
+    archive: Option<&Path>,
+    path: &Path,
+) -> Result<OpenDirectory, String> {
+    let target = OpenDirectory::open(path).map_err(file_error)?;
+    #[cfg(any(unix, windows))]
+    {
+        let target_identity = identity(&target).map_err(file_error)?;
+        for protected in std::iter::once(base).chain(archive) {
+            let dir = OpenDirectory::open(protected).map_err(file_error)?;
+            if target_identity == identity(&dir).map_err(file_error)? {
+                return Err(invalid("folder").into());
+            }
+        }
+    }
+    Ok(target)
 }
 
 struct DeleteEntry {
@@ -241,19 +426,35 @@ fn plan_delete(
     dir: &OpenDirectory,
     depth: usize,
     count: &mut usize,
+    inspect: &mut impl FnMut(&Path, &OsStr, bool),
 ) -> Result<Vec<DeleteEntry>, String> {
-    let mut plan = Vec::new();
-    for entry in fs::read_dir(&dir.path).map_err(file_error)? {
-        *count += 1;
-        if depth > MAX_DELETE_DEPTH || *count > MAX_DELETE_ENTRIES {
-            return Err(invalid("too_large").into());
-        }
-        let entry = entry.map_err(file_error)?;
-        let metadata = fs::symlink_metadata(entry.path()).map_err(file_error)?;
-        let children = if real_dir(&metadata) {
+    let available = if depth > MAX_DELETE_DEPTH {
+        0
+    } else {
+        MAX_DELETE_ENTRIES - *count
+    };
+    let mut entries = fs::read_dir(&dir.path)
+        .map_err(file_error)?
+        .take(available + 1)
+        .collect::<io::Result<Vec<_>>>()
+        .map_err(file_error)?;
+    if entries.len() > available {
+        return Err(invalid("too_large").into());
+    }
+    *count += entries.len();
+    entries.sort_unstable_by_key(fs::DirEntry::file_name);
+    let mut plan = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let path = entry.path();
+        let kind = entry.file_type().map_err(file_error)?;
+        let children = if kind.is_dir()
+            && real_dir(&path, &fs::symlink_metadata(&path).map_err(file_error)?)
+                .map_err(file_error)?
+        {
             let child = OpenDirectory::open(&entry.path()).map_err(file_error)?;
-            Some(plan_delete(&child, depth + 1, count)?)
+            Some(plan_delete(&child, depth + 1, count, inspect)?)
         } else {
+            inspect(&path, &dir.name, kind.is_file());
             None
         };
         plan.push(DeleteEntry {
@@ -275,7 +476,7 @@ fn delete_entries(dir: &OpenDirectory, plan: Vec<DeleteEntry>) -> io::Result<()>
             fs::remove_dir(path)?;
         } else {
             let metadata = fs::symlink_metadata(&path)?;
-            if real_dir(&metadata) {
+            if real_dir(&path, &metadata)? {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             unlink(&path, &metadata)?;
@@ -286,9 +487,11 @@ fn delete_entries(dir: &OpenDirectory, plan: Vec<DeleteEntry>) -> io::Result<()>
 
 fn delete_archived(base_dir: &str, path: &Path) -> Result<(), String> {
     let base = checked_base(base_dir)?;
-    let (_, relative) = archived_folder(&base, path)?;
+    let path = rebase_path(base_dir, &base, path)?;
+    let (root, relative) = archived_folder(&base, &path)?;
     let base_dir = OpenDirectory::open(&base).map_err(file_error)?;
-    let archive_dir = OpenDirectory::open(&base_dir.path.join(NAME)).map_err(file_error)?;
+    let archive_dir = OpenDirectory::open(&base_dir.path.join(root.file_name().ok_or(FAILED)?))
+        .map_err(file_error)?;
     let parent = relative
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
@@ -299,8 +502,8 @@ fn delete_archived(base_dir: &str, path: &Path) -> Result<(), String> {
     let parent_dir = project_dir.as_ref().unwrap_or(&archive_dir);
     let target = parent_dir.path.join(relative.file_name().ok_or(FAILED)?);
     {
-        let dir = OpenDirectory::open(&target).map_err(file_error)?;
-        let plan = plan_delete(&dir, 1, &mut 0)?;
+        let dir = checked_target(&base, Some(&root), &target)?;
+        let plan = plan_delete(&dir, 1, &mut 0, &mut |_, _, _| {})?;
         // Secure overwrite is unreliable on SSDs. Remove directory entries only.
         delete_entries(&dir, plan).map_err(file_error)?;
     }
@@ -316,7 +519,7 @@ fn unlink(path: &Path, metadata: &fs::Metadata) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::FileTypeExt;
-        if metadata.file_type().is_symlink_dir() || (!real_dir(metadata) && metadata.is_dir()) {
+        if metadata.file_type().is_symlink_dir() || metadata.is_dir() {
             return fs::remove_dir(path);
         }
         if metadata.permissions().readonly() && metadata.is_file() {
@@ -334,19 +537,33 @@ fn unlink(path: &Path, metadata: &fs::Metadata) -> io::Result<()> {
 
 fn remove_info(base_dir: &str, path: &Path) -> Result<store::RemoveInfo, String> {
     let base = checked_base(base_dir)?;
-    let root = if path
+    let path = rebase_path(base_dir, &base, path)?;
+    let root = archive_root(&base)?;
+    if path
         .strip_prefix(&base)
         .ok()
-        .and_then(|path| path.components().next())
+        .and_then(|rest| rest.components().next())
         .is_some_and(|part| matches!(part, Component::Normal(name) if is_archive_name(name)))
     {
-        archived_folder(&base, path)?.0
+        archived_folder(&base, &path)?;
     } else {
-        relative_folder(&base, path)?;
-        base
-    };
-    store::remove_info(&root, path)
+        relative_folder(&base, &path)?;
+    }
+    let dir = checked_target(&base, root.as_deref(), &path)?;
+    let mut info = store::RemoveInfo::default();
+    let now = super::view::now_unix();
+    plan_delete(&dir, 1, &mut 0, &mut |file, folder, regular| {
+        if regular {
+            info.inspect(file, &folder.to_string_lossy(), now);
+        } else {
+            info.unclassified();
+        }
+    })?;
+    Ok(info)
 }
+
+// The main folder is writable only by the user. Concurrent link swaps by another
+// process running as that user are outside the archive commands' threat model.
 
 async fn mutate<T: Send + 'static>(
     base_dir: String,
@@ -535,6 +752,174 @@ mod tests {
     }
 
     #[test]
+    fn refuses_targets_with_the_identity_of_either_protected_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let root = base.join(NAME);
+        let request = root.join("request");
+        fs::create_dir_all(&request).unwrap();
+        assert!(checked_target(base, Some(&root), base).is_err());
+        assert!(checked_target(base, Some(&root), &root).is_err());
+        assert!(checked_target(base, Some(&root), &request).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_windows_alias_components_before_opening_them() {
+        use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        for name in [
+            OsString::from("..."),
+            OsString::from("_archive."),
+            OsString::from("_archive "),
+            OsString::from("_archive::$INDEX_ALLOCATION"),
+            OsString::from("ARCHIV~1"),
+            OsString::from_wide(&[0xD800]),
+        ] {
+            assert!(!allowed_component(Component::Normal(&name)));
+            assert!(rebase_path(base.to_str().unwrap(), base, &base.join(&name)).is_err());
+            assert!(
+                rebase_path(
+                    base.to_str().unwrap(),
+                    base,
+                    &base.join("project").join(&name)
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn deleting_an_archive_unlinks_a_junction_without_touching_its_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let live = base.join("live");
+        let archived = base.join(NAME).join("archived");
+        request(&live);
+        request(&archived);
+        let junction = archived.join("junction");
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&live)
+            .output();
+        if !output.is_ok_and(|output| output.status.success()) {
+            return;
+        }
+        let base = base.to_str().unwrap();
+        assert!(delete_archived(base, &junction).is_err());
+        assert_eq!(json(remove_info(base, &archived).unwrap())["requests"], 1);
+        delete_archived(base, &archived).unwrap();
+        assert!(!junction.exists());
+        assert!(live.join("request.csr").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn accepts_a_symlink_as_the_configured_main_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        let alias = temp.path().join("alias");
+        request(&real.join("one"));
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let base = alias.to_str().unwrap();
+        let output = archive(base, &alias.join("one")).unwrap();
+        let archived = Path::new(&output);
+        assert!(real.join("_archive/one/request.csr").exists());
+        assert_eq!(json(remove_info(base, archived).unwrap())["requests"], 1);
+        restore(base, archived).unwrap();
+        assert!(real.join("one/request.csr").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn selects_the_archive_spelling_consistently_for_listing_and_mutations() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let upper = base.join("_ARCHIVE");
+        let mixed = base.join("_Archive");
+        request(&upper.join("old"));
+        request(&mixed.join("other"));
+        let base_str = base.to_str().unwrap();
+        let live = base.join("live");
+        request(&live);
+        assert_eq!(archive_root(base).unwrap(), Some(upper.clone()));
+        let archive_list = json(list(base_str).unwrap());
+        assert_eq!(archive_list["entries"][0]["folderName"], "old");
+        assert_eq!(
+            store::layout(base, store::LIMITS).unwrap().requests,
+            vec![(live.clone(), None)]
+        );
+        assert_eq!(
+            archive(base_str, &live).unwrap(),
+            upper.join("live").to_str().unwrap()
+        );
+        delete_archived(base_str, &upper.join("old")).unwrap();
+        assert!(mixed.join("other/request.csr").exists());
+        let exact = base.join(NAME);
+        fs::create_dir(&exact).unwrap();
+        assert_eq!(archive_root(base).unwrap(), Some(exact));
+    }
+
+    #[test]
+    fn restores_to_a_suffixed_project_when_the_original_contains_request_files() {
+        for extension in ["csr", "key"] {
+            let temp = tempfile::tempdir().unwrap();
+            let base = temp.path();
+            let project = base.join("project");
+            let archived = base.join("_archive/project/request");
+            request(&archived);
+            fs::create_dir(&project).unwrap();
+            fs::write(project.join(format!("live.{extension}")), b"live").unwrap();
+            fs::create_dir(base.join("project-2")).unwrap();
+            let expected = base.join("project-3").join("request");
+            assert_eq!(
+                restore(base.to_str().unwrap(), &archived).unwrap(),
+                expected.to_str().unwrap()
+            );
+            assert!(expected.join("request.csr").exists());
+            assert!(!project.join("request").exists());
+        }
+    }
+
+    #[test]
+    fn inspects_nested_archive_files_and_counts_only_leaf_certificates() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let project = base.join("_archive/project");
+        let nested = project.join("request/old");
+        fs::create_dir_all(&nested).unwrap();
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new(vec!["example.test".into()]).unwrap();
+        fs::write(
+            nested.join("cert.crt"),
+            params.self_signed(&key).unwrap().pem(),
+        )
+        .unwrap();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        fs::write(
+            nested.join("ca.cer"),
+            params.self_signed(&key).unwrap().der(),
+        )
+        .unwrap();
+        fs::write(nested.join("private.pem"), key.serialize_pem()).unwrap();
+        fs::write(nested.join("bundle.pfx"), b"opaque").unwrap();
+        fs::write(nested.join("invalid.crt"), b"invalid").unwrap();
+        fs::File::create(nested.join("oversized.pem"))
+            .unwrap()
+            .set_len(5 * 1024 * 1024)
+            .unwrap();
+        let info = json(remove_info(base.to_str().unwrap(), &project).unwrap());
+        assert_eq!(info["certificates"], 1);
+        assert_eq!(info["keys"], 1);
+        assert_eq!(info["unknown"], 3);
+        assert_eq!(info["validCertificates"].as_array().unwrap().len(), 1);
+        assert_eq!(info["validCertificates"][0]["folder"], "old");
+    }
+
+    #[test]
     fn live_layout_ignores_archive_before_spending_the_budget() {
         let temp = tempfile::tempdir().unwrap();
         request(&temp.path().join(NAME).join("project/archived"));
@@ -626,6 +1011,10 @@ mod tests {
             fs::write(wide.join(number.to_string()), []).unwrap();
         }
         for path in [&deep, &wide] {
+            assert_eq!(
+                remove_info(base_str, path).unwrap_err(),
+                String::from(invalid("too_large"))
+            );
             assert_eq!(
                 delete_archived(base_str, path).unwrap_err(),
                 String::from(invalid("too_large"))

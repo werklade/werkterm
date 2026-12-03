@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Certificates: archive request folders and projects (moved to `_archive` in the main folder), show the archive, restore entries to their original place and delete archived entries permanently. Confirmations name keys, still valid certificates, files that may hold private keys (e.g. PFX) and NPM usage; deleting those needs an extra acknowledgement and offers an export first (issue #60).
 - Certificates: Nginx Proxy Manager connections (issue #57, stage 1, read-only). The certificate overview shows the certificates of your own NPM instances as sections "NPM: <name>" with provider, expiry state, the proxy hosts using them and, for custom certificates, issuer and a match with a local request folder. Connect through a saved SSH session (recommended, the admin port stays internal), HTTPS (system roots, or a confirmed certificate fingerprint) or HTTP after a clear warning; 2FA codes are asked when needed. The password is stored in the OS keyring, the login token only in memory; NPM is only contacted when the overview opens or on refresh.
 
 ### Changed

@@ -262,13 +262,14 @@ export interface StoreEntry {
   csr: StoreCsr | null; key: StoreKey | null; certificate: StoreCertificate | null; errors: { file: string; code: string }[];
 }
 export interface StoreList { entries: StoreEntry[]; truncated: boolean; projects: string[] }
-export interface StoreArchiveList extends StoreList { archived: true }
+export interface StoreArchiveList extends StoreList { archived: true; root: string | null }
 
 export const listStore = (baseDir: string) => invoke<StoreList>("cert_store_list", { baseDir });
 export interface StoreRemoveInfo {
   requests: number;
   keys: number;
   certificates: number;
+  unknown: number;
   validCertificates: { folder: string; notAfter: number; sha256: string }[];
 }
 

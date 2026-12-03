@@ -31,7 +31,7 @@ describe("message catalogs", () => {
       setLanguage(language);
       expect(t("cert.archive.show")).toBe(language === "de" ? "Archiv anzeigen" : "Show archive");
       expect(t("cert.archive.counts", { requests: 2, keys: 3, certificates: 4 }))
-        .toBe(language === "de" ? "2 Anträge, 3 Schlüssel, 4 Zertifikate" : "2 requests, 3 keys, 4 certificates");
+        .toBe(language === "de" ? "Anträge: 2 · Schlüssel: 3 · Zertifikate: 4" : "Requests: 2 · Keys: 3 · Certificates: 4");
       expect(t("cert.archive.error.tooLarge")).not.toContain("cert.archive");
       expect(t("cert.project.error.reserved")).not.toContain("cert.project");
     }

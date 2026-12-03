@@ -5,7 +5,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { errorText } from "../lib/backendError";
 import {
   archiveErrorText, archiveStoreFolder, deleteArchivedStoreFolder, listStoreArchive, restoreStoreFolder, storeRemoveInfo,
-  buildOverview, createLatestGuard, entryState, entryViewSource, expiryListText, finishAttempt, exportErrorText, exportExtension, exportFileName, exportPassphraseProblem, EXPORT_FORMATS, exportWithOverwrite, formatDate, joinPath,
+  buildOverview, createLatestGuard, entryState, entryViewSource, expiryListText, finishAttempt, exportErrorText, exportExtension, exportFileName, exportPassphraseProblem, EXPORT_FORMATS, exportWithOverwrite, formatDate, joinPath, pathSeparator,
   listStore, STORE_CHANGED_EVENT, summarize, summaryText, unwatchStore, watchStore, type CertSource, type EntryGroup, type ExportFormat, type StoreArchiveList, type StoreEntry, type StoreList, type StoreRemoveInfo,
 } from "../lib/certs";
 import { GROUP_MODES, SORT_KEYS, type CertOverviewView, type GroupMode, type SortKey } from "../lib/certProject";
@@ -218,7 +218,7 @@ export function OverviewToolbar({ view, query, copied, copyDisabled, projectForm
     <label className="cert-check"><input type="checkbox" checked={view.onlyProblems} onChange={event => onView({ ...view, onlyProblems: event.target.checked })} />{t("cert.overview.onlyProblems")}</label>
     <button id="cert-overview-new-project-button" type="button" aria-expanded={projectFormOpen} aria-controls={projectFormOpen ? "cert-overview-new-project" : undefined} onClick={onNewProject}>{t("cert.project.new")}</button>
     {onToggleArchive && <button type="button" aria-expanded={archiveOpen} aria-controls={archiveOpen ? "cert-store-archive" : undefined}
-      onClick={onToggleArchive}>{t("cert.archive.show")}</button>}
+      onClick={onToggleArchive}>{t(archiveOpen ? "cert.archive.hide" : "cert.archive.show")}</button>}
     <button type="button" disabled={copyDisabled} onClick={onCopyList}>{copied ? t("cert.overview.copied") : t("cert.overview.copyList")}</button>
   </div>;
 }
@@ -363,6 +363,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   const [archiveError, setArchiveError] = useState("");
   const [actionError, setActionError] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
+  const actionLock = useRef(false);
   const [removing, setRemoving] = useState<{ target: FolderTarget; mode: "archive" | "delete"; info: StoreRemoveInfo } | null>(null);
   const [npmSnapshots, setNpmSnapshots] = useState(() => new Map<string, NpmSnapshot>());
   const folderRef = useRef(folder);
@@ -417,7 +418,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   // A new folder drops everything of the old one; answers of requests still in flight are ignored from now on.
   useEffect(() => { guard.invalidate(); setList(null); setLoading(false); setError(""); setMoving(null); setNewProject(false); setCollapsed(new Set());
     archiveRequested.current = false;
-    setArchived(null); setArchiveError(""); setRemoving(null); setActionError(""); setActionBusy(false);
+    setArchived(null); setArchiveError(""); setRemoving(null); setActionError(""); setStatus("");
     setExporting(null); setNpmSnapshots(new Map());
   }, [folder]);
   useEffect(() => { if (folder && active) void loadRef.current(); }, [folder, active]);
@@ -474,23 +475,40 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   };
 
   const prepareRemoval = async (mode: "archive" | "delete", target: FolderTarget) => {
-    if (actionBusy) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
     setActionError(""); setActionBusy(true);
     try {
       const info = await storeRemoveInfo(folder, target.path);
       if (currentFolder()) setRemoving({ mode, target, info });
     } catch (reason) {
       if (currentFolder()) setActionError(archiveErrorText(reason));
-    } finally { if (currentFolder()) setActionBusy(false); }
+    } finally {
+      actionLock.current = false;
+      if (mounted.current) setActionBusy(false);
+    }
   };
   const actOnFolder = async (mode: "archive" | "delete" | "restore", target: FolderTarget) => {
-    if (actionBusy) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
     setActionError(""); setActionBusy(true);
     try {
       const action = { archive: archiveStoreFolder, delete: deleteArchivedStoreFolder, restore: restoreStoreFolder }[mode];
-      await action(folder, target.path);
+      const destination = await action(folder, target.path);
       if (!currentFolder()) return;
       setRemoving(null);
+      if (destination) {
+        const nested = !target.project && Boolean(target.entries[0]?.project);
+        const length = nested ? 2 : 1;
+        const separator = pathSeparator(folder) === "\\" ? /[\\/]/ : "/";
+        const previous = target.path.split(separator).slice(-length).join("/");
+        const next = destination.split(separator);
+        if (previous !== next.slice(-length).join("/")) {
+          clearTimeout(statusTimer.current);
+          const path = next.slice(-(length + (mode === "archive" ? 1 : 0))).join("/");
+          setStatus(t(mode === "archive" ? "cert.archive.archivedAs" : "cert.archive.restoredAs", { path }));
+        }
+      }
       await load(true);
       if (currentFolder() && document.activeElement === document.body) {
         document.getElementById("cert-overview-search")?.focus();
@@ -500,9 +518,12 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
         setActionError(archiveErrorText(reason));
         await load(true);
       }
-    } finally { if (currentFolder()) setActionBusy(false); }
+    } finally {
+      actionLock.current = false;
+      if (mounted.current) setActionBusy(false);
+    }
   };
-  const archiveBase = joinPath(folder, "_archive");
+  const archiveBase = archived?.root ?? joinPath(folder, "_archive");
   const renderEntry = (entry: StoreEntry, inArchive: boolean) => {
     const target = { path: entry.path, name: entry.folderName, project: false, entries: [entry] };
     return <EntryCard entry={entry} now={now} archiveBusy={actionBusy} onReveal={() => reveal(entry)} onExport={() => setExporting(entry)}
@@ -568,6 +589,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       </OverviewStoreSections>
       {removing && <CertificateRemoveDialog mode={removing.mode} name={removing.target.name} project={removing.target.project}
         info={removing.info} entries={removing.target.entries} now={now} busy={actionBusy} error={actionError}
+        uncheckedConnections={npmConnections.filter(connection => { const snapshot = npmSnapshots.get(connection.id); return !snapshot || snapshot.truncated; }).map(connection => connection.name)}
         usages={certificateUsages(removing.target.entries, removing.info, npmConnections, npmSnapshots)}
         onClose={() => { setRemoving(null); setActionError(""); }}
         onConfirm={() => void actOnFolder(removing.mode, removing.target)} onExport={setExporting} />}
@@ -584,7 +606,12 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
     {npmConnections.map(connection => <NpmSection key={`${folder}:${connection.id}:${npmRevisions.get(connection.id) ?? 0}`}
       connection={connection} active={active} paused={!!npmDialog} folder={folder} promptChannel={npmPromptChannel}
       query={query} onlyProblems={view.onlyProblems} onEdit={() => setNpmDialog({ id: connection.id })} onUpdate={upsertNpm}
-      onSnapshot={snapshot => setNpmSnapshots(current => new Map(current).set(connection.id, snapshot))} />)}
+      onSnapshot={snapshot => setNpmSnapshots(current => {
+        const next = new Map(current);
+        if (snapshot) next.set(connection.id, snapshot);
+        else next.delete(connection.id);
+        return next;
+      })} />)}
     {npmDialog && <NpmConnections connections={npmConnections} sessions={sessions} initialId={npmDialog.id}
       onUpsert={upsertNpm} onDelete={id => onNpmChange(current => current.filter(item => item.id !== id))}
       onSaved={id => {

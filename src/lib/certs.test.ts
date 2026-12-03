@@ -732,7 +732,7 @@ describe("archive commands", () => {
     const baseDir = "/store";
     const path = "/store/one";
     const list = { archived: true, entries: [], truncated: false, projects: [] };
-    const info = { requests: 1, keys: 1, certificates: 0, validCertificates: [] };
+    const info = { requests: 1, keys: 1, certificates: 0, unknown: 0, validCertificates: [] };
     const archived = "/store/_archive/one";
     invokeMock.mockResolvedValueOnce(archived).mockResolvedValueOnce(list).mockResolvedValueOnce(info)
       .mockResolvedValueOnce(path).mockResolvedValueOnce(undefined);

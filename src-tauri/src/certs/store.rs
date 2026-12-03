@@ -252,12 +252,7 @@ pub(super) fn too_many_files() -> String {
     ui_err("CERT_FAILED").detail("too_many_files").into()
 }
 
-fn file_paths(entry: &mut StoreEntry, path: &Path, for_summary: bool) -> Vec<PathBuf> {
-    let entry_limit = if for_summary {
-        super::archive::MAX_DELETE_ENTRIES
-    } else {
-        MAX_FOLDER_ENTRIES
-    };
+fn file_paths(entry: &mut StoreEntry, path: &Path) -> Vec<PathBuf> {
     let files = match fs::read_dir(path) {
         Ok(files) => files,
         Err(error) => {
@@ -267,7 +262,7 @@ fn file_paths(entry: &mut StoreEntry, path: &Path, for_summary: bool) -> Vec<Pat
     };
     let mut paths = Vec::new();
     for (index, file) in files.enumerate() {
-        if index == entry_limit {
+        if index == MAX_FOLDER_ENTRIES {
             entry.error(entry.folder_name.clone(), &too_many_files());
             break;
         }
@@ -284,9 +279,7 @@ fn file_paths(entry: &mut StoreEntry, path: &Path, for_summary: bool) -> Vec<Pat
         }
     }
     paths.sort_unstable();
-    if !for_summary {
-        paths.truncate(MAX_FOLDER_FILES);
-    }
+    paths.truncate(MAX_FOLDER_FILES);
     paths
 }
 
@@ -298,15 +291,6 @@ pub(super) fn extension(path: &Path) -> String {
 }
 
 fn inspect_folder(path: &Path, project: Option<&str>, now: i64) -> StoreEntry {
-    inspect_files(path, project, now, None)
-}
-
-fn inspect_files(
-    path: &Path,
-    project: Option<&str>,
-    now: i64,
-    mut summary: Option<&mut RemoveInfo>,
-) -> StoreEntry {
     let raw_name = path.file_name().unwrap_or_default().to_string_lossy();
     let (domain, created) = dated_folder(&raw_name)
         .map_or((raw_name.as_ref(), None), |(stem, date)| {
@@ -325,7 +309,7 @@ fn inspect_files(
     };
     let mut spki = None;
     let mut best_certificate = None;
-    let mut paths = file_paths(&mut entry, path, summary.is_some());
+    let mut paths = file_paths(&mut entry, path);
     // Find a CSR first, then compare certificate keys. Within each group, retain name order.
     paths.sort_by_key(|path| extension(path) != "csr");
     for path in paths {
@@ -341,10 +325,6 @@ fn inspect_files(
             }
             continue;
         }
-        if let Some(summary) = summary.as_deref_mut() {
-            summary.requests += u32::from(extension == "csr");
-            summary.keys += u32::from(extension == "key");
-        }
         let data = match read_file(&path) {
             Ok(data) => data,
             Err(error) => {
@@ -355,11 +335,6 @@ fn inspect_files(
         if matches!(extension.as_str(), "key" | "pem") {
             let labels = pem_labels(&data);
             if labels.is_key_file(&extension) {
-                if extension != "key"
-                    && let Some(summary) = summary.as_deref_mut()
-                {
-                    summary.keys += 1;
-                }
                 entry.key.get_or_insert(StoreKey {
                     file,
                     encrypted: labels.encrypted,
@@ -391,16 +366,6 @@ fn inspect_files(
             }
         } else {
             for cert in parsed.certificates {
-                if let Some(summary) = summary.as_deref_mut() {
-                    summary.certificates += 1;
-                    if cert.not_after > now {
-                        summary.valid_certificates.push(ValidCertificate {
-                            folder: entry.folder_name.clone(),
-                            not_after: cert.not_after,
-                            sha256: cert.sha256.clone(),
-                        });
-                    }
-                }
                 let matches_request = spki
                     .as_ref()
                     .map(|request| same_public_key(request, &cert.spki));
@@ -627,7 +592,7 @@ fn read_folder(
             if stop_at_request_file {
                 break;
             }
-        } else if metadata.is_dir() {
+        } else if super::archive::real_dir(&path, &metadata).unwrap_or(false) {
             listing.folders.push(path);
         }
     }
@@ -784,6 +749,7 @@ pub struct RemoveInfo {
     requests: u32,
     keys: u32,
     certificates: u32,
+    unknown: u32,
     valid_certificates: Vec<ValidCertificate>,
 }
 
@@ -795,36 +761,62 @@ struct ValidCertificate {
     sha256: String,
 }
 
-pub(super) fn remove_info(root: &Path, path: &Path) -> Result<RemoveInfo, String> {
-    let too_large = || String::from(super::invalid("too_large"));
-    let now = view::now_unix();
-    let mut info = RemoveInfo::default();
-    let limits = Limits {
-        project_entries: super::archive::MAX_DELETE_ENTRIES,
-        ..LIMITS
-    };
-    let mut budget = Budget(limits.total_entries);
-    let folders = if path.parent() == Some(root) {
-        match classify(path, limits, &mut budget) {
-            Some(Kind::Request) => vec![path.to_owned()],
-            Some(Kind::Project(mut folders, false)) => {
-                folders.insert(0, path.to_owned());
-                folders
+impl RemoveInfo {
+    pub(super) fn inspect(&mut self, path: &Path, folder: &str, now: i64) {
+        let extension = extension(path);
+        if !matches!(extension.as_str(), "csr" | "key" | "pem" | "crt" | "cer") {
+            self.unknown += 1;
+            return;
+        }
+        let Ok(data) = read_file(path) else {
+            self.unknown += 1;
+            return;
+        };
+        if extension == "csr" {
+            self.requests += 1;
+        }
+        let labels = pem_labels(&data);
+        let key = extension == "key" || (extension == "pem" && labels.key);
+        let mut unknown = false;
+        if key {
+            self.keys += 1;
+            unknown = super::keys::decode(&data, None)
+                .is_err_and(|error| code_of(&error) != Some("CERT_KEY_PASSPHRASE_REQUIRED"));
+            if extension == "key" || !labels.public {
+                self.unknown += u32::from(unknown);
+                return;
             }
-            _ => return Err(too_large()),
         }
-    } else {
-        vec![path.to_owned()]
-    };
-    for folder in folders {
-        let listing = read_folder(&folder, limits.project_entries, &mut budget, false, false)
-            .map_err(file_error)?;
-        if listing.unread || listing.exhausted {
-            return Err(too_large());
+        let Ok(parsed) = view::view_store_bytes(&data, now) else {
+            self.unknown += 1;
+            return;
+        };
+        if extension == "csr" {
+            self.unknown +=
+                u32::from(parsed.csr.is_none() || parsed.skipped_blocks > 0 || labels.key);
+            return;
         }
-        inspect_files(&folder, None, now, Some(&mut info));
+        self.unknown += u32::from(
+            unknown
+                || parsed.certificates.is_empty()
+                || parsed.skipped_blocks > 0
+                || (!key && labels.key),
+        );
+        for cert in parsed.certificates.into_iter().filter(|cert| !cert.is_ca) {
+            self.certificates += 1;
+            if cert.not_before <= now && cert.not_after > now {
+                self.valid_certificates.push(ValidCertificate {
+                    folder: escape_ui(folder),
+                    not_after: cert.not_after,
+                    sha256: cert.sha256,
+                });
+            }
+        }
     }
-    Ok(info)
+
+    pub(super) fn unclassified(&mut self) {
+        self.unknown += 1;
+    }
 }
 
 pub(crate) fn listed_fingerprints(

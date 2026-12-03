@@ -148,7 +148,7 @@ export function NpmSection({ connection, active, paused, folder, promptChannel, 
   onlyProblems: boolean;
   onEdit(): void;
   onUpdate(connection: NpmConnection): void;
-  onSnapshot?(snapshot: NpmSnapshot): void;
+  onSnapshot?(snapshot: NpmSnapshot | null): void;
 }) {
   const [state, setState] = useState<NpmLoadState>({ kind: "idle" });
   const requested = useRef(false);
@@ -158,6 +158,7 @@ export function NpmSection({ connection, active, paused, folder, promptChannel, 
     if (pending.current) return;
     pending.current = true;
     setState({ kind: "loading" });
+    onSnapshot?.(null);
     try {
       const snapshot = await npmFetch(target, promptChannel(), folder, code);
       if (mounted.current) {

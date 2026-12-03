@@ -442,19 +442,19 @@ describe("archive overview and confirmations", () => {
       notAfter, sha256: "AA:BB", selfSigned: "no", matchesRequest: true },
   };
   const props: React.ComponentProps<typeof CertificateRemoveDialog> = {
-    mode: "archive", name: "pending", project: false, info: { requests: 1, keys: 1, certificates: 0, validCertificates: [] },
-    entries: [pending], usages: [], now, busy: false, error: "", onClose: noop, onConfirm: noop, onExport: noop,
+    mode: "archive", name: "pending", project: false, info: { requests: 1, keys: 1, certificates: 0, unknown: 0, validCertificates: [] },
+    entries: [pending], usages: [], uncheckedConnections: [], now, busy: false, error: "", onClose: noop, onConfirm: noop, onExport: noop,
   };
-  const validInfo = { requests: 1, keys: 1, certificates: 1, validCertificates: [{ folder: "active", notAfter, sha256: "AA:BB" }] };
+  const validInfo = { requests: 1, keys: 1, certificates: 1, unknown: 0, validCertificates: [{ folder: "active", notAfter, sha256: "AA:BB" }] };
 
   afterEach(() => setLanguage("de"));
 
   it("summarizes a pending request and allows single confirmation for deletion", () => {
     const archive = render(<CertificateRemoveDialog {...props} />);
-    expect(archive).toContain("1 Anträge, 1 Schlüssel, 0 Zertifikate");
+    expect(archive).toContain("Anträge: 1 · Schlüssel: 1 · Zertifikate: 0");
     expect(archive).toContain(">Archivieren</button>");
     const deletion = render(<CertificateRemoveDialog {...props} mode="delete" />);
-    expect(deletion).toContain("private Schlüssel: 1");
+    expect(deletion).toContain("Anträge: 1 · Schlüssel: 1 · Zertifikate: 0");
     expect(deletion).toContain("Schlüsseldateien werden nicht sicher überschrieben.");
     expect(deletion).not.toContain('type="checkbox"');
     expect(deletion).toMatch(/<button(?![^>]*disabled)[^>]*>Endgültig löschen<\/button>/);
@@ -466,6 +466,7 @@ describe("archive overview and confirmations", () => {
       const html = render(<CertificateRemoveDialog {...props} mode="delete" info={validInfo} entries={[valid]} />);
       expect(html).toMatch(/<input(?=[^>]*type="checkbox")(?=[^>]*required="")[^>]*>/);
       expect(html).toMatch(/<button(?=[^>]*disabled="")(?=[^>]*class="cert-danger")[^>]*>/);
+      expect(html).toContain(language === "de" ? "Anträge: 1 · Schlüssel: 1 · Zertifikate: 1" : "Requests: 1 · Keys: 1 · Certificates: 1");
       expect(html).toContain(language === "de" ? "Vorher exportieren…" : "Export first…");
       expect(html).toContain(language === "de" ? "(noch 5 Tage)" : "(5 days left)");
       expect(html).not.toMatch(/cert\.archive\.|\{\w+\}/);
@@ -484,22 +485,31 @@ describe("archive overview and confirmations", () => {
     };
     const usages = certificateUsages([valid], props.info, [connection], new Map([[connection.id, snapshot]]));
     const archive = render(<CertificateRemoveDialog {...props} usages={usages} />);
-    expect(archive).toContain("Wird in NPM: Gateway verwendet (1 Proxy-Host)");
+    expect(archive).toContain("In NPM Gateway von 1 Proxy-Host verwendet");
     expect(archive).toContain("Archivieren betrifft nur die lokale Kopie. NPM läuft unverändert weiter.");
     const deletion = render(<CertificateRemoveDialog {...props} mode="delete" usages={usages} entries={[valid]} />);
     expect(deletion).toContain("Schlüssel und Zertifikat werden nicht mehr gebraucht");
     expect(deletion).toMatch(/<button(?=[^>]*disabled="")(?=[^>]*class="cert-danger")[^>]*>/);
   });
 
+  it("requires acknowledgment for opaque files and unchecked NPM connections", () => {
+    const archive = render(<CertificateRemoveDialog {...props} info={{ ...props.info, unknown: 2 }} />);
+    expect(archive).toContain("2 weitere Dateien (z. B. PFX) mit möglicherweise privaten Schlüsseln");
+    expect(archive).toMatch(/<button[^>]*disabled=""[^>]*>Archivieren/);
+    const deletion = render(<CertificateRemoveDialog {...props} mode="delete" uncheckedConnections={["Gateway"]} />);
+    expect(deletion).toContain("NPM-Nutzung für Gateway nicht geprüft");
+    expect(deletion).toMatch(/<button[^>]*disabled=""[^>]*>Endgültig löschen/);
+  });
+
   it("shows all project summary counts", () => {
     const html = render(<CertificateRemoveDialog {...props} project name="client" info={{ ...validInfo, requests: 4, keys: 3, certificates: 2 }} />);
     expect(html).toContain("Projekt client archivieren?");
-    expect(html).toContain("4 Anträge, 3 Schlüssel, 2 Zertifikate");
+    expect(html).toContain("Anträge: 4 · Schlüssel: 3 · Zertifikate: 2");
     expect(html).toContain("<strong>active </strong>");
   });
 
   it("exposes the expanded archive separately from the active overview summary", () => {
-    const archive = <OverviewArchive archive={{ archived: true, entries: [valid], projects: ["client"], truncated: false }}
+    const archive = <OverviewArchive archive={{ archived: true, root: null, entries: [valid], projects: ["client"], truncated: false }}
       renderProjectActions={noop} renderEntry={entry =>
         <EntryCard entry={entry} now={now} onView={noop} onReveal={noop} onExport={noop} onRestore={noop} onDelete={noop} />} />;
     const html = render(<>
@@ -507,7 +517,7 @@ describe("archive overview and confirmations", () => {
         archiveOpen onToggleArchive={noop} onQuery={noop} onView={noop} onNewProject={noop} onCopyList={noop} />
       <OverviewStoreSections entries={[pending]} now={now} archive={archive}><span>{pending.domain}</span></OverviewStoreSections>
     </>);
-    expect(html).toContain('aria-expanded="true" aria-controls="cert-store-archive">Archiv anzeigen');
+    expect(html).toContain('aria-expanded="true" aria-controls="cert-store-archive">Archiv ausblenden');
     const [active, archived] = html.split('<section id="cert-store-archive"');
     expect(active).toContain('role="status">1 Antrag offen</p>');
     expect(active).not.toContain("active.test");
