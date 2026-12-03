@@ -2,14 +2,14 @@
 
 Die CI baut und prüft die Pakete, veröffentlicht aber nichts. Veröffentlicht wird vom Veröffentlichungsrechner per SSH
 über den Forced Command `werklade-publish` (Protokoll: internes Betriebshandbuch, privates Repo `werklade/packages`).
-Den GitHub-Release legt der Nutzer von Hand an.
+Den GitHub-Release legt der Veröffentlichende per `gh` an (Abschnitt 4).
 
 | Schritt | Wo | Was |
 |---|---|---|
 | 1 | Entwicklungs-PC | Version erhöhen, CHANGELOG, Commit, Tag |
 | 2 | GitHub Actions | Workflow `Release build` (`.github/workflows/release.yml`) baut und bündelt |
 | 3 | Veröffentlichungsrechner | Artefakt `werkterm-<version>` prüfen |
-| 4 | GitHub (Web) | Release von Hand anlegen |
+| 4 | Veröffentlichungsrechner | Release per `gh` anlegen |
 | 5 | Veröffentlichungsrechner | `npm run publish-pkg` erst `test`, dann `stable` |
 
 ## Voraussetzungen
@@ -123,10 +123,14 @@ Die Pakete stichprobenartig installieren (Windows: NSIS-Installer; Linux in WSL:
 
 ## 4. GitHub-Release
 
-Von Hand auf GitHub: Releases > Draft a new release, Tag `v<version>`, Titel `Werkterm <version>`, Text aus
-`github/RELEASE-TEXT.md`. Ab 1.0.0 ist es ein normaler Release: „Set as the latest release“ anhaken. „Set as a
-pre-release“ nur für Testbuilds. Anhänge: die vier Pakete und `github/SHA256SUMS`
-(als `SHA256SUMS`). Das APT-Setup-Skript liegt im Repo (`install/werklade-apt-setup.sh`), nicht am Release.
+Per `gh` nach der Veröffentlichung in `stable`: Tag `v<version>`, Titel `Werkterm <version>`, Text aus
+`github/RELEASE-TEXT.md`, als „Latest“. Anhänge: die vier Pakete und `github/SHA256SUMS` (als `SHA256SUMS`). Das
+APT-Setup-Skript liegt im Repo (`install/werklade-apt-setup.sh`), nicht am Release.
+
+```bash
+cd ../werkterm-release-<version>
+gh release create v<version> --repo werklade/werkterm --verify-tag --latest   --title "Werkterm <version>" --notes-file github/RELEASE-TEXT.md   Werkterm_<version>_amd64.AppImage Werkterm_<version>_amd64.deb Werkterm_<version>_x64-setup.exe   Werkterm_<version>_x64_en-US.msi github/SHA256SUMS
+```
 
 Testbuilds (seit 1.3.5) bekommen ebenfalls einen GitHub-Release, als Pre-release. Anders als der stabile Release
 wird er seit 1.3.6 nach der Veröffentlichung im Testkanal per `gh` angelegt, nicht von Hand:

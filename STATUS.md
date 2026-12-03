@@ -1,6 +1,6 @@
 # STATUS – Werkterm
 
-Stand: 2026-12-02
+Stand: 2026-12-03
 
 Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 
@@ -232,40 +232,8 @@ Hier nur, was nicht öffentlich geführt wird:
   Icon-Änderung.
 
 ## Nächster Schritt
-- Release 1.2.0 (#14 Update-Kanal) am 2026-11-20 veröffentlicht: CI-Lauf 44736285252, pkg.werklade.de test und
-  stable, APT; ausgelieferte Dateien von außen gegen das CI-Artefakt geprüft. Vorher Server-Sicherung (Handbuch
-  Abschnitt 1) lokal verschlüsselt abgelegt, nicht auf dem VPS. GitHub-Release v1.2.0 (Latest) angelegt. Offen:
-  echter Update-Test 1.1.0 -> 1.2.0 und Rückwechsel Test -> Stable (Downgrade) unter NSIS/MSI/AppImage; #14 ist
-  geschlossen.
-- Testbuild 1.2.1 (Branch test/1.2.1 = main bis 67d4eb9 plus Versionscommit, Run 44747338745) am 2026-11-20 im
-  Testkanal, von außen geprüft. Enthält #20 (Enter im Einfüge-Dialog), #23 (eigene SSH-Optionen `-o`), #24
-  (Hinweise nach Zeitüberschreitung), alle geschlossen. Test-Branch nicht mergen, nach den Tests löschen.
-- Testbuild 1.2.2 (Branch test/1.2.2 = main bis 56d0cbd plus Versionscommit, Run 44789860229) am 2026-11-20 im
-  Testkanal und erstmals in APT `test`, von außen geprüft (latest.json, AppImage, NSIS, MSI, .deb-Prüfsumme).
-  Enthält zusätzlich #25 und #26. Ersetzt 1.2.1 als Testbuild; Branch test/1.2.1 und Download 1.2.1 können weg.
-- Testbuild 1.2.3 (Branch test/1.2.3 = main bis 366f35e plus Versionscommit, Run 44805811326, Versuch 2 nach
-  hängendem Ubuntu-Spiegel) am 2026-11-20 im Testkanal und in APT `test`, von außen geprüft. Enthält das
-  eigenständige Retro-Verhalten (#25). Ersetzt 1.2.2.
-- Server-Downloads aufgeräumt (2026-11-20, neue Regel: aktuelle stabile, vorherige stabile, neuester Test):
-  bleiben 1.1.0, 1.2.0, 1.2.3; 0.1.8–1.0.3, 1.2.1, 1.2.2 entfernt und in `withdrawn` gesperrt; Test-Branches
-  1.2.1 und 1.2.2 gelöscht.
-- #26 APT-Test-Kanal: Server am 2026-11-20 ausgerollt (APT-Distribution `test`, Forced Command `deb-test`,
-  Sicherungen `*.bak-2026-11-20-1718` auf dem VPS); 1.2.1-.deb liegt in `test`, APT wählt bei `Suites: stable test`
-  1.2.1 (in WSL mit isolierter APT-Konfiguration geprüft, nichts installiert). App-Hinweis mit Befehlen und
-  `publish-pkg` (Kanal test lädt das .deb per `deb-test`) committet, kommt mit dem nächsten Testbuild.
-- #25 (drei Retro-Designs): nach Rückmeldung zu 1.2.2 eigenständiges Verhalten je Design statt der normalen
-  Tux-Simulation (Vorschau `tmp/retro-behaviour-preview.html` abgenommen), committet, Tests grün, kommt mit 1.2.3.
-  Offen: Sichtprüfung in der laufenden App (Windows und Linux); Kopien eines Retro-Designs bekommen keinen Retro-Tux;
-  Tux-Anzahl aus den Einstellungen wirkt in Retro-Designs nicht.
-  v3 (Vorschau `tmp/retro-behaviour-preview-v3.html` abgenommen) im Testbuild 1.2.4 (Branch test/1.2.4 = main bis
-  5b93c33 plus Versionscommit, Run 44827585454, 2026-11-20, Testkanal und APT `test`, von außen geprüft): Ebenen über
-  2 Zeilen (Gerüst, Hüpfer-Bricks, Lemminge-Erdreich mit Stahl), drei Grabarten, Kletterer, eigener Abgang je
-  Design bei Aktivität (< 1 s). Zeichnen und Abgangsphase ohne automatische Tests.
-- Im Meilenstein 1.1.0 ist nur noch #22 offen (ausgeliefert, wartet auf Bestätigung).
-- #22 (Meldung ohne grafische Sitzung): in WSL geprüft, geschlossen.
-- #8 OSC-7-Echo: geschlossen (2026-11-30, Nutzer bestätigt), ausgeliefert mit 1.4.0.
-- nouveau unter Wayland ungetestet.
-- Testkanal: Versionen 1.0.1–1.0.3 sind vergeben; ihre Branches sind nach dem Release 1.1.0 gelöscht. Regel: Nach
-  einem Stable-Release fallen ältere Test-Builds weg, von Tests bleibt nur der neueste; Stable-Releases bleiben immer.
-- Als Nächstes in der Entwicklung: #7 (Unterstriche unsichtbar), #20 (Einfüge-Dialog), #4 und #3 (Datenordner).
+- Release 1.5.0 (Milestone vollständig: #10, #32, #35, #51, #56): Versionscommit, CI, Upload `test` und `stable`,
+  GitHub-Release (legt seit 2026-12-03 Claude per `gh` an), danach Aufräumen nach der Regel.
+- Danach 2.0.0: #47 (RDP/VNC), #13 (Zertifikate mit CSR); #46 ohne Milestone im Backlog.
+- Ältere Einträge dieses Abschnitts (Stand 1.2.x) stehen in der Git-Historie.
 - Release-Ablauf: `docs/release.md`.

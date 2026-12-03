@@ -5,10 +5,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.0] – 2026-12-03
+
 ### Added
 
 - File browser (SSH, SFTP mode): move entries by dragging them onto a folder in the list or onto the "Up" button; a confirmation names the count and the target. All targets are checked first, nothing is overwritten, a folder cannot be moved into itself, and if a move fails in the middle the message says how many entries were already moved. Up to 1000 entries at a time; near the edges the list scrolls while dragging (issue #32).
 - File browser (SSH): drag files and folders out to the desktop or a file manager. Because a drag must start with the files already on disk, it works in two steps: "Prepare for dragging out" in the context menu (or releasing a row drag outside the window) downloads the entries into a staging folder of the app cache; then the chip "… ready – drag out" below the list is dragged to the target. Dismissing the chip, a new preparation or switching the tab cancels open downloads and frees the space; leftovers of earlier runs are removed at start. Names Windows cannot store (for example `CON` or a trailing dot) are refused on Windows. Under Wayland the drag may not start on every desktop; the app then shows "Dragging out is not possible" (issue #32).
+
+### Changed
+
+- Linux: the AppStream metadata in the .deb now carries five screenshots with English and German captions, so software centers such as GNOME Software or the Ubuntu App Center show them; the APT repository additionally provides DEP-11 data with the screenshots and the icon (issue #10).
 
 ### Fixed
 
