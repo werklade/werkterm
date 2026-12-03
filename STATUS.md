@@ -41,11 +41,12 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   für Fehler und Funktionswünsche auf GitHub.
 
 ## In Arbeit
-- #10 (AppStream-Screenshots und DEP-11): werkterm-Teil auf `main` (efa24c9: appstream-data.mjs, publish-appstream,
-  Demo-Profil-Skript docs/appstream/werkterm-demo.sh); Server-Teil in werklade/packages lokal committet (94695b3,
-  nicht gepusht): Befehle `media` und `appstream`, reprepro-Hook, nginx. Reviews Codex und code-reviewer
-  eingearbeitet; Ende-zu-Ende mit reprepro 5.3.1 und apt-get in WSL geprüft. Offen: Screenshots (Nutzer, Büro,
-  mit Demo-Skript), dann `<screenshots>` in der Metainfo, Einspielen auf dem Server (Nutzer), erster Upload.
+- #10 (AppStream-Screenshots und DEP-11): werkterm-Teil auf `main` (efa24c9, Screenshots und Metainfo 461908d),
+  Server-Teil in werklade/packages gepusht (94695b3, 4da751d). Am 2026-12-03 auf dem VPS eingespielt (Nutzer: Hook,
+  Publish-Skript, `DebIndices` in beiden Distributionen, nginx-Location `/<produkt>/media/`) und Daten für `test`
+  und `stable` hochgeladen; von außen geprüft (Bilder identisch, InRelease signiert, alle DEP-11-Prüfsummen ok).
+  Offen: Anzeige in GNOME Software/Discover prüfen; die Metainfo im .deb enthält die Screenshots ab dem nächsten
+  Release.
 - #32 (Drag & Drop im Dateibrowser): Schritt 1 Verschieben (08ceda1) und Schritt 2 Herausziehen (90d05c8) auf
   `main`, Umsetzung Codex, Reviews Codex und code-reviewer eingearbeitet; Windows- und Linux-Clippy, Rust- und
   Vitest-Tests grün. Herausziehen unter Linux mit eigener GTK-Umsetzung (drag-rs kodiert URIs nicht). Mit Testbuild
