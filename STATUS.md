@@ -5,6 +5,10 @@ Stand: 2026-12-03
 Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 
 ## Erledigt
+- Release 1.6.0 (2026-12-03): Zertifikatswerkzeug (#13, #58), vom Nutzer mit Testbuild 1.5.3 geprüft. Tag v1.6.0
+  (35a3941), CI-Lauf 47164308262, pkg.werklade.de `test` und `stable`, APT beide, AppStream stable; von außen geprüft
+  (latest.json beider Kanäle 1.6.0, SHA256SUMS identisch, MSI gegen Prüfsumme). GitHub-Release v1.6.0 (Latest).
+  Sicherung der vorigen latest.json (1.5.0) in `%LOCALAPPDATA%\werkterm-publishackups`. #13 und #58 geschlossen.
 - Aufräumen nach 1.5.0 (2026-12-03): Server-Downloads 1.3.0 und 1.4.2 entfernt und gesperrt (Nutzer), von außen 404;
   Server hält 1.4.0 und 1.5.0. GitHub-Pre-release test-1.4.2 samt Tag und Branch gelöscht.
 - Release 1.5.0 (2026-12-03): Tag v1.5.0 (125f193), CI-Lauf 47080755840, pkg.werklade.de `test` und `stable`, APT beide;
@@ -51,8 +55,6 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   für Fehler und Funktionswünsche auf GitHub.
 
 ## In Arbeit
-- Release 1.6.0 (2026-12-03): Zertifikatswerkzeug (#13, #58), vom Nutzer mit Testbuild 1.5.3 geprüft;
-  `feature/13-certs` per Fast-Forward nach `main`. Veröffentlichung siehe unten.
 - #13 (Zertifikatswerkzeug, Ziel Stable 1.6.0): auf Branch `feature/13-certs` (bis 26de043, 2026-12-03). Backend in reinem
   Rust (rcgen/ring, x509-parser, p12-keystore, rustls): Ansehen von Dateien (lokal, SSH, WSL), Schlüssel und CSR
   erzeugen, Serverkette abrufen; Grenzen gegen feindliche Dateien (KDF-, PKCS#12- und Größenbudget). Umsetzung
@@ -266,7 +268,7 @@ Hier nur, was nicht öffentlich geführt wird:
   Icon-Änderung.
 
 ## Nächster Schritt
-- 1.6.0 veröffentlichen (Stable), danach #13 und #58 schließen.
+- Aufräumen nach 1.6.0: Server-Download 1.4.0 entfernen und sperren (Nutzer), Pre-release test-1.5.3 klären.
 - 1.7.0: #57 (Zertifikate aus Nginx Proxy Manager), Stufe 1 Ansehen über SSH-Tunnel oder HTTPS, Stufe 2 Hochladen,
   Erneuern, Proxy-Host zuweisen.
 - Danach 2.0.0: #47 (RDP/VNC); #46 ohne Milestone im Backlog.
