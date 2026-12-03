@@ -6,7 +6,8 @@ use notify::{
 };
 use std::{
     collections::BTreeSet,
-    path::{Path, PathBuf},
+    ffi::OsString,
+    path::{Component, Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -17,8 +18,9 @@ use std::{
 use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
 
 const INTERVAL: Duration = Duration::from_millis(500);
-/// Request folders that get their own (non-recursive) watch, matching the overview limit.
-const MAX_WATCHED_FOLDERS: usize = 500;
+/// Project and request folders that get their own (non-recursive) watch besides the base
+/// folder: everything the overview can list, taken from its limits.
+const MAX_WATCHED_FOLDERS: usize = store::LIMITS.projects + store::LIMITS.requests;
 
 #[derive(Clone, Default)]
 pub struct CertState(Arc<Latest<StoreWatcher>>);
@@ -151,35 +153,66 @@ impl Wake {
     }
 }
 
+/// Names of the project folders found by the last sync, shared with the event handler.
+type Projects = Arc<Mutex<BTreeSet<OsString>>>;
+
 /// Paths of the base folder as given and as resolved, for matching event paths.
-struct Base(Vec<PathBuf>);
+struct Base {
+    paths: Vec<PathBuf>,
+    projects: Projects,
+}
 
 impl Base {
-    fn new(path: &Path) -> Self {
+    fn new(path: &Path, projects: Projects) -> Self {
         let mut paths = vec![path.to_path_buf()];
         if let Ok(resolved) = path.canonicalize()
             && resolved != path
         {
             paths.push(resolved);
         }
-        Self(paths)
+        Self { paths, projects }
     }
 
-    /// Events for the base folder, its entries and the files of request folders; deeper
-    /// levels do not change the overview.
+    /// `path` relative to the base folder, if it lies inside it.
+    fn relative<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        self.paths
+            .iter()
+            .find_map(|base| path.strip_prefix(base).ok())
+    }
+
+    /// Events for the base folder, its entries, the entries of project folders and the files
+    /// of request folders inside them; deeper levels do not change the overview.
     fn relevant(&self, event: &Event) -> bool {
         event.need_rescan()
             || event.paths.iter().any(|path| {
-                self.0.iter().any(|base| {
-                    path.strip_prefix(base)
-                        .is_ok_and(|rest| rest.components().count() <= 2)
-                })
+                self.relative(path)
+                    .is_some_and(|rest| rest.components().count() <= 3)
             })
     }
 
-    fn is_child(&self, path: &Path) -> bool {
-        path.parent()
-            .is_some_and(|parent| self.0.iter().any(|base| base == parent))
+    fn is_project(&self, name: &std::ffi::OsStr) -> bool {
+        self.projects
+            .lock()
+            .is_ok_and(|projects| projects.contains(name))
+    }
+
+    /// Whether creating, removing or renaming the entry at `rest` (relative to the base
+    /// folder) can change the set or kind of folders, and whether it is a folder whose watch
+    /// is renewed. Entries of the base folder: always. Entries of a base-level folder (files
+    /// in a request folder, folders in a project): the classification may flip. Files in
+    /// request folders of a project: the project may turn into a request folder.
+    fn changes_folders(&self, rest: &Path) -> Option<bool> {
+        let parts: Vec<_> = rest.components().collect();
+        match parts.as_slice() {
+            [Component::Normal(_)] => Some(true),
+            [Component::Normal(parent), Component::Normal(_)] => Some(self.is_project(parent)),
+            [
+                Component::Normal(project),
+                Component::Normal(_),
+                Component::Normal(_),
+            ] if self.is_project(project) => Some(false),
+            _ => None,
+        }
     }
 
     /// Records the resync work an event in the watched folders implies.
@@ -195,10 +228,17 @@ impl Base {
         if !renews && !matches!(event.kind, EventKind::Remove(_)) {
             return;
         }
-        for path in event.paths.iter().filter(|path| self.is_child(path)) {
+        for path in &event.paths {
+            let Some(rest) = self.relative(path) else {
+                continue;
+            };
+            let Some(folder) = self.changes_folders(rest) else {
+                continue;
+            };
             resync.folders = true;
-            if renews && resync.touched.len() < MAX_WATCHED_FOLDERS {
-                resync.touched.insert(path.clone());
+            if folder && renews && resync.touched.len() < MAX_WATCHED_FOLDERS {
+                // In the form the folder watches use, also for events on the resolved path.
+                resync.touched.insert(self.paths[0].join(rest));
             }
         }
     }
@@ -220,18 +260,34 @@ impl FolderWatch for RecommendedWatcher {
     }
 }
 
-/// The request folders that currently have a watch.
+/// The project and request folders that currently have a watch.
 #[derive(Default)]
 struct Folders(BTreeSet<PathBuf>);
 
 impl Folders {
-    /// Watches the first [`MAX_WATCHED_FOLDERS`] direct subfolders of `base` (no symlinks),
-    /// drops watches of folders that are gone and renews those in `touched`.
-    fn sync(&mut self, watcher: &mut impl FolderWatch, base: &Path, touched: &BTreeSet<PathBuf>) {
-        let Ok((folders, _)) = store::subfolders(base) else {
-            return;
-        };
-        let wanted: BTreeSet<_> = folders.into_iter().take(MAX_WATCHED_FOLDERS).collect();
+    /// Watches the project folders and request folders of `base` (no symlinks; at most
+    /// [`MAX_WATCHED_FOLDERS`], projects first), drops watches of folders that are gone and
+    /// renews those in `touched`. Returns the names of the project folders, or None if the
+    /// base folder cannot be read.
+    fn sync(
+        &mut self,
+        watcher: &mut impl FolderWatch,
+        base: &Path,
+        touched: &BTreeSet<PathBuf>,
+    ) -> Option<BTreeSet<OsString>> {
+        let layout = store::layout(base, store::LIMITS).ok()?;
+        let names = layout
+            .projects
+            .iter()
+            .filter_map(|(_, path)| path.file_name().map(OsString::from))
+            .collect();
+        let wanted: BTreeSet<_> = layout
+            .projects
+            .into_iter()
+            .map(|(_, path)| path)
+            .chain(layout.requests.into_iter().map(|(path, _)| path))
+            .take(MAX_WATCHED_FOLDERS)
+            .collect();
         let (keep, stale): (BTreeSet<_>, BTreeSet<_>) = std::mem::take(&mut self.0)
             .into_iter()
             .partition(|path| wanted.contains(path) && !touched.contains(path));
@@ -244,11 +300,12 @@ impl Folders {
                 self.0.insert(path);
             }
         }
+        Some(names)
     }
 }
 
-/// Linux: the base folder and each request folder get their own non-recursive watch, so deep
-/// trees below request folders cost nothing. Windows: one recursive watch on the base folder;
+/// Linux: the base folder, each project folder and each request folder get their own
+/// non-recursive watch, so deep trees below request folders cost nothing. Windows: one recursive watch on the base folder;
 /// open handles on subfolders would block renaming or moving the base folder.
 const PER_FOLDER_WATCHES: bool = cfg!(not(windows));
 
@@ -256,12 +313,14 @@ const PER_FOLDER_WATCHES: bool = cfg!(not(windows));
 struct StoreWatch {
     watcher: RecommendedWatcher,
     folders: Folders,
+    projects: Projects,
     path: PathBuf,
 }
 
 impl StoreWatch {
     fn start(path: PathBuf, wake: Arc<Wake>) -> Result<Self, String> {
-        let base = Base::new(&path);
+        let projects = Projects::default();
+        let base = Base::new(&path, Arc::clone(&projects));
         let mut reported_error = false;
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| match &event {
@@ -289,6 +348,7 @@ impl StoreWatch {
         let mut watch = Self {
             watcher,
             folders: Folders::default(),
+            projects,
             path,
         };
         watch.resync(&Resync {
@@ -299,9 +359,14 @@ impl StoreWatch {
     }
 
     fn resync(&mut self, resync: &Resync) {
-        if PER_FOLDER_WATCHES && resync.folders {
-            self.folders
-                .sync(&mut self.watcher, &self.path, &resync.touched);
+        if PER_FOLDER_WATCHES
+            && resync.folders
+            && let Some(names) = self
+                .folders
+                .sync(&mut self.watcher, &self.path, &resync.touched)
+            && let Ok(mut projects) = self.projects.lock()
+        {
+            *projects = names;
         }
     }
 }
@@ -465,32 +530,118 @@ mod tests {
     }
 
     #[test]
-    fn syncs_direct_subfolder_watches() {
+    fn syncs_project_and_request_folder_watches() {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path();
         for name in ["a", "b"] {
             std::fs::create_dir(base.join(name)).unwrap();
+            std::fs::write(base.join(name).join("x.csr"), b"").unwrap();
         }
+        // Below a request folder: not watched.
         std::fs::create_dir(base.join("a").join("nested")).unwrap();
+        // A project folder with one request folder and a deeper level that is not watched.
+        std::fs::create_dir_all(base.join("p").join("r").join("deep")).unwrap();
         std::fs::write(base.join("file.txt"), b"").unwrap();
         let mut folders = Folders::default();
         let mut recorder = Recorder::default();
-        folders.sync(&mut recorder, base, &BTreeSet::new());
-        assert_eq!(recorder.added, [base.join("a"), base.join("b")]);
+        let projects = folders.sync(&mut recorder, base, &BTreeSet::new()).unwrap();
+        assert_eq!(projects, BTreeSet::from([OsString::from("p")]));
+        assert_eq!(
+            recorder.added,
+            [
+                base.join("a"),
+                base.join("b"),
+                base.join("p"),
+                base.join("p").join("r")
+            ]
+        );
 
-        std::fs::remove_dir(base.join("b")).unwrap();
+        std::fs::remove_dir_all(base.join("b")).unwrap();
         std::fs::create_dir(base.join("c")).unwrap();
         let mut recorder = Recorder::default();
-        folders.sync(&mut recorder, base, &BTreeSet::from([base.join("a")]));
+        let projects = folders
+            .sync(&mut recorder, base, &BTreeSet::from([base.join("a")]))
+            .unwrap();
+        assert_eq!(
+            projects,
+            BTreeSet::from([OsString::from("c"), OsString::from("p")])
+        );
         assert_eq!(recorder.removed, [base.join("a"), base.join("b")]);
         assert_eq!(recorder.added, [base.join("a"), base.join("c")]);
-        assert_eq!(folders.0, BTreeSet::from([base.join("a"), base.join("c")]));
+        assert_eq!(
+            folders.0,
+            BTreeSet::from([
+                base.join("a"),
+                base.join("c"),
+                base.join("p"),
+                base.join("p").join("r")
+            ])
+        );
+        assert!(
+            folders
+                .sync(&mut recorder, &base.join("missing"), &BTreeSet::new())
+                .is_none()
+        );
     }
 
     #[test]
-    fn only_entry_changes_in_the_base_folder_resync() {
+    fn entry_changes_in_project_folders_resync() {
         let temp = tempfile::tempdir().unwrap();
-        let base = Base::new(temp.path());
+        let projects = Projects::default();
+        projects.lock().unwrap().insert(OsString::from("customer"));
+        let base = Base::new(temp.path(), Arc::clone(&projects));
+        let event = |kind, path: &Path| Event::new(kind).add_path(path.to_path_buf());
+        let request = temp.path().join("customer").join("example.com-2026-12-03");
+        for (kind, path) in [
+            (
+                EventKind::Create(notify::event::CreateKind::Folder),
+                &request,
+            ),
+            (
+                EventKind::Modify(ModifyKind::Name(notify::event::RenameMode::Any)),
+                &request,
+            ),
+        ] {
+            let mut resync = Resync::default();
+            base.note(&event(kind, path), &mut resync);
+            assert!(resync.folders);
+            assert_eq!(resync.touched, BTreeSet::from([request.clone()]));
+        }
+        let mut resync = Resync::default();
+        base.note(
+            &event(EventKind::Remove(notify::event::RemoveKind::Any), &request),
+            &mut resync,
+        );
+        assert!(resync.folders && resync.touched.is_empty());
+
+        // Files in request folders of a project: the project may turn into a request folder.
+        for kind in [
+            EventKind::Create(notify::event::CreateKind::File),
+            EventKind::Remove(notify::event::RemoveKind::File),
+            EventKind::Modify(ModifyKind::Name(notify::event::RenameMode::Any)),
+        ] {
+            let mut resync = Resync::default();
+            base.note(&event(kind, &request.join("example.com.csr")), &mut resync);
+            assert!(resync.folders && resync.touched.is_empty());
+        }
+        // Deeper levels and the third level below a request folder do not.
+        let mut resync = Resync::default();
+        for path in [
+            request.join("nested").join("example.com.csr"),
+            temp.path().join("other").join("nested").join("x.csr"),
+        ] {
+            base.note(
+                &event(EventKind::Create(notify::event::CreateKind::File), &path),
+                &mut resync,
+            );
+        }
+        assert!(!resync.folders);
+    }
+
+    #[test]
+    fn entry_changes_in_the_base_folder_and_its_request_folders_resync() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = Base::new(temp.path(), Projects::default());
         let child = temp.path().join("example.com-2026-12-03");
         let event = |kind, path: &Path| Event::new(kind).add_path(path.to_path_buf());
         let mut resync = Resync::default();
@@ -509,39 +660,56 @@ mod tests {
         assert!(resync.folders);
         assert!(resync.touched.is_empty());
 
+        // Content changes do not change any folder.
         let mut resync = Resync::default();
-        for (kind, path) in [
-            (
-                EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Any)),
-                child.clone(),
-            ),
-            (
-                EventKind::Create(notify::event::CreateKind::File),
-                child.join("example.com.crt"),
-            ),
-        ] {
-            base.note(&event(kind, &path), &mut resync);
+        for path in [child.clone(), child.join("example.com.crt")] {
+            base.note(
+                &event(
+                    EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Any)),
+                    &path,
+                ),
+                &mut resync,
+            );
         }
         assert!(!resync.folders);
-        assert!(resync.touched.is_empty());
+
+        // Files appearing, vanishing or renamed in a request folder may flip its kind; the
+        // file itself gets no watch.
+        for kind in [
+            EventKind::Create(notify::event::CreateKind::File),
+            EventKind::Remove(notify::event::RemoveKind::File),
+            EventKind::Modify(ModifyKind::Name(notify::event::RenameMode::To)),
+        ] {
+            let mut resync = Resync::default();
+            base.note(&event(kind, &child.join("example.com.crt")), &mut resync);
+            assert!(resync.folders);
+            assert!(resync.touched.is_empty());
+        }
     }
 
     #[test]
     fn ignores_events_below_request_folders() {
         let temp = tempfile::tempdir().unwrap();
-        let base = Base::new(temp.path());
+        let base = Base::new(temp.path(), Projects::default());
         let event = |path: PathBuf| {
             Event::new(EventKind::Create(notify::event::CreateKind::File)).add_path(path)
         };
         let folder = temp.path().join("example.com-2026-12-03");
+        let in_project = temp.path().join("customer").join("example.com-2026-12-03");
         for path in [
             temp.path().to_path_buf(),
             folder.clone(),
             folder.join("example.com.crt"),
+            temp.path().join("customer"),
+            in_project.clone(),
+            in_project.join("example.com.crt"),
         ] {
             assert!(base.relevant(&event(path)));
         }
-        assert!(!base.relevant(&event(folder.join("nested").join("file"))));
+        assert!(!base.relevant(&event(in_project.join("nested").join("file"))));
+        assert!(!base.relevant(&event(
+            in_project.join("nested").join("deeper").join("file")
+        )));
         assert!(!base.relevant(&event(std::env::temp_dir().join("elsewhere"))));
     }
 

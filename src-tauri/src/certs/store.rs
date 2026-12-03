@@ -1,5 +1,5 @@
 use super::{
-    FAILED, base_directory, file_error, file_too_large,
+    FAILED, base_directory, file_error, file_too_large, project,
     view::{self, CertInfo, MAX_FILE_BYTES, UNRECOGNISED, escape_ui},
 };
 use crate::ui_error::{code_of, ui_err};
@@ -18,6 +18,8 @@ use zeroize::Zeroizing;
 pub struct StoreList {
     entries: Vec<StoreEntry>,
     truncated: bool,
+    /// Names of all project folders, sorted, including empty ones.
+    projects: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -25,6 +27,8 @@ pub struct StoreList {
 struct StoreEntry {
     folder_name: String,
     path: String,
+    /// Project folder the request folder sits in; None directly in the base folder.
+    project: Option<String>,
     domain: String,
     created: Option<String>,
     csr: Option<StoreCsr>,
@@ -285,7 +289,7 @@ pub(super) fn extension(path: &Path) -> String {
         .to_ascii_lowercase()
 }
 
-fn inspect_folder(path: &Path, now: i64) -> StoreEntry {
+fn inspect_folder(path: &Path, project: Option<&str>, now: i64) -> StoreEntry {
     let raw_name = path.file_name().unwrap_or_default().to_string_lossy();
     let (domain, created) = dated_folder(&raw_name)
         .map_or((raw_name.as_ref(), None), |(stem, date)| {
@@ -294,6 +298,7 @@ fn inspect_folder(path: &Path, now: i64) -> StoreEntry {
     let mut entry = StoreEntry {
         folder_name: escape_ui(&raw_name),
         path: escape_ui(&path.to_string_lossy()),
+        project: project.map(escape_ui),
         domain: escape_ui(domain),
         created,
         csr: None,
@@ -502,42 +507,231 @@ fn certificate_summary(
     }
 }
 
-/// Direct subfolders of `base_dir` (no symlinks), sorted; reads at most
-/// [`MAX_BASE_ENTRIES`] entries. The flag reports that entries were left unread.
-pub(super) fn subfolders(base_dir: &Path) -> io::Result<(Vec<PathBuf>, bool)> {
-    let mut folders = Vec::new();
-    let mut truncated = false;
-    for (index, entry) in fs::read_dir(base_dir)?.enumerate() {
-        if index == MAX_BASE_ENTRIES {
-            truncated = true;
+/// Read budgets of the overview; tests use smaller ones.
+#[derive(Clone, Copy)]
+pub(super) struct Limits {
+    /// Entries read from the base folder.
+    pub(super) base_entries: usize,
+    /// Entries read from one subfolder while classifying it (also a project folder).
+    pub(super) project_entries: usize,
+    /// Request folders listed in total.
+    pub(super) requests: usize,
+    /// Project folders listed.
+    pub(super) projects: usize,
+    /// Folder entries read (each one inspected) for one listing in total.
+    pub(super) total_entries: usize,
+}
+
+pub(super) const LIMITS: Limits = Limits {
+    base_entries: MAX_BASE_ENTRIES,
+    project_entries: MAX_FOLDER_ENTRIES,
+    requests: 500,
+    projects: 200,
+    total_entries: 20_000,
+};
+
+/// Extensions that mark request files.
+const REQUEST_EXTENSIONS: [&str; 8] = ["csr", "key", "crt", "cer", "pem", "p7b", "p12", "pfx"];
+
+/// Folder entries left to read in one listing.
+struct Budget(usize);
+
+impl Budget {
+    fn take(&mut self) -> bool {
+        let available = self.0 > 0;
+        self.0 = self.0.saturating_sub(1);
+        available
+    }
+}
+
+#[derive(Default)]
+struct Listing {
+    /// Real subfolders (no symlinks or junctions), sorted.
+    folders: Vec<PathBuf>,
+    /// A regular file with a request extension lies directly in the folder.
+    request_files: bool,
+    /// More than `limit` entries: the rest was not read.
+    unread: bool,
+    /// The listing budget ran out.
+    exhausted: bool,
+}
+
+/// Reads at most `limit` entries of `dir`; stops at the first request file if asked.
+fn read_folder(
+    dir: &Path,
+    limit: usize,
+    budget: &mut Budget,
+    stop_at_request_file: bool,
+) -> io::Result<Listing> {
+    let mut listing = Listing::default();
+    for (index, entry) in fs::read_dir(dir)?.enumerate() {
+        if index == limit {
+            listing.unread = true;
+            break;
+        }
+        if !budget.take() {
+            listing.exhausted = true;
             break;
         }
         let Ok(entry) = entry else { continue };
         let path = entry.path();
-        if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
-            folders.push(path);
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.is_file() && REQUEST_EXTENSIONS.contains(&extension(&path).as_str()) {
+            listing.request_files = true;
+            if stop_at_request_file {
+                break;
+            }
+        } else if metadata.is_dir() {
+            listing.folders.push(path);
         }
     }
-    folders.sort_unstable();
-    Ok((folders, truncated))
+    listing.folders.sort_unstable();
+    Ok(listing)
 }
 
-fn list(base_dir: &str, limit: usize) -> Result<StoreList, String> {
+enum Kind {
+    Request,
+    /// Sorted subfolders (the project's request folders) and whether entries were left unread.
+    Project(Vec<PathBuf>, bool),
+}
+
+/// A direct subfolder of the base folder is a project folder if one of its subfolders holds
+/// request files (loose files such as a CA chain may lie next to them); otherwise a request
+/// folder if it holds request files itself; otherwise a project folder (also when empty).
+/// An unreadable folder counts as a request folder, so the overview shows its error.
+/// None: the listing budget ran out.
+fn classify(path: &Path, limits: Limits, budget: &mut Budget) -> Option<Kind> {
+    let Ok(listing) = read_folder(path, limits.project_entries, budget, false) else {
+        return Some(Kind::Request);
+    };
+    if listing.exhausted {
+        return None;
+    }
+    if listing.request_files {
+        for folder in &listing.folders {
+            match read_folder(folder, limits.project_entries, budget, true) {
+                Ok(sub) if sub.exhausted => return None,
+                Ok(sub) if sub.request_files => {
+                    return Some(Kind::Project(listing.folders, listing.unread));
+                }
+                _ => {}
+            }
+        }
+        return Some(Kind::Request);
+    }
+    Some(Kind::Project(listing.folders, listing.unread))
+}
+
+/// True if `path`, a direct subfolder of the base folder, classifies as a request folder.
+pub(super) fn is_request_folder(path: &Path) -> bool {
+    matches!(
+        classify(path, LIMITS, &mut Budget(LIMITS.total_entries)),
+        Some(Kind::Request)
+    )
+}
+
+/// True if request files lie directly in `path`.
+pub(super) fn has_request_files(path: &Path) -> bool {
+    read_folder(
+        path,
+        LIMITS.project_entries,
+        &mut Budget(LIMITS.total_entries),
+        true,
+    )
+    .is_ok_and(|listing| listing.request_files)
+}
+
+/// Request and project folders of a base folder.
+#[derive(Default)]
+pub(super) struct Layout {
+    /// Request folders with the name of the project folder they sit in.
+    pub(super) requests: Vec<(PathBuf, Option<String>)>,
+    /// Project folders (name, path), sorted.
+    pub(super) projects: Vec<(String, PathBuf)>,
+    /// A budget was hit; folders are missing.
+    pub(super) truncated: bool,
+}
+
+/// Classifies the direct subfolders of `base_dir`; request folders inside project folders
+/// are their direct subfolders (deeper levels and symlinks are ignored). Reads no
+/// certificate files.
+pub(super) fn layout(base_dir: &Path, limits: Limits) -> io::Result<Layout> {
+    let mut budget = Budget(limits.total_entries);
+    let base = read_folder(base_dir, limits.base_entries, &mut budget, false)?;
+    let mut layout = Layout {
+        truncated: base.unread || base.exhausted,
+        ..Layout::default()
+    };
+    let count = base.folders.len();
+    for (index, child) in base.folders.into_iter().enumerate() {
+        if layout.requests.len() >= limits.requests && layout.projects.len() >= limits.projects {
+            layout.truncated |= index < count;
+            break;
+        }
+        let Some(kind) = classify(&child, limits, &mut budget) else {
+            layout.truncated = true;
+            break;
+        };
+        match kind {
+            Kind::Request => {
+                if layout.requests.len() < limits.requests {
+                    layout.requests.push((child, None));
+                } else {
+                    layout.truncated = true;
+                }
+            }
+            Kind::Project(folders, unread) => {
+                if layout.projects.len() == limits.projects {
+                    layout.truncated = true;
+                    continue;
+                }
+                layout.truncated |= unread;
+                let name = child
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                for folder in folders {
+                    if layout.requests.len() == limits.requests {
+                        layout.truncated = true;
+                        break;
+                    }
+                    layout.requests.push((folder, Some(name.clone())));
+                }
+                layout.projects.push((name, child));
+            }
+        }
+    }
+    Ok(layout)
+}
+
+fn list(base_dir: &str, limits: Limits) -> Result<StoreList, String> {
     let base_dir = base_directory(base_dir)?;
-    let (folders, unread) = subfolders(&base_dir).map_err(file_error)?;
-    let truncated = unread || folders.len() > limit;
+    let layout = layout(&base_dir, limits).map_err(file_error)?;
     let now = view::now_unix();
-    let entries = folders
+    let entries = layout
+        .requests
         .iter()
-        .take(limit)
-        .map(|path| inspect_folder(path, now))
+        .map(|(path, project)| inspect_folder(path, project.as_deref(), now))
         .collect();
-    Ok(StoreList { entries, truncated })
+    Ok(StoreList {
+        entries,
+        truncated: layout.truncated,
+        // Only names the project commands accept; entries keep their project either way.
+        projects: layout
+            .projects
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| project::is_listable_project_name(name))
+            .collect(),
+    })
 }
 
 #[tauri::command]
 pub async fn cert_store_list(base_dir: String) -> Result<StoreList, String> {
-    spawn_blocking(move || list(&base_dir, 500))
+    spawn_blocking(move || list(&base_dir, LIMITS))
         .await
         .map_err(|_| FAILED)?
 }
@@ -547,6 +741,10 @@ mod tests {
     use super::*;
     use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair, PublicKeyData};
     use serde_json::json;
+
+    fn requests(requests: usize) -> Limits {
+        Limits { requests, ..LIMITS }
+    }
 
     fn fixture(base: &Path) -> PathBuf {
         let folder = base.join("example.com-2026-12-03-2");
@@ -569,14 +767,16 @@ mod tests {
         let key_pem = Zeroizing::new(key.serialize_pem());
         fs::write(folder.join("example.com.key"), key_pem.as_bytes()).unwrap();
         let base = temp.path().to_str().unwrap();
-        let pending = serde_json::to_value(list(base, 500).unwrap()).unwrap();
+        let pending = serde_json::to_value(list(base, LIMITS).unwrap()).unwrap();
         assert_eq!(
             pending,
             json!({
                 "truncated": false,
+                "projects": [],
                 "entries": [{
                     "folderName": "example.com-2026-12-03-2",
                     "path": folder,
+                    "project": null,
                     "domain": "example.com",
                     "created": "2026-12-03",
                     "csr": {
@@ -594,7 +794,7 @@ mod tests {
         let other_key = Zeroizing::new(KeyPair::generate().unwrap());
         let wrong = params.self_signed(&*other_key).unwrap();
         fs::write(folder.join("a.crt"), wrong.pem()).unwrap();
-        let mut entry = list(base, 500).unwrap().entries.remove(0);
+        let mut entry = list(base, LIMITS).unwrap().entries.remove(0);
         assert_eq!(
             entry.certificate.take().unwrap().matches_request,
             Some(false)
@@ -606,7 +806,7 @@ mod tests {
             format!("{}{}", wrong.pem(), matching.pem()),
         )
         .unwrap();
-        let issued = serde_json::to_value(list(base, 500).unwrap()).unwrap();
+        let issued = serde_json::to_value(list(base, LIMITS).unwrap()).unwrap();
         let cert = &issued["entries"][0]["certificate"];
         assert_eq!(cert["file"], "b.crt");
         assert_eq!(cert["matchesRequest"], true);
@@ -634,7 +834,7 @@ mod tests {
             [ca.der().as_ref(), leaf.der().as_ref()].concat(),
         )
         .unwrap();
-        let entry = list(temp.path().to_str().unwrap(), 500)
+        let entry = list(temp.path().to_str().unwrap(), LIMITS)
             .unwrap()
             .entries
             .remove(0);
@@ -657,7 +857,7 @@ mod tests {
             b"-----BEGIN RSA PRIVATE KEY-----\r\nProc-Type: 4, ENCRYPTED\r\nopaque\r\n-----END RSA PRIVATE KEY-----",
         ] {
             fs::write(folder.join("encrypted.pem"), pem).unwrap();
-            let entry = list(temp.path().to_str().unwrap(), 500).unwrap().entries.remove(0);
+            let entry = list(temp.path().to_str().unwrap(), LIMITS).unwrap().entries.remove(0);
             let key = entry.key.unwrap();
             assert!(key.encrypted);
             assert_eq!(key.file, "encrypted.pem");
@@ -675,6 +875,7 @@ mod tests {
         let base = temp.path().to_str().unwrap();
         for folder in ["z", "b", "a"] {
             fs::create_dir(temp.path().join(folder)).unwrap();
+            fs::write(temp.path().join(folder).join("request.csr"), b"").unwrap();
         }
         #[cfg(unix)]
         {
@@ -684,7 +885,7 @@ mod tests {
             fs::write(&key, b"-----BEGIN PRIVATE KEY-----").unwrap();
             symlink(key, temp.path().join("a/symlink.key")).unwrap();
         }
-        let truncated = list(base, 2).unwrap();
+        let truncated = list(base, requests(2)).unwrap();
         assert!(truncated.truncated);
         assert_eq!(
             truncated
@@ -695,12 +896,12 @@ mod tests {
             ["a", "b"]
         );
         assert!(truncated.entries[0].key.is_none());
-        let full = list(base, 3).unwrap();
+        let full = list(base, requests(3)).unwrap();
         assert!(!full.truncated);
         assert_eq!(full.entries.len(), 3);
         assert!(full.entries[0].created.is_none());
         assert!(
-            list(temp.path().join("missing").to_str().unwrap(), 500)
+            list(temp.path().join("missing").to_str().unwrap(), LIMITS)
                 .unwrap_err()
                 .contains("base_dir")
         );
@@ -797,11 +998,14 @@ mod tests {
     #[test]
     fn stops_reading_large_folders() {
         let temp = tempfile::tempdir().unwrap();
-        let folder = fixture(temp.path());
+        // Inside a project, so the folder is listed whatever order the entries are read in.
+        let project = temp.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let folder = fixture(&project);
         for index in 0..=MAX_FOLDER_ENTRIES {
             fs::write(folder.join(format!("{index:03}.txt")), b"").unwrap();
         }
-        let entry = list(temp.path().to_str().unwrap(), 500)
+        let entry = list(temp.path().to_str().unwrap(), LIMITS)
             .unwrap()
             .entries
             .remove(0);
@@ -813,8 +1017,188 @@ mod tests {
         for index in 0..MAX_BASE_ENTRIES {
             fs::write(temp.path().join(format!("{index:04}.txt")), b"").unwrap();
         }
-        let listed = list(temp.path().to_str().unwrap(), 500).unwrap();
+        let listed = list(temp.path().to_str().unwrap(), LIMITS).unwrap();
         assert!(listed.truncated);
         assert!(listed.entries.len() <= 1);
+    }
+
+    fn names(list: &StoreList) -> Vec<(&str, Option<&str>)> {
+        list.entries
+            .iter()
+            .map(|entry| (entry.folder_name.as_str(), entry.project.as_deref()))
+            .collect()
+    }
+
+    #[test]
+    fn classifies_request_and_project_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        for (folder, file) in [
+            ("direct.example-2026-12-03", Some("x.CSR")),
+            ("pfx-only", Some("bundle.PfX")),
+            ("p7b-only", Some("chain.p7b")),
+            ("customer", None),
+            ("customer/a.example-2026-12-03", Some("a.key")),
+            ("customer/b.example-2026-12-03", None),
+            ("customer/b.example-2026-12-03/deeper", None),
+            ("empty-project", None),
+            ("notes", Some("readme.txt")),
+            // Loose certificate files next to a request folder: still a project.
+            ("mixed", Some("ca-chain.pem")),
+            ("mixed/r", Some("x.csr")),
+            // Request files and a subfolder without any: a request folder.
+            ("req-with-sub", Some("x.csr")),
+            ("req-with-sub/misc", Some("notes.txt")),
+            // A real project folder, but no name the project commands accept.
+            ("zz\u{202e}bad", None),
+            ("zz\u{202e}bad/inner", None),
+        ] {
+            fs::create_dir(base.join(folder)).unwrap();
+            if let Some(file) = file {
+                fs::write(base.join(folder).join(file), b"").unwrap();
+            }
+        }
+        // A folder named like a certificate file stays a subfolder, not a request file.
+        fs::create_dir(base.join("notes").join("sub.crt")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            // Symlinks count at no level: neither as folders nor as request files.
+            symlink(base.join("customer"), base.join("linked-project")).unwrap();
+            symlink(
+                base.join("customer/a.example-2026-12-03"),
+                base.join("customer/linked-request"),
+            )
+            .unwrap();
+            fs::create_dir(base.join("symlinked-file")).unwrap();
+            symlink(
+                base.join("customer/a.example-2026-12-03/a.key"),
+                base.join("symlinked-file/a.key"),
+            )
+            .unwrap();
+        }
+        let listed = list(base.to_str().unwrap(), LIMITS).unwrap();
+        assert!(!listed.truncated);
+        assert_eq!(
+            names(&listed),
+            [
+                ("a.example-2026-12-03", Some("customer")),
+                ("b.example-2026-12-03", Some("customer")),
+                ("direct.example-2026-12-03", None),
+                ("r", Some("mixed")),
+                ("sub.crt", Some("notes")),
+                ("p7b-only", None),
+                ("pfx-only", None),
+                ("req-with-sub", None),
+                ("inner", Some(r"zz\u{202E}bad")),
+            ]
+        );
+        let projects: &[&str] = if cfg!(unix) {
+            &[
+                "customer",
+                "empty-project",
+                "mixed",
+                "notes",
+                "symlinked-file",
+            ]
+        } else {
+            &["customer", "empty-project", "mixed", "notes"]
+        };
+        assert_eq!(listed.projects, projects);
+        let wire = serde_json::to_value(&listed).unwrap();
+        assert_eq!(wire["entries"][0]["project"], "customer");
+        assert_eq!(wire["entries"][2]["project"], json!(null));
+        assert_eq!(
+            Path::new(wire["entries"][0]["path"].as_str().unwrap()),
+            base.join("customer").join("a.example-2026-12-03")
+        );
+        assert_eq!(wire["entries"][0]["domain"], "a.example");
+        assert!(is_request_folder(&base.join("pfx-only")));
+        assert!(!is_request_folder(&base.join("empty-project")));
+        assert!(!is_request_folder(&base.join("mixed")));
+        assert!(is_request_folder(&base.join("req-with-sub")));
+        assert!(has_request_files(&base.join("mixed")));
+        assert!(!has_request_files(&base.join("empty-project")));
+    }
+
+    #[test]
+    fn truncates_at_each_budget() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        for project in ["p1", "p2", "p3"] {
+            for request in ["r1", "r2"] {
+                fs::create_dir_all(base.join(project).join(request)).unwrap();
+            }
+        }
+        let path = base.to_str().unwrap();
+        let full = list(path, LIMITS).unwrap();
+        assert!(!full.truncated);
+        assert_eq!(full.entries.len(), 6);
+        assert_eq!(full.projects, ["p1", "p2", "p3"]);
+
+        let few_requests = list(path, requests(3)).unwrap();
+        assert!(few_requests.truncated);
+        assert_eq!(
+            names(&few_requests),
+            [("r1", Some("p1")), ("r2", Some("p1")), ("r1", Some("p2"))]
+        );
+        assert_eq!(few_requests.projects, ["p1", "p2", "p3"]);
+
+        let few_projects = list(
+            path,
+            Limits {
+                projects: 2,
+                ..LIMITS
+            },
+        )
+        .unwrap();
+        assert!(few_projects.truncated);
+        assert_eq!(few_projects.projects, ["p1", "p2"]);
+        assert_eq!(few_projects.entries.len(), 4);
+
+        let few_project_entries = list(
+            path,
+            Limits {
+                project_entries: 1,
+                ..LIMITS
+            },
+        )
+        .unwrap();
+        assert!(few_project_entries.truncated);
+        assert_eq!(few_project_entries.entries.len(), 3);
+
+        // 3 base entries, then 2 per project: p3 no longer fits into 8.
+        let few_total_entries = list(
+            path,
+            Limits {
+                total_entries: 8,
+                ..LIMITS
+            },
+        )
+        .unwrap();
+        assert!(few_total_entries.truncated);
+        assert_eq!(few_total_entries.projects, ["p1", "p2"]);
+        assert_eq!(few_total_entries.entries.len(), 4);
+        let exact = list(
+            path,
+            Limits {
+                total_entries: 9,
+                ..LIMITS
+            },
+        )
+        .unwrap();
+        assert!(!exact.truncated);
+        assert_eq!(exact.entries.len(), 6);
+
+        let few_base_entries = list(
+            path,
+            Limits {
+                base_entries: 1,
+                ..LIMITS
+            },
+        )
+        .unwrap();
+        assert!(few_base_entries.truncated);
+        assert_eq!(few_base_entries.projects.len(), 1);
     }
 }

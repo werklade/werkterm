@@ -3,6 +3,7 @@ use super::{
     csr::{self, OrgInput},
     file_error, invalid,
     keys::{self, KeyInfo},
+    project::project_dir,
     secure::{restrict_error, restrict_to_user},
     view::escape_ui,
     write_atomic,
@@ -23,6 +24,9 @@ use zeroize::Zeroizing;
 #[serde(rename_all = "camelCase")]
 pub struct RequestInput {
     base_dir: String,
+    /// Project folder in `base_dir`; None creates the request folder directly in it.
+    #[serde(default)]
+    project: Option<String>,
     kind: String,
     domain: String,
     include_www: bool,
@@ -204,6 +208,10 @@ fn write_request(
 
 fn create_request(mut request: RequestInput, date: Date) -> Result<RequestResult, String> {
     let base_dir = base_directory(&request.base_dir)?;
+    let base_dir = match &request.project {
+        Some(project) => project_dir(&base_dir, project)?,
+        None => base_dir,
+    };
     let (stem, names) = request_names(&request)?;
     let (params, subject) = csr::prepare(&names, request.organization.take().unwrap_or_default())?;
     if !matches!(
@@ -446,6 +454,53 @@ mod tests {
         assert!(Path::new(&result.folder).ends_with("wildcard.example.com-2026-12-03"));
         assert!(Path::new(&result.key_path).ends_with("wildcard.example.com.key"));
         assert!(Path::new(&result.csr_path).ends_with("wildcard.example.com.csr"));
+    }
+
+    #[test]
+    fn creates_requests_inside_an_existing_project_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut value = input(temp.path());
+        value["project"] = json!("customer");
+        assert_eq!(
+            create_request(decode(value.clone()), date()).unwrap_err(),
+            String::from(invalid("project_missing"))
+        );
+        for project in ["..", "con", "a/b"] {
+            value["project"] = json!(project);
+            assert_eq!(
+                create_request(decode(value.clone()), date()).unwrap_err(),
+                String::from(invalid("project"))
+            );
+        }
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+
+        fs::create_dir(temp.path().join("customer")).unwrap();
+        value["project"] = json!(" customer ");
+        let result = create_request(decode(value.clone()), date()).unwrap();
+        let folder = temp.path().join("customer").join("example.com-2026-12-03");
+        assert_eq!(Path::new(&result.folder), folder);
+        assert!(folder.join("example.com.key").is_file());
+        #[cfg(windows)]
+        {
+            use super::super::secure::tests::assert_owner_only;
+            use windows_sys::Win32::Security::{CONTAINER_INHERIT_ACE, OBJECT_INHERIT_ACE};
+            assert_owner_only(&folder, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE);
+        }
+        // A request folder is no project folder.
+        let base = temp.path().join("customer");
+        let mut nested = input(&base);
+        nested["project"] = json!("example.com-2026-12-03");
+        assert_eq!(
+            create_request(decode(nested), date()).unwrap_err(),
+            String::from(invalid("project_missing"))
+        );
+        // Null or a missing field: directly in the base folder.
+        value["project"] = json!(null);
+        let result = create_request(decode(value), date()).unwrap();
+        assert_eq!(
+            Path::new(&result.folder),
+            temp.path().join("example.com-2026-12-03")
+        );
     }
 
     #[test]

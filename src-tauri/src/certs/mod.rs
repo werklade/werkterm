@@ -3,6 +3,7 @@ mod csr;
 pub mod export;
 pub mod fetch;
 mod keys;
+pub mod project;
 pub mod request;
 mod secure;
 pub mod store;
