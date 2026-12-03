@@ -271,7 +271,7 @@ pub async fn cert_fetch_chain(
     server_name: Option<String>,
 ) -> Result<FetchResult, String> {
     let name = validate(&host, port, server_name.as_deref())?;
-    tokio::task::spawn_blocking(move || fetch(host, port, name))
+    tauri::async_runtime::spawn_blocking(move || fetch(host, port, name))
         .await
         .map_err(|_| super::FAILED)?
 }
@@ -357,6 +357,64 @@ mod tests {
                 cert.subject_alternative_name()
             );
         }
+    }
+
+    #[test]
+    fn fetches_self_signed_certificate_over_loopback() {
+        use rustls::{ServerConfig, ServerConnection, pki_types::PrivatePkcs8KeyDer};
+        use std::{net::TcpListener, thread};
+
+        let listener = match TcpListener::bind("127.0.0.1:0") {
+            Ok(listener) => listener,
+            Err(error) => {
+                eprintln!("Loopback bind unavailable: {}", error.kind());
+                return;
+            }
+        };
+        let address = listener.local_addr().unwrap();
+        let host = address.ip().to_string();
+        let port = address.port();
+        let name = validate(&host, port, Some("example.com")).unwrap();
+        let key = KeyPair::generate().unwrap();
+        let cert = CertificateParams::new(vec!["example.com".into()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let mut config =
+            ServerConfig::builder_with_provider(Arc::new(crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![cert.der().clone()],
+                    PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+                )
+                .unwrap();
+        config.send_tls13_tickets = 0;
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+            socket.set_write_timeout(Some(TIMEOUT)).unwrap();
+            let mut connection = ServerConnection::new(Arc::new(config)).unwrap();
+            while connection.is_handshaking() {
+                connection.complete_io(&mut socket).unwrap();
+            }
+            assert_eq!(connection.server_name(), Some("example.com"));
+        });
+
+        let result = fetch(host.clone(), port, name).unwrap();
+        server.join().unwrap();
+        assert_eq!(
+            (result.host, result.port, result.address),
+            (host, port, address.to_string())
+        );
+        assert!(result.hostname_matches && result.chain_ordered);
+        assert!(matches!(result.tls_version, "TLSv1.2" | "TLSv1.3"));
+        assert!(!result.cipher_suite.is_empty());
+        assert_eq!(result.certificates.len(), 1);
+        let reported = serde_json::to_value(&result.certificates[0]).unwrap();
+        assert_eq!(reported["self_signed"], true);
+        assert_eq!(reported["sans"], serde_json::json!(["DNS:example.com"]));
     }
 
     #[test]

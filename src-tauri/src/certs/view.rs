@@ -436,14 +436,15 @@ fn cert_info(cert: &X509Certificate<'_>, der: &[u8], now: i64) -> CertInfo {
 #[tauri::command]
 pub async fn cert_view_file(path: String, password: Option<String>) -> Result<CertView, String> {
     let password = password.map(Zeroizing::new);
-    tokio::task::spawn_blocking(move || {
-        let file = File::open(path).map_err(|_| super::FAILED)?;
+    let path = super::absolute_path(path)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = File::open(path).map_err(super::file_error)?;
         let mut data = Zeroizing::new(Vec::new());
         file.take(MAX_FILE_BYTES + 1)
             .read_to_end(&mut data)
-            .map_err(|_| super::FAILED)?;
+            .map_err(super::file_error)?;
         if data.len() as u64 > MAX_FILE_BYTES {
-            return Err(ui_code("CERT_FILE_TOO_LARGE").into());
+            return Err(super::file_too_large("4 MiB"));
         }
         view_bytes(
             &data,

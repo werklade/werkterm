@@ -10,6 +10,7 @@ use rcgen::{
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, net::IpAddr};
+use zeroize::Zeroizing;
 
 const EMAIL_OID: &[u64] = &[1, 2, 840, 113549, 1, 9, 1];
 
@@ -52,10 +53,10 @@ pub(super) fn dns_valid(value: &str, wildcard: bool) -> bool {
     if value.len() > 253 {
         return false;
     }
-    let domain = if wildcard {
-        value.strip_prefix("*.").unwrap_or(value)
-    } else {
-        value
+    let domain = match value.strip_prefix("*.") {
+        Some(domain) if wildcard && domain.contains('.') => domain,
+        Some(_) => return false,
+        None => value,
     };
     domain.split('.').all(|label| {
         !label.is_empty()
@@ -69,9 +70,25 @@ pub(super) fn dns_valid(value: &str, wildcard: bool) -> bool {
 }
 
 fn email_valid(value: &str) -> bool {
-    value.split_once('@').is_some_and(|(local, domain)| {
-        !local.is_empty() && local.is_ascii() && dns_valid(domain, false)
-    })
+    value.len() <= 254
+        && value.split_once('@').is_some_and(|(local, domain)| {
+            (1..=64).contains(&local.len())
+                && !local.starts_with('.')
+                && !local.ends_with('.')
+                && !local.contains("..")
+                && local.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~.".contains(&byte)
+                })
+                && dns_valid(domain, false)
+        })
+}
+
+fn forbidden_character(ch: char) -> bool {
+    ch.is_control()
+        || matches!(ch,
+            '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' |
+            '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+        )
 }
 
 fn escape_dn(value: &str) -> String {
@@ -128,15 +145,21 @@ fn validate(subject: CsrSubject, sans: Vec<CsrSan>) -> Result<Validated, String>
         let Some(raw) = value.as_deref() else {
             continue;
         };
-        if raw.chars().any(char::is_control) {
+        if raw.chars().any(forbidden_character) {
             return Err(invalid(field));
         }
-        let value = raw.trim();
+        let value = if field == "email" {
+            if !email_valid(raw) {
+                return Err(invalid(field));
+            }
+            raw
+        } else {
+            raw.trim()
+        };
         if value.is_empty() {
             continue;
         }
-        let limit = if field == "email" { 128 } else { 64 };
-        if value.chars().count() > limit {
+        if field != "email" && value.chars().count() > 64 {
             return Err(invalid(field));
         }
         let mut value = value.to_owned();
@@ -170,17 +193,17 @@ fn validate(subject: CsrSubject, sans: Vec<CsrSan>) -> Result<Validated, String>
             "email" => "sans.email",
             _ => return Err(invalid("sans.kind")),
         };
-        if value.chars().any(char::is_control) {
+        if value.chars().any(forbidden_character) {
             return Err(invalid(field));
         }
         let trimmed = value.trim();
         let (prefix, value, san) = match kind.as_str() {
-            "dns" if dns_valid(trimmed, true) => (
+            "dns" if dns_valid(trimmed, true) && trimmed.parse::<IpAddr>().is_err() => (
                 "DNS",
                 trimmed.to_owned(),
                 SanType::DnsName(Ia5String::try_from(trimmed).map_err(|_| invalid(field))?),
             ),
-            "email" if email_valid(trimmed) => (
+            "email" if email_valid(&value) => (
                 "email",
                 trimmed.to_owned(),
                 SanType::Rfc822Name(Ia5String::try_from(trimmed).map_err(|_| invalid(field))?),
@@ -205,6 +228,7 @@ fn validate(subject: CsrSubject, sans: Vec<CsrSan>) -> Result<Validated, String>
     })
 }
 
+/// The rcgen key copy is zeroized on drop; ring's internal key state is not wiped.
 pub(super) fn create(
     key: &StoredKey,
     subject: CsrSubject,
@@ -217,12 +241,14 @@ pub(super) fn create(
         Kind::P384 => &PKCS_ECDSA_P384_SHA384,
         Kind::Ed25519 => &PKCS_ED25519,
     };
-    let pair = KeyPair::from_pkcs8_der_and_sign_algo(&key.der.as_slice().into(), algorithm)
-        .map_err(|_| FAILED)?;
+    let pair = Zeroizing::new(
+        KeyPair::from_pkcs8_der_and_sign_algo(&key.der.as_slice().into(), algorithm)
+            .map_err(|_| FAILED)?,
+    );
     let mut params = CertificateParams::new(Vec::<String>::new()).map_err(|_| FAILED)?;
     params.distinguished_name = validated.dn;
     params.subject_alt_names = validated.san_types;
-    let csr = params.serialize_request(&pair).map_err(|_| FAILED)?;
+    let csr = params.serialize_request(&*pair).map_err(|_| FAILED)?;
     Ok(CsrInfo {
         pem: csr.pem().map_err(|_| FAILED)?.replace("\r\n", "\n"),
         subject: validated.subject,
@@ -344,7 +370,7 @@ mod tests {
             ),
             (
                 CsrSubject {
-                    email: Some("a".repeat(129)),
+                    email: Some("a".repeat(128)),
                     ..CsrSubject::default()
                 },
                 "email",
@@ -362,7 +388,7 @@ mod tests {
             CsrSubject {
                 common_name: Some("é".repeat(64)),
                 organization: Some(" ".into()),
-                email: Some("a".repeat(128)),
+                email: Some("a@example.com".into()),
                 ..CsrSubject::default()
             },
             vec![],
@@ -373,10 +399,81 @@ mod tests {
     }
 
     #[test]
+    fn enforces_the_same_email_rules_for_subject_and_san() {
+        let local = "a".repeat(64);
+        let domain = [63, 63, 61].map(|size| "a".repeat(size)).join(".");
+        for (email, valid) in [
+            ("a.b+tag@example.com", true),
+            (&format!("{local}@{domain}"), true),
+            (&format!("{local}@{domain}a"), false),
+            (&format!("{local}a@example.com"), false),
+            (".a@example.com", false),
+            ("a.@example.com", false),
+            ("a..b@example.com", false),
+            ("a b@example.com", false),
+            (" a@example.com", false),
+            ("a@b@example.com", false),
+            ("a@*.example.com", false),
+            ("a(b)@example.com", false),
+            ("é@example.com", false),
+        ] {
+            let subject = CsrSubject {
+                common_name: Some("example".into()),
+                email: Some(email.into()),
+                ..CsrSubject::default()
+            };
+            assert_eq!(validate(subject, vec![]).is_ok(), valid, "{email}");
+            assert_eq!(
+                validate(CsrSubject::default(), vec![san("email", email)]).is_ok(),
+                valid,
+                "{email}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_bidi_and_format_characters_in_subject_and_sans() {
+        for code in (0x200b..=0x200f)
+            .chain(0x202a..=0x202e)
+            .chain(0x2066..=0x2069)
+            .chain([0xfeff])
+        {
+            let ch = char::from_u32(code).unwrap();
+            let subject = CsrSubject {
+                organization: Some(format!("Example{ch}")),
+                common_name: Some("example".into()),
+                ..CsrSubject::default()
+            };
+            assert_eq!(
+                validate(subject, vec![]).err().unwrap(),
+                invalid("organization")
+            );
+            for (kind, value) in [
+                ("dns", "example.com"),
+                ("ip", "127.0.0.1"),
+                ("email", "a@example.com"),
+            ] {
+                assert_eq!(
+                    validate(
+                        CsrSubject::default(),
+                        vec![san(kind, &format!("{value}{ch}"))]
+                    )
+                    .err()
+                    .unwrap(),
+                    invalid(&format!("sans.{kind}"))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn validates_sans() {
         let max_domain = [63, 63, 63, 61].map(|size| "a".repeat(size)).join(".");
         for (kind, value, valid) in [
             ("dns", "*.example.com", true),
+            ("dns", "*.com", false),
+            ("dns", "192.0.2.1", false),
+            ("dns", "::1", false),
             ("dns", " host-1 ", true),
             ("dns", "EXAMPLE.COM", true),
             ("dns", "example.com.", false),
