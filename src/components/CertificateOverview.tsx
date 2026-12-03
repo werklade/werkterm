@@ -12,6 +12,10 @@ import { tp, useT, type TextKey } from "../i18n";
 import { Badge } from "./CertificateCard";
 import { NewProjectForm, MoveDialog } from "./CertificateProjects";
 import { CertGuide, CertSetupPanel, chooseCertFolder } from "./CertificateSetup";
+import { NpmConnections } from "./NpmConnections";
+import { NpmSection } from "./NpmSection";
+import type { NpmConnection, NpmPromptChannel } from "../lib/npm";
+import type { SavedSession } from "../lib/sessions";
 import { PasswordField } from "./PasswordField";
 import { useModal } from "./useModal";
 import "./CertificateTool.css";
@@ -253,6 +257,10 @@ export function OverviewResults({ groups, grouped, total, collapsed, onToggle, o
 
 export interface OverviewProps {
   folder: string;
+  npmConnections: NpmConnection[];
+  sessions: SavedSession[];
+  npmPromptChannel: NpmPromptChannel;
+  onNpmChange(update: (connections: NpmConnection[]) => NpmConnection[]): void;
   /** True while the tab is shown; the list is reloaded each time it becomes active. */
   active: boolean;
   onChooseFolder(path: string): void;
@@ -265,12 +273,19 @@ export interface OverviewProps {
 }
 
 /** Übersicht: all request folders of the main folder with state, expiry and actions. */
-export function CertificateOverview({ folder, active, onChooseFolder, onView, view, onViewChange, onCopy }: OverviewProps) {
+export function CertificateOverview({ folder, active, onChooseFolder, onView, view, onViewChange, onCopy, npmConnections, sessions, npmPromptChannel, onNpmChange }: OverviewProps) {
   const t = useT();
   const mounted = useRef(true);
   const statusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [query, setQuery] = useState("");
+  const [npmDialog, setNpmDialog] = useState<{ id: string | null } | null>(null);
+  const [npmRevisions, setNpmRevisions] = useState(() => new Map<string, number>());
+  const upsertNpm = (connection: NpmConnection) => onNpmChange(current =>
+    current.some(item => item.id === connection.id)
+      ? current.map(item => item.id === connection.id ? connection : item)
+      : [...current, connection]);
+
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [copied, setCopied] = useState(false);
   const [status, setStatus] = useState("");
@@ -358,38 +373,54 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
     });
   };
 
-  if (!folder) return <div className="cert-section"><CertSetupPanel onChosen={onChooseFolder} /></div>;
   const entries = list?.entries ?? [];
   const model = buildOverview(entries, view, query, now, list?.projects ?? []);
   // Only empty projects, shown as sections: those sections say it, an extra "nothing found" text would contradict them.
   const showEmpty = entries.length === 0 && !(view.group === "project" && (list?.projects.length ?? 0) > 0);
   return <div className="cert-section">
-    <div className="cert-row cert-store-head">
-      <span className="cert-muted cert-source">{t("cert.overview.folder", { path: folder })}</span>
-      <button type="button" className="cert-small-button" onClick={() => void changeFolder()}>{t("cert.overview.change")}</button>
-      <button type="button" className="cert-small-button" disabled={loading} onClick={() => void load()}>{t("app.refresh")}</button>
-      <button type="button" className="cert-small-button" aria-expanded={guide} aria-controls="cert-overview-guide" onClick={() => setGuide(value => !value)}>{t("cert.overview.guide")}</button>
-    </div>
-    {guide && <CertGuide id="cert-overview-guide" />}
-    {loading && <p role="status" className="cert-muted">{t("app.loading")}</p>}
-    {error && <p className="cert-notice cert-notice-bad" role="alert">{error}</p>}
-    {list?.truncated && <p className="cert-notice cert-notice-warn" role="status">{t("cert.overview.truncated")}</p>}
-    {list && showEmpty && !error && <><p className="cert-muted">{t("cert.overview.empty")}</p>{!guide && <CertGuide />}</>}
-    {list && <>
-      <OverviewToolbar view={view} query={query} copied={copied} copyDisabled={model.visible.length === 0} projectFormOpen={newProject}
-        onQuery={setQuery} onView={onViewChange} onNewProject={() => setNewProject(value => !value)} onCopyList={() => void copyList(model.visible)} />
-      {newProject && <div id="cert-overview-new-project">
-        <NewProjectForm baseDir={folder} id="cert-overview-new-project-name" returnFocusId="cert-overview-new-project-button"
-          onCancel={() => setNewProject(false)}
-          onCreated={name => { setNewProject(false); announce(t("cert.project.created", { name })); void load(); }} />
-      </div>}
-      <OverviewSummary entries={entries} now={now} />
-    </>}
-    {status && <p className="cert-muted" role="status">{status}</p>}
-    <OverviewResults groups={model.groups} grouped={view.group !== "none"} total={entries.length} collapsed={collapsed} onToggle={toggleGroup} onReset={resetFilter}
-      renderEntry={entry => <EntryCard entry={entry} now={now} onReveal={() => reveal(entry)} onExport={() => setExporting(entry)} onMove={() => setMoving(entry)}
-        onView={() => { const source = entryViewSource(entry); if (source) onView(source); }} />} />
-    {exporting && <ExportDialog entry={exporting} onClose={() => setExporting(null)} />}
-    {moving && list && <MoveDialog entry={moving} baseDir={folder} projects={list.projects} onClose={() => setMoving(null)} onMoved={moved} />}
+    <div className="cert-row"><button type="button" onClick={() => setNpmDialog({ id: null })}>{t("npm.connections.open")}</button></div>
+    {folder ? <>
+      <div className="cert-row cert-store-head">
+        <span className="cert-muted cert-source">{t("cert.overview.folder", { path: folder })}</span>
+        <button type="button" className="cert-small-button" onClick={() => void changeFolder()}>{t("cert.overview.change")}</button>
+        <button type="button" className="cert-small-button" disabled={loading} onClick={() => void load()}>{t("app.refresh")}</button>
+        <button type="button" className="cert-small-button" aria-expanded={guide} aria-controls="cert-overview-guide" onClick={() => setGuide(value => !value)}>{t("cert.overview.guide")}</button>
+      </div>
+      {guide && <CertGuide id="cert-overview-guide" />}
+      {loading && <p role="status" className="cert-muted">{t("app.loading")}</p>}
+      {error && <p className="cert-notice cert-notice-bad" role="alert">{error}</p>}
+      {list?.truncated && <p className="cert-notice cert-notice-warn" role="status">{t("cert.overview.truncated")}</p>}
+      {list && showEmpty && !error && <><p className="cert-muted">{t("cert.overview.empty")}</p>{!guide && <CertGuide />}</>}
+      {list && <>
+        <OverviewToolbar view={view} query={query} copied={copied} copyDisabled={model.visible.length === 0} projectFormOpen={newProject}
+          onQuery={setQuery} onView={onViewChange} onNewProject={() => setNewProject(value => !value)} onCopyList={() => void copyList(model.visible)} />
+        {newProject && <div id="cert-overview-new-project">
+          <NewProjectForm baseDir={folder} id="cert-overview-new-project-name" returnFocusId="cert-overview-new-project-button"
+            onCancel={() => setNewProject(false)}
+            onCreated={name => { setNewProject(false); announce(t("cert.project.created", { name })); void load(); }} />
+        </div>}
+        <OverviewSummary entries={entries} now={now} />
+      </>}
+      {status && <p className="cert-muted" role="status">{status}</p>}
+      <OverviewResults groups={model.groups} grouped={view.group !== "none"} total={entries.length} collapsed={collapsed} onToggle={toggleGroup} onReset={resetFilter}
+        renderEntry={entry => <EntryCard entry={entry} now={now} onReveal={() => reveal(entry)} onExport={() => setExporting(entry)} onMove={() => setMoving(entry)}
+          onView={() => { const source = entryViewSource(entry); if (source) onView(source); }} />} />
+      {exporting && <ExportDialog entry={exporting} onClose={() => setExporting(null)} />}
+      {moving && list && <MoveDialog entry={moving} baseDir={folder} projects={list.projects} onClose={() => setMoving(null)} onMoved={moved} />}
+    </> : <CertSetupPanel onChosen={onChooseFolder} />}
+    {(!folder || !list) && npmConnections.length > 0 && <div className="cert-toolbar">
+      <label className="cert-input cert-input-search">{t("cert.overview.search")}
+        <input type="search" value={query} spellCheck={false} onChange={event => setQuery(event.target.value)} />
+      </label>
+      <label className="cert-check"><input type="checkbox" checked={view.onlyProblems}
+        onChange={event => onViewChange({ ...view, onlyProblems: event.target.checked })} />{t("cert.overview.onlyProblems")}</label>
+    </div>}
+    {npmConnections.map(connection => <NpmSection key={`${connection.id}:${npmRevisions.get(connection.id) ?? 0}`}
+      connection={connection} active={active} paused={!!npmDialog} folder={folder} promptChannel={npmPromptChannel}
+      query={query} onlyProblems={view.onlyProblems} onEdit={() => setNpmDialog({ id: connection.id })} onUpdate={upsertNpm} />)}
+    {npmDialog && <NpmConnections connections={npmConnections} sessions={sessions} initialId={npmDialog.id}
+      onUpsert={upsertNpm} onDelete={id => onNpmChange(current => current.filter(item => item.id !== id))}
+      onSaved={id => setNpmRevisions(current => new Map(current).set(id, (current.get(id) ?? 0) + 1))}
+      onClose={() => setNpmDialog(null)} />}
   </div>;
 }

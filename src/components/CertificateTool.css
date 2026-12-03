@@ -117,3 +117,30 @@
 .cert-notice-info { border-left-color: var(--border-strong); background: var(--bg-input); }
 .cert-notice-warn { border-color: var(--warning); background: var(--warning-bg); }
 .cert-notice-bad { border-color: var(--danger); background: var(--error-bg); }
+
+.npm-dialog { inline-size: min(560px, 92vw); }
+.npm-dialog h2, .npm-warning p { margin-block: 0; }
+.npm-warning p { margin-block-end: 8px; }
+.npm-connection { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.npm-endpoint {
+  min-inline-size: 0;
+  margin-inline: 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.npm-endpoint legend { max-inline-size: 100%; padding-inline: 4px; overflow-wrap: anywhere; }
+.npm-section {
+  padding: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+.npm-section-head { align-items: center; justify-content: space-between; }
+.npm-section-head h3 { min-inline-size: 0; }
+.cert-body .npm-section-head .cert-group-toggle { flex-wrap: wrap; text-align: start; }
+.npm-count { font-size: 12px; }
+.npm-section h4 { margin: 0; font-size: 15px; }
+.npm-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
+.npm-section .cert-row > label { min-inline-size: 0; }
+.npm-local-match { margin-block: 8px 0; overflow-wrap: anywhere; }

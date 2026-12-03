@@ -609,7 +609,7 @@ async fn reply(channel: &mut russh::Channel<client::Msg>) -> Result<(), String> 
         }
     }
 }
-fn ssh_error(error: impl std::fmt::Display) -> String {
+pub(crate) fn ssh_error(error: impl std::fmt::Display) -> String {
     UiError::new("SSH_FAILED").detail(error).into()
 }
 fn sftp_listing_detail(error: &SftpError) -> String {
@@ -1068,7 +1068,7 @@ pub(crate) async fn tunnel_transport(
     jumps: Vec<crate::sessions::SavedSession>,
     prompter: Arc<dyn Prompter>,
     mut canceled: watch::Receiver<bool>,
-    forwards: crate::tunnels::ForwardSender,
+    forwards: Option<crate::tunnels::ForwardSender>,
 ) -> Result<(TunnelHandle, Vec<TunnelHandle>, SetupSocket), String> {
     let (active, mut prompts) = watch::channel(false);
     let prompter: Arc<dyn Prompter> = Arc::new(TrackedPrompter {
@@ -1099,7 +1099,7 @@ pub(crate) async fn tunnel_transport(
                 prompter,
                 prompt_active,
             },
-            forwards: final_hop.then(|| forwards.clone()),
+            forwards: forwards.clone().filter(|_| final_hop),
         },
     )
     .await

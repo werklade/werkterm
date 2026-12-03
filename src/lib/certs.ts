@@ -315,17 +315,25 @@ export interface EntryState { kind: EntryStateKind; tone: Tone | "neutral"; days
 /** Whole days until `notAfter` (negative once expired). */
 export const daysUntil = (notAfter: number, nowSeconds: number): number => Math.floor((notAfter - nowSeconds) / 86400);
 
+export function expiryState(notAfter: number, nowSeconds: number) {
+  const daysLeft = daysUntil(notAfter, nowSeconds);
+  if (notAfter < nowSeconds) return { kind: "expired", tone: "bad", daysLeft } as const;
+  if (daysLeft <= EXPIRING_DAYS) return { kind: "expiring", tone: "warn", daysLeft } as const;
+  return { kind: "valid", tone: "ok", daysLeft } as const;
+}
+
 /** Problems win over the plain states: expired, then key mismatch, then not yet valid, then expiring soon. */
 export function entryState(entry: StoreEntry, nowSeconds: number): EntryState {
   const certificate = entry.certificate;
   if (!certificate) {
     return entry.csr || entry.key ? { kind: "pending", tone: "neutral", daysLeft: null } : { kind: "empty", tone: "neutral", daysLeft: null };
   }
-  const daysLeft = daysUntil(certificate.notAfter, nowSeconds);
-  if (certificate.notAfter < nowSeconds) return { kind: "expired", tone: "bad", daysLeft };
+  const expiry = expiryState(certificate.notAfter, nowSeconds);
+  const { daysLeft } = expiry;
+  if (expiry.kind === "expired") return expiry;
   if (certificate.matchesRequest === false) return { kind: "mismatch", tone: "bad", daysLeft };
   if (certificate.notBefore > nowSeconds) return { kind: "notYetValid", tone: "warn", daysLeft };
-  if (daysLeft <= EXPIRING_DAYS) return { kind: "expiring", tone: "warn", daysLeft };
+  if (expiry.kind === "expiring") return expiry;
   return { kind: entry.csr ? "valid" : "certOnly", tone: "ok", daysLeft };
 }
 

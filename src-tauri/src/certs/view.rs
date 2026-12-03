@@ -29,7 +29,7 @@ const PEM_BEGIN: &[u8] = b"-----BEGIN ";
 #[derive(Debug, Serialize)]
 pub struct CertView {
     kind: &'static str,
-    pub(super) certificates: Vec<CertInfo>,
+    pub(crate) certificates: Vec<CertInfo>,
     pub(super) csr: Option<CsrView>,
     contains_private_key: bool,
     pub(super) skipped_blocks: u32,
@@ -38,9 +38,9 @@ pub struct CertView {
 
 #[derive(Debug, Default, Serialize)]
 pub struct CertInfo {
-    parse_error: bool,
-    pub(super) subject: String,
-    pub(super) issuer: String,
+    pub(crate) parse_error: bool,
+    pub(crate) subject: String,
+    pub(crate) issuer: String,
     #[serde(skip)]
     subject_der: Vec<u8>,
     #[serde(skip)]
@@ -49,8 +49,8 @@ pub struct CertInfo {
     pub(super) spki: Vec<u8>,
     serial: String,
     version: u32,
-    pub(super) not_before: i64,
-    pub(super) not_after: i64,
+    pub(crate) not_before: i64,
+    pub(crate) not_after: i64,
     status: &'static str,
     days_left: i64,
     days_until_valid: Option<i64>,
@@ -64,9 +64,9 @@ pub struct CertInfo {
     path_len: Option<u32>,
     pub(super) public_key: String,
     signature_algorithm: String,
-    pub(super) self_signed: &'static str,
+    pub(crate) self_signed: &'static str,
     sha1: String,
-    sha256: String,
+    pub(crate) sha256: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -109,7 +109,7 @@ pub(super) fn chain_ordered(certificates: &[CertInfo]) -> bool {
     })
 }
 
-pub(super) fn now_unix() -> i64 {
+pub(crate) fn now_unix() -> i64 {
     time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
@@ -329,7 +329,7 @@ pub(super) fn san_ip(bytes: &[u8]) -> Option<IpAddr> {
 
 const MAX_SANS: usize = 1000;
 
-pub(super) fn escape_ui(value: &str) -> String {
+pub(crate) fn escape_ui(value: &str) -> String {
     let mut escaped = String::new();
     for ch in value.chars() {
         if ch.is_control()

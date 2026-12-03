@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { Channel } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { writeClipboardText } from "../lib/clipboard";
 import { errorText } from "../lib/backendError";
@@ -7,6 +8,9 @@ import { useT, type TextKey } from "../i18n";
 import { CertViewResult, FetchResultView } from "./CertificateCard";
 import { RequestSection } from "./CertificateRequest";
 import { CertificateOverview } from "./CertificateOverview";
+import { npmDisconnectAll, type NpmPromptChannel } from "../lib/npm";
+import type { SavedSession } from "../lib/sessions";
+import type { SshPrompt } from "../lib/ssh";
 import { PasswordField } from "./PasswordField";
 import { useModal } from "./useModal";
 import type { CertOrgProfile, Settings } from "../lib/settings";
@@ -22,7 +26,14 @@ const certificateExtensions = ["pem", "crt", "cer", "der", "p12", "pfx", "csr", 
  * Certificate tool: overview of the main folder, request creation, file view, server check.
  * `source` (from the file browser) opens the view tab on that file; otherwise the overview is shown.
  */
-export function CertificateTool({ source, settings, onSettingsChange, onClose }: { source?: CertSource | null; settings: Settings; onSettingsChange(settings: Settings): void; onClose(): void }) {
+export function CertificateTool({ source, settings, sessions = [], npmPromptChannel = () => new Channel<SshPrompt>(), onSettingsChange, onClose }: {
+  source?: CertSource | null;
+  settings: Settings;
+  sessions?: SavedSession[];
+  npmPromptChannel?: NpmPromptChannel;
+  onSettingsChange(settings: Settings): void;
+  onClose(): void;
+}) {
   const t = useT();
   const dialog = useModal();
   const initialTab: Tab = source ? "view" : "overview";
@@ -31,7 +42,11 @@ export function CertificateTool({ source, settings, onSettingsChange, onClose }:
   const [status, setStatus] = useState("");
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
-  const changeSettings = (patch: Partial<Settings>) => onSettingsChange({ ...settingsRef.current, ...patch });
+  const changeSettings = (patch: Partial<Settings>) => {
+    const next = { ...settingsRef.current, ...patch };
+    settingsRef.current = next;
+    onSettingsChange(next);
+  };
   const setProfiles = (certOrgProfiles: CertOrgProfile[]) => changeSettings({ certOrgProfiles });
   const setFolder = (certStoreFolder: string) => changeSettings({ certStoreFolder: certStoreFolder.trim() });
   // The stored value may carry spaces typed in the settings dialog; the tool always works with the trimmed path.
@@ -41,7 +56,12 @@ export function CertificateTool({ source, settings, onSettingsChange, onClose }:
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; clearTimeout(copyTimer.current); };
+    return () => {
+      mounted.current = false;
+      clearTimeout(copyTimer.current);
+      // Strict Mode immediately replays effects on the same instance.
+      queueMicrotask(() => { if (!mounted.current) void npmDisconnectAll().catch(() => undefined); });
+    };
   }, []);
   const copy = async (value: string): Promise<boolean> => {
     try {
@@ -75,7 +95,9 @@ export function CertificateTool({ source, settings, onSettingsChange, onClose }:
     <div className="cert-body">
       <div id="cert-panel-overview" role="tabpanel" aria-labelledby="cert-tab-overview" hidden={tab !== "overview"}>
         <CertificateOverview folder={folder} active={tab === "overview"} onChooseFolder={setFolder} onView={showInView} view={settings.certOverviewView}
-          onViewChange={certOverviewView => changeSettings({ certOverviewView })} onCopy={copy} /></div>
+          onViewChange={certOverviewView => changeSettings({ certOverviewView })} onCopy={copy}
+          npmConnections={settings.npmConnections} sessions={sessions} npmPromptChannel={npmPromptChannel}
+          onNpmChange={update => changeSettings({ npmConnections: update(settingsRef.current.npmConnections) })} /></div>
       <div id="cert-panel-request" role="tabpanel" aria-labelledby="cert-tab-request" hidden={tab !== "request"}>
         <RequestSection folder={folder} active={tab === "request"} profiles={settings.certOrgProfiles} onProfilesChange={setProfiles} onChooseFolder={setFolder} onCopy={copy} onOverview={() => setTab("overview")} /></div>
       <div id="cert-panel-view" role="tabpanel" aria-labelledby="cert-tab-view" hidden={tab !== "view"}><ViewSection initial={source ?? null} request={viewRequest} onCopy={copy} /></div>
