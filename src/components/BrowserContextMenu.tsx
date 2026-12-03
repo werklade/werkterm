@@ -1,7 +1,7 @@
 import { useModal } from "./useModal";
 import type { DirEntry } from "../lib/fs";
 import { useT } from "../i18n";
-export type ContextAction = "edit" | "download" | "dragOut" | "chmod" | "rename" | "delete" | "remember" | "compare" | "copyPath" | "insertPath" | "properties";
+export type ContextAction = "edit" | "download" | "dragOut" | "chmod" | "rename" | "delete" | "remember" | "compare" | "certificate" | "copyPath" | "insertPath" | "properties";
 interface MenuItem<A extends string> { action: A; label: string; disabled?: boolean; title?: string; shortcut?: string }
 /** `count` > 1: the menu acts on the whole multi-selection; single-entry actions are disabled. */
 export function BrowserContextMenu({ entry, x, y, onAnswer, markedName, permissionsDisabled, permissionsTitle, renameDisabled, editDisabled, transfersDisabled, dragOutDisabled, insertDisabledTitle, count = 1 }: { editDisabled?: boolean; transfersDisabled?: boolean; dragOutDisabled?: boolean; insertDisabledTitle?: string; renameDisabled?: boolean; permissionsDisabled?: boolean; permissionsTitle?: string; markedName?: string; entry: DirEntry; x: number; y: number; count?: number; onAnswer: (action: ContextAction | null) => void }) {
@@ -11,6 +11,8 @@ export function BrowserContextMenu({ entry, x, y, onAnswer, markedName, permissi
   const singleOnly = many ? { disabled: true, title: t("browser.singleOnly") } : {};
   const items: MenuItem<ContextAction>[] = [
     ...(file ? [{ action: "edit" as const, label: t("browser.action.edit"), disabled: editDisabled, ...singleOnly }] : []),
+    // Regular files only: the certificate viewer reads the file itself, not a link target.
+    ...(entry.kind === "file" ? [{ action: "certificate" as const, label: t("browser.ctx.openCertificate"), disabled: editDisabled, ...singleOnly }] : []),
     ...(entry.kind === "file" || entry.kind === "dir" ? [{ action: "remember" as const, label: t("browser.ctx.remember"), disabled: editDisabled, ...singleOnly }, ...(markedName ? [{ action: "compare" as const, label: t("browser.ctx.compare", { name: markedName }), disabled: editDisabled, ...singleOnly }] : [])] : []),
     // Folders download recursively; links to folders are followed for the selected folder only.
     { action: "download", label: t("browser.action.download"), disabled: transfersDisabled || (!many && entry.kind !== "file" && entry.kind !== "dir" && entry.kind !== "symlink") },

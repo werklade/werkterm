@@ -1,0 +1,158 @@
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { writeClipboardText } from "../lib/clipboard";
+import { errorText } from "../lib/backendError";
+import { fetchChain, openCertView, parsePort, sourceLabel, type CertSource, type CertView, type FetchResult } from "../lib/certs";
+import { useT, type TextKey } from "../i18n";
+import { CertViewResult, FetchResultView } from "./CertificateCard";
+import { KeyAndCsrSection } from "./CertificateKeyTool";
+import { PasswordField } from "./PasswordField";
+import { useModal } from "./useModal";
+import "./CertificateTool.css";
+
+type Tab = "view" | "key" | "server";
+const tabs: { id: Tab; label: TextKey }[] = [
+  { id: "view", label: "cert.tab.view" }, { id: "key", label: "cert.tab.key" }, { id: "server", label: "cert.tab.server" },
+];
+const certificateExtensions = ["pem", "crt", "cer", "der", "p12", "pfx", "csr", "req"];
+
+/** Certificate tool: view files, create key and request, inspect a server's chain. `source` opens the view section on that file. */
+export function CertificateTool({ source, onClose }: { source?: CertSource | null; onClose(): void }) {
+  const t = useT();
+  const dialog = useModal();
+  const [tab, setTab] = useState<Tab>("view");
+  const [keyVisited, setKeyVisited] = useState(false);
+  const [status, setStatus] = useState("");
+  const copy = (value: string) => { void writeClipboardText(value).then(() => setStatus(t("tool.copied"))).catch(() => setStatus(t("clipboard.unavailable"))); };
+  const choose = (next: Tab) => { setTab(next); if (next === "key") setKeyVisited(true); };
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    if (!step && event.key !== "Home" && event.key !== "End") return;
+    event.preventDefault();
+    const index = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (tabs.findIndex(item => item.id === tab) + step + tabs.length) % tabs.length;
+    choose(tabs[index].id);
+    document.getElementById(`cert-tab-${tabs[index].id}`)?.focus();
+  };
+  return <dialog ref={dialog} className="ssh-dialog tool-dialog cert-dialog" aria-modal="true" aria-labelledby="cert-title" onCancel={event => { event.preventDefault(); onClose(); }}>
+    <h2 id="cert-title">{t("menu.tools.certificates")}</h2>
+    <div className="cert-tabs" role="tablist" aria-label={t("cert.tabs.label")} onKeyDown={onKeyDown}>
+      {tabs.map(item => <button key={item.id} id={`cert-tab-${item.id}`} type="button" role="tab" aria-selected={tab === item.id} aria-controls={`cert-panel-${item.id}`} tabIndex={tab === item.id ? 0 : -1} data-autofocus={item.id === "view" ? "" : undefined} onClick={() => choose(item.id)}>{t(item.label)}</button>)}
+    </div>
+    <div className="cert-body">
+      <div id="cert-panel-view" role="tabpanel" aria-labelledby="cert-tab-view" hidden={tab !== "view"}><ViewSection initial={source ?? null} onCopy={copy} /></div>
+      <div id="cert-panel-key" role="tabpanel" aria-labelledby="cert-tab-key" hidden={tab !== "key"}>{keyVisited && <KeyAndCsrSection onCopy={copy} />}</div>
+      <div id="cert-panel-server" role="tabpanel" aria-labelledby="cert-tab-server" hidden={tab !== "server"}><ServerSection onCopy={copy} /></div>
+    </div>
+    {status && <p role="status">{status}</p>}
+    <div className="dialog-actions"><button onClick={onClose}>{t("common.close")}</button></div>
+  </dialog>;
+}
+
+function ViewSection({ initial, onCopy }: { initial: CertSource | null; onCopy(value: string): void }) {
+  const t = useT();
+  const mounted = useRef(true);
+  const request = useRef(0);
+  const passwordInput = useRef<HTMLInputElement>(null);
+  const [source, setSource] = useState<CertSource | null>(initial);
+  const [view, setView] = useState<CertView | null>(null);
+  const [error, setError] = useState("");
+  const [prompt, setPrompt] = useState<{ wrong: boolean } | null>(null);
+  const [password, setPassword] = useState("");
+  const [visible, setVisible] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const run = async (next: CertSource, secret?: string) => {
+    const current = ++request.current;
+    setBusy(true); setError(""); setSource(next);
+    const outcome = await openCertView(next, secret);
+    if (!mounted.current || current !== request.current) return;
+    setBusy(false); setPassword("");
+    setView(outcome.kind === "ok" ? outcome.view : null);
+    setPrompt(outcome.kind === "password" ? { wrong: outcome.wrong } : null);
+    if (outcome.kind === "error") setError(outcome.message);
+  };
+  useEffect(() => {
+    mounted.current = true;
+    if (initial) void run(initial);
+    return () => { mounted.current = false; };
+  }, []);
+  useEffect(() => { if (prompt) passwordInput.current?.focus(); }, [prompt]);
+
+  const chooseFile = async () => {
+    try {
+      const path = await open({ multiple: false, directory: false, title: t("cert.view.dialogTitle"), filters: [
+        { name: t("cert.view.filterCerts"), extensions: certificateExtensions }, { name: t("cert.view.filterAll"), extensions: ["*"] },
+      ] });
+      if (typeof path === "string" && mounted.current) await run({ kind: "file", path });
+    } catch (reason: unknown) { if (mounted.current) setError(errorText(reason)); }
+  };
+  return <div className="cert-section">
+    <p className="cert-muted">{t("cert.view.hint")}</p>
+    <div className="cert-row">
+      <button type="button" className={prompt ? undefined : "cert-primary"} disabled={busy} onClick={() => void chooseFile()}>{t("cert.view.open")}</button>
+      {source && <span className="cert-muted cert-source">{t("cert.view.source", { name: sourceLabel(source) })}</span>}
+    </div>
+    {prompt && source && <form className="cert-prompt" onSubmit={event => { event.preventDefault(); if (password) void run(source, password); }}>
+      <p id="cert-password-text" role="status">{prompt.wrong ? t("cert.view.passwordWrong") : t("cert.view.passwordRequired")}</p>
+      <label>{t("cert.view.password")}<PasswordField ref={passwordInput} disabled={busy} autoComplete="off" value={password} visible={visible} aria-invalid={prompt.wrong ? true : undefined} aria-describedby="cert-password-text"
+        onToggle={() => setVisible(value => !value)} onChange={event => setPassword(event.target.value)} /></label>
+      <button type="submit" className="cert-primary" disabled={busy || !password}>{t("cert.view.retry")}</button>
+    </form>}
+    {busy && <p role="status" className="cert-muted">{t("app.loading")}</p>}
+    {error && <p className="cert-notice cert-notice-bad" role="alert">{error}</p>}
+    {view && <CertViewResult view={view} onCopy={onCopy} />}
+    {!view && !busy && !error && !prompt && <p className="cert-muted">{t("cert.view.empty")}</p>}
+  </div>;
+}
+
+function ServerSection({ onCopy }: { onCopy(value: string): void }) {
+  const t = useT();
+  const mounted = useRef(true);
+  const request = useRef(0);
+  const [host, setHost] = useState("");
+  const [port, setPort] = useState("443");
+  const [sni, setSni] = useState("");
+  const [hostError, setHostError] = useState("");
+  const [portError, setPortError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState<FetchResult | null>(null);
+  // Late results of a fetch that outlived the dialog or was superseded are dropped.
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+
+  const submit = async () => {
+    const number = parsePort(port);
+    const hostInvalid = host.trim() === "";
+    setHostError(hostInvalid ? t("cert.server.hostRequired") : ""); setPortError(number === null ? t("cert.server.portInvalid") : "");
+    if (hostInvalid || number === null) { document.getElementById(hostInvalid ? "cert-server-host" : "cert-server-port")?.focus(); return; }
+    const current = ++request.current;
+    setBusy(true); setError(""); setResult(null);
+    try {
+      const value = await fetchChain(host, number, sni);
+      if (mounted.current && current === request.current) setResult(value);
+    } catch (reason: unknown) { if (mounted.current && current === request.current) setError(errorText(reason)); }
+    finally { if (mounted.current && current === request.current) setBusy(false); }
+  };
+  return <div className="cert-section">
+    <p className="cert-muted cert-hint">{t("cert.server.hint")}</p>
+    <form className="cert-server-form" onSubmit={event => { event.preventDefault(); if (!busy) void submit(); }} noValidate>
+      <div className="cert-input cert-input-host">
+        <label htmlFor="cert-server-host">{t("cert.server.host")}</label>
+        <input id="cert-server-host" value={host} spellCheck={false} autoComplete="off" aria-invalid={hostError ? true : undefined} aria-describedby={hostError ? "cert-server-host-error" : undefined} onChange={event => { setHost(event.target.value); setHostError(""); }} />
+        {hostError && <p id="cert-server-host-error" className="cert-field-error" role="alert">{hostError}</p>}
+      </div>
+      <div className="cert-input cert-input-port">
+        <label htmlFor="cert-server-port">{t("cert.server.port")}</label>
+        <input id="cert-server-port" value={port} inputMode="numeric" maxLength={5} aria-invalid={portError ? true : undefined} aria-describedby={portError ? "cert-server-port-error" : undefined} onChange={event => { setPort(event.target.value); setPortError(""); }} />
+        {portError && <p id="cert-server-port-error" className="cert-field-error" role="alert">{portError}</p>}
+      </div>
+      <div className="cert-input cert-input-sni">
+        <label htmlFor="cert-server-sni">{t("cert.server.sni")}</label>
+        <input id="cert-server-sni" value={sni} spellCheck={false} autoComplete="off" onChange={event => setSni(event.target.value)} />
+      </div>
+      <button type="submit" className="cert-primary" disabled={busy} aria-busy={busy}>{busy ? t("cert.server.fetching") : t("cert.server.fetch")}</button>
+    </form>
+    {error && <p className="cert-notice cert-notice-bad" role="alert">{error}</p>}
+    {result && <FetchResultView result={result} onCopy={onCopy} />}
+  </div>;
+}

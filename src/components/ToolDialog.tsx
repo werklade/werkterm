@@ -160,7 +160,7 @@ function OverwriteDialog({ onAnswer }: { onAnswer(answer: boolean): void }) {
   </dialog>;
 }
 
-function UnencryptedKeyDialog({ onAnswer }: { onAnswer(answer: boolean): void }) {
+export function UnencryptedKeyDialog({ onAnswer }: { onAnswer(answer: boolean): void }) {
   const t = useT();
   const dialog = useModal();
   return <dialog ref={dialog} className="ssh-dialog" aria-modal="true" aria-labelledby="key-unencrypted-title" onCancel={event => { event.preventDefault(); onAnswer(false); }}>

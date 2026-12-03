@@ -21,6 +21,8 @@ import { shouldFocusMenu } from "./lib/menu";
 import { SplitLayout, paneStyle, useSplitRatios } from "./components/SplitLayout";
 import { assignPane, cleanPanes, paneCount, seedPanes, type SplitMode } from "./lib/split";
 import { ToolDialog } from "./components/ToolDialog";
+import { CertificateTool } from "./components/CertificateTool";
+import type { CertSource } from "./lib/certs";
 import { Home } from "./components/Home";
 import { createMenus } from "./lib/actions";
 import { resolveLanguage, setLanguage, t, tp, useLanguage, useT } from "./i18n";
@@ -138,7 +140,10 @@ export default function App() {
   const [restartError, setRestartError] = useState("");
   const [dataDirChange, setDataDirChange] = useState<{ status: DataDirStatus; choice: DataDirChoice } | null>(null);
   const [serialPermission, setSerialPermission] = useState<{ id: number; info: SerialPermission } | null>(null);
-  const [tool, setTool] = useState<"ascii" | "ports" | "keygen" | null>(null);
+  const [tool, setTool] = useState<"ascii" | "ports" | "keygen" | "certificates" | null>(null);
+  /** File to show when the certificate tool was opened from the file browser; `key` remounts the tool per request. */
+  const [certificateRequest, setCertificateRequest] = useState<{ key: number; source: CertSource | null }>({ key: 0, source: null });
+  const openCertificate = (source: CertSource | null) => { setCertificateRequest(current => ({ key: current.key + 1, source })); setTool("certificates"); };
   const [panes, setPanes] = useState<(number | null)[]>([]);
   const [focusedPane, setFocusedPane] = useState(0);
   const [ratios, setRatios] = useSplitRatios();
@@ -868,6 +873,7 @@ export default function App() {
       case "tabClose": changeSettings({ ...settings, tabClose: !settings.tabClose }); break;
       case "single": if (!multiExec) changeSettings({ ...settings, splitMode: "single" }); break;
       case "ascii": case "ports": case "keygen": setTool(name); break;
+      case "certificates": openCertificate(null); break;
       case "tux": setTimeout(() => window.dispatchEvent(new Event(tuxTestEvent)), 100); break;
       case "local": openTab("local"); break;
       case "wsl": if (hasWsl) openTab("wsl"); break;
@@ -1039,7 +1045,7 @@ export default function App() {
     <div className={`workspace ${settings.sidebarRight ? "sidebar-right" : ""}`}>
       <div className="workspace-header">{sidebarVisible && <div className="quick-connect-slot" style={{ width: `calc(var(--sidebar-icon-width) + ${sidebarWidth}px)` }}><QuickConnect onConnect={connect} onStatus={reportStatus} /></div>}<TabBar onRename={renameTab} onLogToggle={toggleSessionLog} onOpenLogFolder={() => action("logFolder")} showNumbers={settings.tabNumbers} showClose={settings.tabClose} tabs={tabs.map(tab => ({ ...tab, recording: macros.recordingId === tab.id, connected: tab.sessionId !== undefined, shell: shellName, logPath: logPaths[tab.id], dirty: editors[tab.id]?.dirty, tooltip: editors[tab.id]?.document.path ?? (() => { const session = savedSessions.find(s => s.id === tab.savedSessionId); return session ? [tab.title, jumpHostHint(session, savedSessions)].filter(Boolean).join(" – ") : tab.title; })() }))} activeId={activeId} hasWsl={hasWsl} profiles={shellProfiles} adminHint={adminHint} onMenuOpen={reloadProfiles} onOpen={openTab} onClose={closeTab} onSelect={id => { if (panes.includes(id)) setFocusedPane(panes.indexOf(id)); setActiveId(id); }} /></div>
       <div className="workspace-body">
-      {sidebarVisible && <Sidebar width={sidebarWidth} onWidthChange={resizeSidebar} macrosPanel={macros.panel} markedSource={markedSource} onCompareFile={compareBrowserFile} collapsed={sidebarCollapsed} onCollapsedChange={collapseSidebar} toolItems={menus.find(menu => menu.id === "tools")?.items ?? []} onToolAction={action} onMultiExec={toggleMultiExec} active={sidebarPanel} onActive={setSidebarPanel} onOpenSettings={() => setSettingsOpen(true)} onAccess={setBrowserAccess} onOpenFile={openEditor} savedSessions={savedSessions} onSavedConnect={connectSaved} onEditSession={session => setSessionDialog({ session })} onReloadSessions={reloadSessions} onSessionsDeleted={sessionsDeleted} sessionFolders={sessionFolders} onSessionsWritten={sessionsWritten} onUndoable={(message, undo) => { reportStatus(message); undoSlot.offer(message, undo); }} transferQueue={transferQueue} onStatus={reportStatus} tab={browserTab} settings={settings} onSettings={changeSettings} onPath={setPath} />}
+      {sidebarVisible && <Sidebar width={sidebarWidth} onWidthChange={resizeSidebar} macrosPanel={macros.panel} markedSource={markedSource} onCompareFile={compareBrowserFile} collapsed={sidebarCollapsed} onCollapsedChange={collapseSidebar} toolItems={menus.find(menu => menu.id === "tools")?.items ?? []} onToolAction={action} onMultiExec={toggleMultiExec} active={sidebarPanel} onActive={setSidebarPanel} onOpenSettings={() => setSettingsOpen(true)} onAccess={setBrowserAccess} onOpenFile={openEditor} onOpenCertificate={openCertificate} savedSessions={savedSessions} onSavedConnect={connectSaved} onEditSession={session => setSessionDialog({ session })} onReloadSessions={reloadSessions} onSessionsDeleted={sessionsDeleted} sessionFolders={sessionFolders} onSessionsWritten={sessionsWritten} onUndoable={(message, undo) => { reportStatus(message); undoSlot.offer(message, undo); }} transferQueue={transferQueue} onStatus={reportStatus} tab={browserTab} settings={settings} onSettings={changeSettings} onPath={setPath} />}
       <main className="terminal-workspace" aria-label={t("app.terminalArea")}>
 
         {activeId === 0 && <Home sessions={savedSessions} recents={recents} canRestore={lastTabs.length > 0 && sessionsLoaded && shellsLoaded && restoreQueue === null} onLocal={() => openTab("local")} onRestore={restoreTabs} onSaved={connectSaved} onQuick={connect} />}
@@ -1097,7 +1103,8 @@ export default function App() {
     {tunnelsOpen && <TunnelDialog sessions={savedSessions} tunnels={tunnels} statuses={tunnelStatuses} reload={reloadTunnels} start={startTunnel} onClose={() => setTunnelsOpen(false)} />}
     {tunnelConfirmation && <TunnelConfirmDialog onAnswer={accepted => { setTunnelConfirmation(null); tunnelConfirmation(accepted); }} />}
     {diffDialog && <DiffDialog onCompare={compareFiles} onClose={() => setDiffDialog(false)} />}
-    {tool && <ToolDialog kind={tool} onClose={() => setTool(null)} />}
+    {tool === "certificates" ? <CertificateTool key={certificateRequest.key} source={certificateRequest.source} onClose={() => setTool(null)} />
+      : tool && <ToolDialog kind={tool} onClose={() => setTool(null)} />}
     {settingsOpen && <SettingsDialog settings={settings} onChange={changeSettings} tabPasteCount={tabPasteCount} onResetTabPaste={() => { tabPasteChoices.current.clear(); setTabPasteCount(0); }} onClearRecents={() => { void invoke("recent_clear").then(() => setRecents([])).catch(reason => setStatus(errorText(reason))); }} onClose={() => setSettingsOpen(false)}
       onChangeDataDir={current => { void pickForChange(current); }} onDefaultDataDir={current => changeDataDirFrom(current, { kind: "default", path: current.defaultPath })} />}
     {dataDirChange && <DataDirDialog mode="change" status={dataDirChange.status} initialChoice={dataDirChange.choice} onApply={restartWithDataDir} onCancel={() => setDataDirChange(null)} />}

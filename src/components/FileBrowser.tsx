@@ -1,4 +1,5 @@
 import type { DiffSource } from "../lib/diff";
+import type { CertSource } from "../lib/certs";
 import { errorCode } from "../lib/backendError";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { FilePropertiesDialog } from "./FilePropertiesDialog";
@@ -71,6 +72,8 @@ interface Props {
   markedSource?: DiffSource | null;
   onCompareFile?: (source: DiffSource, remember: boolean) => void;
   onOpenFile: (tab: BrowserTab, path: string) => void;
+  /** Opens a file in the certificate tool ("Als Zertifikat öffnen"). */
+  onOpenCertificate?: (source: CertSource) => void;
   transferQueue: TransferQueueHandle;
 }
 type BrowserPrompt = FileDialog
@@ -109,7 +112,7 @@ const LISTED_NAMES = 3;
 const listNames = (names: string[]) => names.slice(0, LISTED_NAMES).join(", ") + (names.length > LISTED_NAMES ? ", …" : "");
 const single = (name: string): Selection => ({ names: [name], anchor: name, focus: name });
 
-export function FileBrowser({ markedSource, onCompareFile, tab, settings, onSettings, onPath, onAccess, onStatus, onOpenFile, transferQueue }: Props) {
+export function FileBrowser({ markedSource, onCompareFile, tab, settings, onSettings, onPath, onAccess, onStatus, onOpenFile, onOpenCertificate, transferQueue }: Props) {
   const t = useT();
   const [widths, setWidths] = useState<ColumnWidths>(() => ({
     name: Math.max(100, loadWidth("werkterm.column.name", DEFAULT_COLUMNS.name)),
@@ -301,6 +304,13 @@ export function FileBrowser({ markedSource, onCompareFile, tab, settings, onSett
   const editorReady = ready && !loading && (kind !== "ssh" || listing?.mode === "sftp");
   const openEntry = (entry: DirEntry) => {
     if (tab && listing && editorReady && !isDirectory(entry)) onOpenFile(tab, childPath(listing.path, entry.name));
+  };
+  const openCertificate = (entry: DirEntry) => {
+    if (!tab || !listing || !editorReady || entry.kind !== "file") return;
+    const path = childPath(listing.path, entry.name);
+    if (kind === "ssh" && sessionId !== undefined) onOpenCertificate?.({ kind: "remote", id: sessionId, path });
+    else if (kind === "wsl" && distro) onOpenCertificate?.({ kind: "wsl", distro, path });
+    else if (kind === "local") onOpenCertificate?.({ kind: "file", path });
   };
   const changeSort = (column: FileSortColumn) => {
     const next = { column, direction: sort.column === column && sort.direction === "asc" ? "desc" as const : "asc" as const };
@@ -851,7 +861,7 @@ export function FileBrowser({ markedSource, onCompareFile, tab, settings, onSett
       </div> : <span role="status">{t("transfer.preparing")}</span>}
       <button type="button" aria-label={t("browser.dragOutDismiss")} onClick={dismissPreparation}>×</button>
     </div>}
-    {context && <BrowserContextMenu {...context} editDisabled={!editorReady} transfersDisabled={!writable} dragOutDisabled={!writable || busy} insertDisabledTitle={prepareInsertion(targetsFor(context.entry)).reason} renameDisabled={!writable} permissionsDisabled={!permissionsReady || ((context.count ?? 1) > 1 && targetsFor(context.entry).every(entry => entry.kind === "symlink"))} permissionsTitle={permissionsRoute === null && listing?.mode === "local" ? t("browser.unixPermissionsUnavailable") : t("browser.onlySftp")} markedName={markedSource ? markedSource.path.split(/[\\/]/).pop() : undefined} onAnswer={action => { const entry = context.entry; setContext(null); if ((action === "remember" || action === "compare") && tab && listing && editorReady) onCompareFile?.({ tab, path: childPath(listing.path, entry.name) }, action === "remember"); else if (action === "rename") renameAfterMenu.current = entry; else if (action && action !== "remember" && action !== "compare") perform(action, entry); }} />}
+    {context && <BrowserContextMenu {...context} editDisabled={!editorReady} transfersDisabled={!writable} dragOutDisabled={!writable || busy} insertDisabledTitle={prepareInsertion(targetsFor(context.entry)).reason} renameDisabled={!writable} permissionsDisabled={!permissionsReady || ((context.count ?? 1) > 1 && targetsFor(context.entry).every(entry => entry.kind === "symlink"))} permissionsTitle={permissionsRoute === null && listing?.mode === "local" ? t("browser.unixPermissionsUnavailable") : t("browser.onlySftp")} markedName={markedSource ? markedSource.path.split(/[\\/]/).pop() : undefined} onAnswer={action => { const entry = context.entry; setContext(null); if ((action === "remember" || action === "compare") && tab && listing && editorReady) onCompareFile?.({ tab, path: childPath(listing.path, entry.name) }, action === "remember"); else if (action === "certificate") openCertificate(entry); else if (action === "rename") renameAfterMenu.current = entry; else if (action && action !== "remember" && action !== "compare") perform(action, entry); }} />}
     {uploadMenu && <UploadMenu {...uploadMenu} onAnswer={choice => { setUploadMenu(null); if (choice) perform(choice); }} />}
     {prompt?.type === "sudo" ? <SecretDialog key={promptSequence} title={t("browser.sudoPasswordTitle", { label: prompt.label })} prompt={{ type: "secret", requestId: 0, kind: "password", label: prompt.label }} onAnswer={prompt.answer} />
       : prompt?.type === "permissions" ? <PermissionsDialog key={promptSequence} entry={prompt.entry} count={prompt.count} anyDir={prompt.anyDir} onAnswer={prompt.answer} />
