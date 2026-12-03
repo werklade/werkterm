@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { writeClipboardText } from "../lib/clipboard";
 import { errorText } from "../lib/backendError";
-import { fetchChain, openCertView, parsePort, sourceLabel, type CertSource, type CertView, type FetchResult } from "../lib/certs";
+import { fetchChain, fetchHostError, openCertView, parsePort, sourceLabel, type CertSource, type CertView, type FetchResult } from "../lib/certs";
 import { useT, type TextKey } from "../i18n";
 import { CertViewResult, FetchResultView } from "./CertificateCard";
 import { KeyAndCsrSection } from "./CertificateKeyTool";
@@ -23,7 +23,25 @@ export function CertificateTool({ source, onClose }: { source?: CertSource | nul
   const [tab, setTab] = useState<Tab>("view");
   const [keyVisited, setKeyVisited] = useState(false);
   const [status, setStatus] = useState("");
-  const copy = (value: string) => { void writeClipboardText(value).then(() => setStatus(t("tool.copied"))).catch(() => setStatus(t("clipboard.unavailable"))); };
+  const mounted = useRef(true);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; clearTimeout(copyTimer.current); };
+  }, []);
+  const copy = async (value: string) => {
+    try {
+      await writeClipboardText(value);
+      if (!mounted.current) return;
+      clearTimeout(copyTimer.current);
+      setStatus(t("tool.copied"));
+      copyTimer.current = setTimeout(() => setStatus(""), 3000);
+    } catch {
+      if (!mounted.current) return;
+      clearTimeout(copyTimer.current);
+      setStatus(t("clipboard.unavailable"));
+    }
+  };
   const choose = (next: Tab) => { setTab(next); if (next === "key") setKeyVisited(true); };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
@@ -130,7 +148,13 @@ function ServerSection({ onCopy }: { onCopy(value: string): void }) {
     try {
       const value = await fetchChain(host, number, sni);
       if (mounted.current && current === request.current) setResult(value);
-    } catch (reason: unknown) { if (mounted.current && current === request.current) setError(errorText(reason)); }
+    } catch (reason: unknown) {
+      if (mounted.current && current === request.current) {
+        const fieldError = fetchHostError(reason);
+        if (fieldError) setHostError(fieldError);
+        else setError(errorText(reason));
+      }
+    }
     finally { if (mounted.current && current === request.current) setBusy(false); }
   };
   return <div className="cert-section">

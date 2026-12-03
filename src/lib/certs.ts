@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { currentLocale, t, tp, type TextKey } from "../i18n";
+import { currentLocale, hasText, t, tp, type TextKey } from "../i18n";
 import { errorCode, errorText, parseBackendError } from "./backendError";
 
 // Shapes of the backend structs in src-tauri/src/certs (field names are snake_case on the wire).
@@ -46,10 +46,13 @@ export interface CertStart { id: number; directory: string }
 /** Where a certificate file is read from; set by the file browser's context menu. */
 export type CertSource =
   | { kind: "file"; path: string }
-  | { kind: "remote"; id: number; path: string }
+  | { kind: "remote"; id: number; path: string; sessionTitle?: string }
   | { kind: "wsl"; distro: string; path: string };
 
-export const sourceLabel = (source: CertSource): string => source.kind === "wsl" ? `${source.distro}: ${source.path}` : source.path;
+export function sourceLabel(source: CertSource): string {
+  const title = source.kind === "wsl" ? source.distro : source.kind === "remote" ? source.sessionTitle : undefined;
+  return title ? `${title}: ${source.path}` : source.path;
+}
 
 // ---- Display helpers ----
 
@@ -66,10 +69,9 @@ export function statusBadge(cert: Pick<CertInfo, "status" | "days_left" | "days_
   }
 }
 
-/** Common name of an RFC 4514-like subject string, else the whole subject. */
+/** Extracts the common name from the backend's x509-parser display string. */
 export function commonName(subject: string): string {
-  const match = /(?:^|,\s*)CN=((?:\\.|[^,\\])*)/.exec(subject);
-  const value = match?.[1].replace(/\\(.)/g, "$1").trim();
+  const value = /(?:^|, )CN=(.*?)(?=, |$)/.exec(subject)?.[1];
   return value || subject;
 }
 
@@ -115,7 +117,7 @@ export async function generateKey(id: number, choice: KeyChoice): Promise<KeyOut
 }
 
 export async function loadKey(id: number, path: string, passphrase?: string): Promise<KeyOutcome> {
-  try { return { kind: "ok", info: await invoke<KeyInfo>("cert_key_load", { id, path, passphrase: passphrase ?? null }) }; }
+  try { return { kind: "ok", info: await invoke<KeyInfo>("cert_key_load", { id, path, passphrase: passphrase || null }) }; }
   catch (reason: unknown) {
     const code = errorCode(reason);
     if (code === "CERT_KEY_PASSPHRASE_REQUIRED" || code === "CERT_KEY_PASSPHRASE_WRONG") return { kind: "passphrase", wrong: code === "CERT_KEY_PASSPHRASE_WRONG" };
@@ -163,6 +165,7 @@ const csrTargets: readonly string[] = [...CSR_TEXT_FIELDS, "sans.dns", "sans.ip"
 
 /** Maps the detail of CERT_CSR_INVALID (a field name such as "country" or "sans.dns") to the input it belongs to. */
 export function csrErrorTarget(detail: string | undefined): { target: CsrTarget; message: string } | null {
+  if (detail === "sans.kind") detail = "sans";
   if (!detail || !csrTargets.includes(detail)) return null;
   const target = detail as CsrTarget;
   const key = (target === "common_name" || target === "country" || target === "email" || target.startsWith("sans")) ? `cert.csr.error.${target}` : "cert.csr.error.text";
@@ -172,7 +175,7 @@ export function csrErrorTarget(detail: string | undefined): { target: CsrTarget;
 export type CsrOutcome = { kind: "ok"; info: CsrInfo } | { kind: "field"; target: CsrTarget; message: string } | { kind: "error"; message: string };
 
 export async function createCsr(id: number, form: CsrForm, sans: readonly SanRow[]): Promise<CsrOutcome> {
-  const subject = Object.fromEntries(CSR_TEXT_FIELDS.map(field => [field, form[field].trim() === "" ? null : form[field]]));
+  const subject = Object.fromEntries(CSR_TEXT_FIELDS.map(field => [field, form[field].trim() || null]));
   try { return { kind: "ok", info: await invoke<CsrInfo>("cert_csr_create", { id, subject, sans }) }; }
   catch (reason: unknown) {
     const parsed = parseBackendError(reason);
@@ -182,6 +185,20 @@ export async function createCsr(id: number, form: CsrForm, sans: readonly SanRow
 }
 
 // ---- Server check ----
+
+export function handshakeText(value: string): string {
+  if (/^[A-Z][A-Z0-9_]+$/.test(value)) return errorText(value);
+  const key = `cert.server.tlsDetail.${value}`;
+  return hasText(key) ? t(key as TextKey) : value;
+}
+
+export function fetchHostError(reason: unknown): string | undefined {
+  const error = parseBackendError(reason);
+  if (error?.code !== "CERT_INVALID_INPUT") return undefined;
+  if (error.detail === "punycode") return t("cert.server.hostPunycode");
+  if (error.detail === "zone") return t("cert.server.hostZone");
+  return undefined;
+}
 
 export const parsePort = (value: string): number | null => /^\d{1,5}$/.test(value.trim()) && Number(value) >= 1 && Number(value) <= 65535 ? Number(value) : null;
 

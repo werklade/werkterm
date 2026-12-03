@@ -153,7 +153,7 @@ function KeygenTool({ onCopy }: { onCopy(value: string): void }) {
 function OverwriteDialog({ onAnswer }: { onAnswer(answer: boolean): void }) {
   const t = useT();
   const dialog = useModal();
-  return <dialog ref={dialog} className="ssh-dialog" aria-modal="true" aria-labelledby="key-overwrite-title" onCancel={event => { event.preventDefault(); onAnswer(false); }}>
+  return <dialog ref={dialog} className="ssh-dialog" aria-modal="true" aria-labelledby="key-overwrite-title" onCancel={event => { event.preventDefault(); event.stopPropagation(); onAnswer(false); }}>
     <h2 id="key-overwrite-title">{t("keygen.overwrite.title")}</h2>
     <p>{t("keygen.overwrite.text")}</p>
     <div className="dialog-actions"><button autoFocus onClick={() => onAnswer(false)}>{t("common.cancel")}</button><button onClick={() => onAnswer(true)}>{t("keygen.overwrite.confirm")}</button></div>
@@ -163,7 +163,7 @@ function OverwriteDialog({ onAnswer }: { onAnswer(answer: boolean): void }) {
 export function UnencryptedKeyDialog({ onAnswer }: { onAnswer(answer: boolean): void }) {
   const t = useT();
   const dialog = useModal();
-  return <dialog ref={dialog} className="ssh-dialog" aria-modal="true" aria-labelledby="key-unencrypted-title" onCancel={event => { event.preventDefault(); onAnswer(false); }}>
+  return <dialog ref={dialog} className="ssh-dialog" aria-modal="true" aria-labelledby="key-unencrypted-title" onCancel={event => { event.preventDefault(); event.stopPropagation(); onAnswer(false); }}>
     <h2 id="key-unencrypted-title">{t("keygen.unencrypted.title")}</h2>
     <p>{t("keygen.unencrypted.text")}</p>
     <div className="dialog-actions"><button autoFocus onClick={() => onAnswer(false)}>{t("common.cancel")}</button><button onClick={() => onAnswer(true)}>{t("common.save")}</button></div>

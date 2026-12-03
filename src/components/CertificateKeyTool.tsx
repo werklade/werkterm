@@ -29,7 +29,7 @@ const sanKinds: { kind: SanKind; label: TextKey }[] = [
 function CertOverwriteDialog({ onAnswer }: { onAnswer(answer: boolean): void }) {
   const t = useT();
   const dialog = useModal();
-  return <dialog ref={dialog} className="ssh-dialog" aria-modal="true" aria-labelledby="cert-overwrite-title" onCancel={event => { event.preventDefault(); onAnswer(false); }}>
+  return <dialog ref={dialog} className="ssh-dialog" aria-modal="true" aria-labelledby="cert-overwrite-title" onCancel={event => { event.preventDefault(); event.stopPropagation(); onAnswer(false); }}>
     <h2 id="cert-overwrite-title">{t("cert.overwrite.title")}</h2>
     <p>{t("cert.overwrite.text")}</p>
     <div className="dialog-actions"><button autoFocus data-autofocus onClick={() => onAnswer(false)}>{t("common.cancel")}</button><button onClick={() => onAnswer(true)}>{t("keygen.overwrite.confirm")}</button></div>
@@ -96,8 +96,11 @@ export function KeyAndCsrSection({ onCopy }: { onCopy(value: string): void }) {
   const [form, setForm] = useState<CsrForm>(emptyCsrForm);
   const [sans, setSans] = useState<SanRow[]>([]);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<CsrTarget, string>>>({});
+  const csrSection = useRef<HTMLElement>(null);
   const focusAfterError = useRef<CsrTarget | null>(null);
   const [csrBusy, setCsrBusy] = useState(false);
+  const operationInFlight = useRef(false);
+  const operationBusy = busy || csrBusy;
   const [csr, setCsr] = useState<CsrInfo | null>(null);
 
   useEffect(() => {
@@ -109,7 +112,7 @@ export function KeyAndCsrSection({ onCopy }: { onCopy(value: string): void }) {
       id = value.id;
       if (disposed) { void invoke("cert_key_close", { id }).catch(() => undefined); return; }
       setStart(value);
-    }).catch(() => { if (!disposed) setError(t("keygen.prepareError")); });
+    }).catch((reason: unknown) => { if (!disposed) setError(errorText(reason)); });
     return () => {
       disposed = true; mounted.current = false;
       overwriteAnswer.current?.(false); overwriteAnswer.current = null; unsafeAnswer.current?.(false); unsafeAnswer.current = null;
@@ -121,42 +124,53 @@ export function KeyAndCsrSection({ onCopy }: { onCopy(value: string): void }) {
     const target = focusAfterError.current;
     if (!target || !fieldErrors[target]) return;
     focusAfterError.current = null;
-    document.getElementById(target.startsWith("sans") ? "cert-san-value" : `cert-csr-${target}`)?.focus();
-  }, [fieldErrors]);
+    const selector = target.startsWith("sans")
+      ? sans.length >= MAX_SANS ? ".cert-san-invalid button" : "#cert-san-value"
+      : `#cert-csr-${target}`;
+    csrSection.current?.querySelector<HTMLElement>(selector)?.focus();
+  }, [fieldErrors, sans.length]);
 
-  const keyChanged = (info: KeyInfo) => { setKeyInfo(info); setCsr(null); setFieldErrors({}); setUnlock(null); setMessage(""); setError(""); };
-  const ask = (answer: typeof unsafeAnswer, show: (value: boolean) => void) => new Promise<boolean>(resolve => { answer.current = resolve; show(true); });
+  const dismissUnlock = () => { setUnlock(null); setUnlockPass(""); setUnlockVisible(false); };
+  const keyChanged = (info: KeyInfo) => { setKeyInfo(info); setCsr(null); setFieldErrors({}); dismissUnlock(); setMessage(""); setError(""); };
+  const ask = (answer: typeof unsafeAnswer, show: (value: boolean) => void) => {
+    if (!mounted.current || answer.current) return Promise.resolve(false);
+    return new Promise<boolean>(resolve => { answer.current = resolve; show(true); });
+  };
 
   const generate = async () => {
-    if (!start || busy) return;
+    if (!start || operationBusy || operationInFlight.current) return;
+    operationInFlight.current = true;
     setBusy(true); setGenerating(true); setError(""); setMessage("");
     try {
       const outcome = await generateKey(start.id, KEY_CHOICES.find(item => item.id === choice) ?? KEY_CHOICES[1]);
       if (!mounted.current) return;
       if (outcome.kind === "ok") keyChanged(outcome.info); else if (outcome.kind === "error") setError(outcome.message);
-    } finally { if (mounted.current) { setBusy(false); setGenerating(false); } }
+    } finally { operationInFlight.current = false; if (mounted.current) { setBusy(false); setGenerating(false); } }
   };
-  const loadFrom = async (path: string, passphrase?: string) => {
-    if (!start) return;
+  const loadFrom = async (path?: string, passphrase?: string) => {
+    if (!start || operationBusy || operationInFlight.current) return;
+    operationInFlight.current = true;
     setBusy(true); setError(""); setMessage("");
     try {
+      if (path === undefined) {
+        const selected = await open({ multiple: false, directory: false, title: t("cert.key.loadDialog"), defaultPath: start.directory });
+        if (typeof selected !== "string" || !mounted.current) return;
+        path = selected;
+      }
       const outcome = await loadKey(start.id, path, passphrase);
       if (!mounted.current) return;
-      setUnlockPass("");
       if (outcome.kind === "ok") keyChanged(outcome.info);
       else if (outcome.kind === "passphrase") setUnlock({ path, wrong: outcome.wrong });
-      else { setUnlock(null); setError(outcome.message); }
-    } finally { if (mounted.current) setBusy(false); }
-  };
-  const chooseKeyFile = async () => {
-    if (!start || busy) return;
-    try {
-      const path = await open({ multiple: false, directory: false, title: t("cert.key.loadDialog"), defaultPath: start.directory });
-      if (typeof path === "string" && mounted.current) await loadFrom(path);
+      else { dismissUnlock(); setError(outcome.message); }
     } catch (reason: unknown) { if (mounted.current) setError(errorText(reason)); }
+    finally {
+      operationInFlight.current = false;
+      if (mounted.current) { setUnlockPass(""); setBusy(false); }
+    }
   };
   const saveKeyFile = async () => {
-    if (!start || !keyInfo || busy || platform === null || savePass !== saveRepeat) return;
+    if (!start || !keyInfo || operationBusy || operationInFlight.current || platform === null || savePass !== saveRepeat) return;
+    operationInFlight.current = true;
     setBusy(true); setError(""); setMessage("");
     try {
       if (platform === "windows" && savePass === "" && !await ask(unsafeAnswer, setUnsafeOpen)) return;
@@ -164,9 +178,12 @@ export function KeyAndCsrSection({ onCopy }: { onCopy(value: string): void }) {
       const path = await save({ title: t("cert.key.saveDialog"), defaultPath: await join(start.directory, "private-key.pem") });
       if (!path || !mounted.current) return;
       const result = await saveWithOverwrite(overwrite => saveKey(start.id, path, savePass, overwrite), () => ask(overwriteAnswer, setOverwriteOpen));
-      if (result === "saved" && mounted.current) { setMessage(t("cert.key.saved")); setSavePass(""); setSaveRepeat(""); }
+      if (result === "saved" && mounted.current) setMessage(t("cert.key.saved"));
     } catch (reason: unknown) { if (mounted.current) setError(errorText(reason) || t("cert.key.saveError")); }
-    finally { if (mounted.current) setBusy(false); }
+    finally {
+      operationInFlight.current = false;
+      if (mounted.current) { setSavePass(""); setSaveRepeat(""); setBusy(false); }
+    }
   };
 
   const setField = (field: CsrField, value: string) => {
@@ -175,7 +192,8 @@ export function KeyAndCsrSection({ onCopy }: { onCopy(value: string): void }) {
   };
   const changeSans = (rows: SanRow[]) => { setSans(rows); setFieldErrors(({ "sans.dns": _a, "sans.ip": _b, "sans.email": _c, sans: _d, ...rest }) => rest); };
   const create = async () => {
-    if (!start || !keyInfo || csrBusy) return;
+    if (!start || !keyInfo || operationBusy || operationInFlight.current) return;
+    operationInFlight.current = true;
     setCsrBusy(true); setError(""); setMessage(""); setFieldErrors({}); setCsr(null);
     try {
       const outcome = await createCsr(start.id, form, sans);
@@ -183,10 +201,11 @@ export function KeyAndCsrSection({ onCopy }: { onCopy(value: string): void }) {
       if (outcome.kind === "ok") setCsr(outcome.info);
       else if (outcome.kind === "field") { focusAfterError.current = outcome.target; setFieldErrors({ [outcome.target]: outcome.message } as Partial<Record<CsrTarget, string>>); }
       else setError(outcome.message);
-    } finally { if (mounted.current) setCsrBusy(false); }
+    } finally { operationInFlight.current = false; if (mounted.current) setCsrBusy(false); }
   };
   const saveCsrFile = async () => {
-    if (!start || !csr || busy) return;
+    if (!start || !csr || operationBusy || operationInFlight.current) return;
+    operationInFlight.current = true;
     setBusy(true); setError(""); setMessage("");
     try {
       const path = await save({ title: t("cert.csr.saveDialog"), defaultPath: await join(start.directory, "request.csr") });
@@ -194,27 +213,28 @@ export function KeyAndCsrSection({ onCopy }: { onCopy(value: string): void }) {
       const result = await saveWithOverwrite(overwrite => saveCsr(start.id, path, overwrite), () => ask(overwriteAnswer, setOverwriteOpen));
       if (result === "saved" && mounted.current) setMessage(t("cert.csr.saved"));
     } catch (reason: unknown) { if (mounted.current) setError(errorText(reason) || t("cert.csr.saveError")); }
-    finally { if (mounted.current) setBusy(false); }
+    finally { operationInFlight.current = false; if (mounted.current) setBusy(false); }
   };
 
   const sanTarget = (kind: SanKind) => `sans.${kind}` as CsrTarget;
-  const invalidKinds = (["dns", "ip", "email"] as const).filter(kind => fieldErrors[sanTarget(kind)]);
+  const invalidKinds = (["dns", "ip", "email"] as const).filter(kind => fieldErrors.sans || fieldErrors[sanTarget(kind)]);
   const sanError = fieldErrors.sans ?? invalidKinds.map(kind => fieldErrors[sanTarget(kind)]).join(" ");
   const mismatch = savePass !== saveRepeat;
   return <div className="cert-section">
-    {platform === "windows" && <p className="cert-notice cert-notice-warn" role="alert">{t("keygen.windowsWarning")}</p>}
+    {platform === "windows" && <p className="cert-notice cert-notice-warn" role="note">{t("keygen.windowsWarning")}</p>}
     <section className="cert-block" aria-labelledby="cert-key-heading">
       <h3 id="cert-key-heading">{t("cert.key.heading")}</h3>
       <div className="cert-row">
-        <label>{t("cert.key.type")}<select disabled={busy} value={choice} onChange={event => setChoice(event.target.value)}>{KEY_CHOICES.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
-        <button type="button" disabled={!start || busy} onClick={() => void generate()}>{generating ? t("cert.key.generating") : t("cert.key.generate")}</button>
-        <button type="button" disabled={!start || busy} onClick={() => void chooseKeyFile()}>{t("cert.key.load")}</button>
+        <label>{t("cert.key.type")}<select disabled={operationBusy} value={choice} onChange={event => setChoice(event.target.value)}>{KEY_CHOICES.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+        <button type="button" disabled={!start || operationBusy} onClick={() => void generate()}>{generating ? t("cert.key.generating") : t("cert.key.generate")}</button>
+        <button type="button" disabled={!start || operationBusy} onClick={() => void loadFrom()}>{t("cert.key.load")}</button>
       </div>
       {unlock && <form className="cert-prompt" onSubmit={event => { event.preventDefault(); if (unlockPass) void loadFrom(unlock.path, unlockPass); }}>
         <p id="cert-unlock-text" role="status">{unlock.wrong ? t("cert.key.passphraseWrong") : t("cert.key.passphraseRequired")}</p>
-        <label>{t("cert.key.passphrase")}<PasswordField ref={unlockInput} disabled={busy} autoComplete="off" value={unlockPass} visible={unlockVisible} aria-invalid={unlock.wrong ? true : undefined} aria-describedby="cert-unlock-text"
+        <label>{t("cert.key.passphrase")}<PasswordField ref={unlockInput} disabled={operationBusy} autoComplete="off" value={unlockPass} visible={unlockVisible} aria-invalid={unlock.wrong ? true : undefined} aria-describedby="cert-unlock-text"
           onToggle={() => setUnlockVisible(value => !value)} onChange={event => setUnlockPass(event.target.value)} /></label>
-        <button type="submit" disabled={busy || !unlockPass}>{t("cert.key.unlock")}</button>
+        <button type="submit" disabled={operationBusy || !unlockPass}>{t("cert.key.unlock")}</button>
+        <button type="button" disabled={operationBusy} onClick={dismissUnlock}>{t("common.cancel")}</button>
       </form>}
       {keyInfo ? <>
         <dl className="cert-fields">
@@ -224,28 +244,28 @@ export function KeyAndCsrSection({ onCopy }: { onCopy(value: string): void }) {
           <div className="cert-field cert-field-wide"><dt>{t("cert.key.spki")}</dt><dd><code className="cert-mono">{keyInfo.spki_sha256}</code></dd></div>
         </dl>
         <div className="cert-row">
-          <label>{t("cert.key.savePassphrase")}<PasswordField disabled={busy} autoComplete="new-password" value={savePass} visible={saveVisible} onToggle={() => setSaveVisible(value => !value)} onChange={event => setSavePass(event.target.value)} /></label>
-          <label>{t("keygen.repeat")}<PasswordField disabled={busy} autoComplete="new-password" value={saveRepeat} visible={repeatVisible} aria-invalid={mismatch ? true : undefined} aria-describedby={mismatch ? "cert-save-mismatch" : undefined}
+          <label>{t("cert.key.savePassphrase")}<PasswordField disabled={operationBusy} autoComplete="new-password" value={savePass} visible={saveVisible} onToggle={() => setSaveVisible(value => !value)} onChange={event => setSavePass(event.target.value)} /></label>
+          <label>{t("keygen.repeat")}<PasswordField disabled={operationBusy} autoComplete="new-password" value={saveRepeat} visible={repeatVisible} aria-invalid={mismatch ? true : undefined} aria-describedby={mismatch ? "cert-save-mismatch" : undefined}
             onToggle={() => setRepeatVisible(value => !value)} onChange={event => setSaveRepeat(event.target.value)} /></label>
-          <button type="button" disabled={busy || platform === null || mismatch} onClick={() => void saveKeyFile()}>{t("cert.key.save")}</button>
+          <button type="button" disabled={operationBusy || platform === null || mismatch} onClick={() => void saveKeyFile()}>{t("cert.key.save")}</button>
         </div>
         {mismatch && <p id="cert-save-mismatch" className="cert-field-error" role="alert">{t("keygen.mismatch")}</p>}
       </> : <p className="cert-muted">{t("cert.key.none")}</p>}
     </section>
 
-    <section className="cert-block" aria-labelledby="cert-csr-heading">
+    <section ref={csrSection} className="cert-block" aria-labelledby="cert-csr-heading">
       <h3 id="cert-csr-heading">{t("cert.csr.heading")}</h3>
       <div className="cert-form-grid">{csrFields.map(({ field, label }) =>
         <TextInput key={field} id={`cert-csr-${field}`} label={t(label)} value={form[field]} error={fieldErrors[field]} maxLength={field === "country" ? 2 : field === "email" ? 254 : 64} onChange={value => setField(field, value)} />)}</div>
       <SanEditor rows={sans} onChange={changeSans} error={sanError || undefined} invalidKinds={invalidKinds} />
       <div className="cert-row">
-        <button type="button" className="cert-primary" disabled={!start || !keyInfo || csrBusy} onClick={() => void create()}>{csrBusy ? t("cert.csr.creating") : t("cert.csr.create")}</button>
+        <button type="button" className="cert-primary" disabled={!start || !keyInfo || operationBusy} onClick={() => void create()}>{csrBusy ? t("cert.csr.creating") : t("cert.csr.create")}</button>
         {!keyInfo && <span className="cert-muted">{t("cert.key.none")}</span>}
       </div>
       {csr && <div className="cert-csr-result">
         <label htmlFor="cert-csr-pem">{t("cert.csr.pem")}</label>
         <textarea id="cert-csr-pem" readOnly rows={10} value={csr.pem} spellCheck={false} />
-        <div className="cert-row"><button type="button" onClick={() => onCopy(csr.pem)}>{t("app.copy")}</button><button type="button" disabled={busy} onClick={() => void saveCsrFile()}>{t("cert.csr.save")}</button></div>
+        <div className="cert-row"><button type="button" onClick={() => onCopy(csr.pem)}>{t("app.copy")}</button><button type="button" disabled={operationBusy} onClick={() => void saveCsrFile()}>{t("cert.csr.save")}</button></div>
       </div>}
     </section>
     {error && <p className="cert-notice cert-notice-bad" role="alert">{error}</p>}

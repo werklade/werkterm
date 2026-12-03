@@ -35,7 +35,7 @@
 .cert-body :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
 .cert-input { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.cert-field-error { margin: 0; color: var(--fg-primary); border-left: 3px solid var(--danger); padding: 2px 8px; background: color-mix(in srgb, var(--danger) 16%, transparent); overflow-wrap: anywhere; }
+.cert-field-error { margin: 0; color: var(--fg-primary); border-left: 3px solid var(--danger); padding: 2px 8px; background: var(--error-bg); overflow-wrap: anywhere; }
 .cert-form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
 .cert-server-form { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; }
 .cert-server-form > button { margin-top: 22px; }
@@ -53,7 +53,7 @@
 .cert-san-rows { list-style: none; margin: 0; padding: 0; max-height: 180px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); }
 .cert-san-rows li { display: flex; align-items: center; gap: 8px; padding: 3px 8px; border-bottom: 1px solid var(--border); }
 .cert-san-rows li:last-child { border-bottom: 0; }
-.cert-san-invalid { border-left: 3px solid var(--danger); background: color-mix(in srgb, var(--danger) 16%, transparent); }
+.cert-san-invalid { border-left: 3px solid var(--danger); background: var(--error-bg); }
 .cert-san-kind { flex: none; min-width: 48px; color: var(--fg-secondary); }
 .cert-san-text { flex: 1; min-width: 0; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 12px; }
 .cert-csr-result { display: flex; flex-direction: column; gap: 6px; }
@@ -76,10 +76,10 @@
 
 .cert-badge { flex: none; display: inline-block; padding: 2px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius); font-size: 12px; font-weight: 600; color: var(--fg-primary); overflow-wrap: anywhere; }
 .cert-badge-ok { border-color: var(--success); background: color-mix(in srgb, var(--success) 18%, transparent); }
-.cert-badge-warn { border-color: var(--warning); background: color-mix(in srgb, var(--warning) 18%, transparent); }
-.cert-badge-bad { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 18%, transparent); }
+.cert-badge-warn { border-color: var(--warning); background: var(--warning-bg); }
+.cert-badge-bad { border-color: var(--danger); background: var(--error-bg); }
 
 .cert-notice { margin: 0; padding: 8px 10px; border: 1px solid var(--border-strong); border-left-width: 4px; border-radius: var(--radius); color: var(--fg-primary); overflow-wrap: anywhere; }
 .cert-notice-info { border-left-color: var(--border-strong); background: var(--bg-input); }
-.cert-notice-warn { border-color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, transparent); }
-.cert-notice-bad { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.cert-notice-warn { border-color: var(--warning); background: var(--warning-bg); }
+.cert-notice-bad { border-color: var(--danger); background: var(--error-bg); }

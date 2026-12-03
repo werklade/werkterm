@@ -5,6 +5,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Tools > Certificates: a certificate tool with three areas (issue #13).
+  - View: certificate, chain, CSR and PKCS#12 files (PEM, DER, `.p12`/`.pfx` with password, including the older 3DES and RC2-40 formats) with subject, issuer, alternative names, key usage, validity state with expiry warning (30 days), self-signed state and SHA-256/SHA-1 fingerprints. Private keys in a file are only noted, never shown. The file browser opens a local, WSL or remote file (also symbolic links such as Let's Encrypt `live` files) with "Open as certificate".
+  - Key and CSR: generate RSA 2048/3072/4096, ECDSA P-256/P-384 or Ed25519 keys, or load an existing key (PKCS#8, encrypted PKCS#8, PKCS#1, SEC1); save it as PKCS#8 PEM, optionally encrypted with PBKDF2-SHA256 and AES-256; create a CSR with subject and alternative names (DNS, IP, e-mail). Keys stay inside the app's backend and are never passed to the interface.
+  - Check server: fetch the certificate chain a TLS server sends for a host and port you choose, with TLS version, cipher suite and whether the name matches. Nothing is checked against trusted roots; the chain is shown even when the handshake fails afterwards.
+  - Hostile files are bounded: key and PKCS#12 parameters that would take excessive time or memory are refused before decrypting, files are limited to 4 MiB, and the server check stops after 20 s.
+
 ## [1.5.0] – 2026-12-03
 
 ### Added

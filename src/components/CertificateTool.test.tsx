@@ -5,6 +5,7 @@ import type { CertInfo, CertView, FetchResult, SanRow } from "../lib/certs";
 import type { DirEntry } from "../lib/fs";
 import { BrowserContextMenu } from "./BrowserContextMenu";
 import { CertificateCard, CertViewResult, FetchResultView, StatusBadge } from "./CertificateCard";
+import { CertificateTool } from "./CertificateTool";
 import { SanEditor } from "./CertificateKeyTool";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -109,8 +110,8 @@ describe("server check result", () => {
     expect(html).not.toContain("Handshake abgebrochen");
   });
   it("warns about an aborted handshake and still shows the chain", () => {
-    const html = render(<FetchResultView result={result({ handshake_error: "HandshakeFailure", tls_version: null, cipher_suite: null })} onCopy={noop} />);
-    expect(html).toContain("Handshake abgebrochen: HandshakeFailure; empfangene Kette wird angezeigt");
+    const html = render(<FetchResultView result={result({ handshake_error: "InvalidCertificate", tls_version: null, cipher_suite: null })} onCopy={noop} />);
+    expect(html).toContain("Handshake abgebrochen: Zertifikat ungültig; empfangene Kette wird angezeigt");
     expect(html).toContain("cert-notice-warn");
     expect(html).toContain("<h3>example.com</h3>");
   });
@@ -148,10 +149,11 @@ describe("browser context menu", () => {
     vi.stubGlobal("window", { innerWidth: 1000, innerHeight: 800 });
     return render(<BrowserContextMenu entry={item} x={1} y={1} onAnswer={noop} {...props} />);
   };
-  it("offers the certificate entry for regular files only", () => {
+  it("offers the certificate entry for files and links to non-directory targets", () => {
     expect(menu(entry("file"))).toContain("Als Zertifikat öffnen");
     expect(menu(entry("dir"))).not.toContain("Als Zertifikat öffnen");
-    expect(menu(entry("symlink"))).not.toContain("Als Zertifikat öffnen");
+    expect(menu(entry("symlink"))).toContain("Als Zertifikat öffnen");
+    expect(menu(entry("symlink", { targetIsDir: true }))).not.toContain("Als Zertifikat öffnen");
     expect(menu(entry("other"))).not.toContain("Als Zertifikat öffnen");
   });
   it("disables the entry for several selected entries and while the browser is not ready", () => {
@@ -159,4 +161,10 @@ describe("browser context menu", () => {
     expect(menu(entry("file"), { editDisabled: true })).toMatch(/<button[^>]*disabled=""[^>]*>Als Zertifikat öffnen<\/button>/);
     expect(menu(entry("file"))).not.toMatch(/<button[^>]*disabled=""[^>]*>Als Zertifikat öffnen<\/button>/);
   });
+});
+
+it("shows the file picker label with an ellipsis and identifies the remote session", () => {
+  const html = render(<CertificateTool source={{ kind: "remote", id: 7, sessionTitle: "Production", path: "/etc/a.pem" }} onClose={noop} />);
+  expect(html).toContain("Datei öffnen…");
+  expect(html).toContain("Production: /etc/a.pem");
 });

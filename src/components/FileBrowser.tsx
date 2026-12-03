@@ -26,6 +26,7 @@ import { renameOutcome } from "../lib/inlineRename";
 import { listLocalDir, listSshDir, type DirEntry, type DirListing } from "../lib/fs";
 import { browserDropTarget, canDropOn, passedThreshold } from "../lib/browserDrag";
 import { childPath, parentPath } from "../lib/paths";
+import { displayTitle } from "../lib/tabTitle";
 import { formatSize } from "../lib/formatSize";
 import { loadFileSort, saveFileSort, sortFileEntries, type FileSortColumn } from "../lib/fileSort";
 import type { Settings } from "../lib/settings";
@@ -306,9 +307,10 @@ export function FileBrowser({ markedSource, onCompareFile, tab, settings, onSett
     if (tab && listing && editorReady && !isDirectory(entry)) onOpenFile(tab, childPath(listing.path, entry.name));
   };
   const openCertificate = (entry: DirEntry) => {
-    if (!tab || !listing || !editorReady || entry.kind !== "file") return;
+    const file = entry.kind === "file" || (entry.kind === "symlink" && !entry.targetIsDir);
+    if (!tab || !listing || !editorReady || !file) return;
     const path = childPath(listing.path, entry.name);
-    if (kind === "ssh" && sessionId !== undefined) onOpenCertificate?.({ kind: "remote", id: sessionId, path });
+    if (kind === "ssh" && sessionId !== undefined) onOpenCertificate?.({ kind: "remote", id: sessionId, path, sessionTitle: displayTitle(tab) });
     else if (kind === "wsl" && distro) onOpenCertificate?.({ kind: "wsl", distro, path });
     else if (kind === "local") onOpenCertificate?.({ kind: "file", path });
   };

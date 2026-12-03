@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { tp, useT, type TextKey } from "../i18n";
-import { commonName, formatDateTime, hostMatchTone, statusBadge, type CertInfo, type CertView, type CsrView, type FetchResult, type Tone } from "../lib/certs";
+import { commonName, formatDateTime, handshakeText, hostMatchTone, statusBadge, type CertInfo, type CertView, type CsrView, type FetchResult, type Tone } from "../lib/certs";
 import "./CertificateTool.css";
 
 export function Badge({ tone, children }: { tone: Tone; children: ReactNode }) {
@@ -94,7 +94,7 @@ export function FetchResultView({ result, onCopy }: { result: FetchResult; onCop
       <Field label={t("cert.server.cipher")}>{result.cipher_suite ?? "–"}</Field>
       <Field label={t("cert.server.hostMatch")}><Badge tone={hostMatchTone[result.host_match]}>{t(`cert.server.match.${result.host_match}` as TextKey)}</Badge></Field>
     </dl>
-    {result.handshake_error && <p className="cert-notice cert-notice-warn" role="status">{t("cert.server.handshake", { error: result.handshake_error })}</p>}
+    {result.handshake_error && <p className="cert-notice cert-notice-warn" role="status">{t("cert.server.handshake", { error: handshakeText(result.handshake_error) })}</p>}
     {result.certificates.length > 1 && !result.chain_ordered && <UnorderedNotice />}
     <CertificateCards certificates={result.certificates} onCopy={onCopy} />
   </div>;
