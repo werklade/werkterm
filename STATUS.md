@@ -55,6 +55,7 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   für Fehler und Funktionswünsche auf GitHub.
 
 ## In Arbeit
+- Testbuild 1.6.1 (Branch test/1.6.1 = feature/59-tunnel-dialog bis 1717165 plus Versionscommit, Run 47179545253) am 2026-12-03 im Testkanal, APT `test` und AppStream test; von außen geprüft (latest.json test 1.6.1, stable weiter 1.6.0, SHA256SUMS identisch, MSI gegen Prüfsumme). Pre-release `test-1.6.1` angelegt. Server: Downloads 1.5.0, 1.6.0, 1.6.1. Wartet auf Sichtprüfung #59 durch den Nutzer.
 - #13 (Zertifikatswerkzeug, Ziel Stable 1.6.0): auf Branch `feature/13-certs` (bis 26de043, 2026-12-03). Backend in reinem
   Rust (rcgen/ring, x509-parser, p12-keystore, rustls): Ansehen von Dateien (lokal, SSH, WSL), Schlüssel und CSR
   erzeugen, Serverkette abrufen; Grenzen gegen feindliche Dateien (KDF-, PKCS#12- und Größenbudget). Umsetzung
