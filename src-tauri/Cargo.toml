@@ -58,6 +58,7 @@ tokio = { version = "1.54", features = ["sync", "time", "net", "macros", "io-uti
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2.5.0"
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap", "fontconfig"] }
+notify = "9.0.0"
 
 # v1 selects the native Windows store and the pure-Rust zbus Secret Service store.
 # The facade's Apple dependency is target-gated and is not built on our targets.
