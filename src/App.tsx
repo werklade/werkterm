@@ -1,5 +1,5 @@
 import { forgetToolTab, getOrOpenToolTab, isToolName, openToolInPreferredLocation, type ToolName, type ToolTab } from "./lib/toolTabs";
-import { listenWindowMessages, sendWindowMessage, toolLabel, toolSettingsPatch, type SyncMessage, type ToolLabel, type ToolSnapshot, type WindowLabel } from "./lib/windowSync";
+import { listenToolMessages, sendToTool, toolLabel, toolSettingsPatch, toolSnapshotFor, type ToolLabel, type ToolNotification } from "./lib/windowSync";
 import { activateIconSet, reloadIconSet } from "./lib/iconSets";
 import { errorCode, errorText } from "./lib/backendError";
 import { isLinuxDesktop } from "./lib/platform";
@@ -58,7 +58,7 @@ import { jumpHostHint, listSessionFolders, listSessions, sessionTarget, type Sav
 import { createUndoSlot, type UndoEntry } from "./lib/undoOffer";
 import { availableShells, availableShellProfiles, elevationHint, type ShellKind, type ShellProfile } from "./lib/pty";
 import { profileFromAction, profileKind, profileTitle, wslDistroFromProfile } from "./lib/shellProfiles";
-import { answerHostKey, answerSecret, type SshPrompt } from "./lib/ssh";
+import { answerHostKey, answerSecret, ownedPrompts, type SshPrompt } from "./lib/ssh";
 import { loadSettings, saveSettings, type Settings } from "./lib/settings";
 import { loadImportedFonts } from "./lib/fonts";
 import { revertedUiScale, uiScaler } from "./lib/uiScale";
@@ -568,32 +568,38 @@ export default function App() {
       throw reason;
     }
   });
+  const toolsClosing = useRef(false);
   const syncedTools = useRef(new Set<ToolLabel>());
   const snapshotRevision = useRef(0);
-  const toolSnapshot = useRef<ToolSnapshot | null>(null);
-  const publishToolSnapshot = (label: ToolLabel) => {
-    if (!toolSnapshot.current) return;
-    void sendWindowMessage("main", label, {
-      kind: "snapshot", revision: ++snapshotRevision.current, snapshot: toolSnapshot.current,
+  const publishToolSnapshot = (tool: ToolName) => {
+    const current = settingsRef.current;
+    void sendToTool(toolLabel(tool), {
+      kind: "snapshot", revision: ++snapshotRevision.current,
+      snapshot: toolSnapshotFor(tool, current, getDesign(current.design), savedSessions, tunnels, tunnelStatuses),
     }).catch(reason => setStatus(errorText(reason)));
   };
   useEffect(() => {
-    toolSnapshot.current = { settings, design: getDesign(settings.design), sessions: savedSessions, tunnels, tunnelStatuses };
-    for (const label of syncedTools.current) publishToolSnapshot(label);
+    for (const label of syncedTools.current) {
+      const tool = label.slice(5);
+      if (isToolName(tool)) publishToolSnapshot(tool);
+    }
   }, [settings, designRevision, savedSessions, tunnels, tunnelStatuses]);
 
-  const receiveToolMessage = useRef<(message: SyncMessage, source: WindowLabel) => void>(() => {});
+  const receiveToolMessage = useRef<(message: ToolNotification, source: ToolLabel) => void>(() => {});
   receiveToolMessage.current = (message, source) => {
-    if (typeof source !== "string" || !source.startsWith("tool-")) return;
     const tool = source.slice(5);
     if (!isToolName(tool)) return;
     switch (message.kind) {
       case "ready":
-        syncedTools.current.add(toolLabel(tool));
-        publishToolSnapshot(toolLabel(tool));
+        syncedTools.current.add(source);
+        if (toolsClosing.current) void sendToTool(source, { kind: "closing" }).catch(reason => setStatus(errorText(reason)));
+        publishToolSnapshot(tool);
+        break;
+      case "closed":
+        syncedTools.current.delete(source);
         break;
       case "settings": {
-        if (tool !== "certificates") break;
+        if (windowClosing.current || tool !== "certificates") break;
         const base = settingsRef.current;
         const patch = toolSettingsPatch(base, normalizeSettings({ ...base, ...message.patch }));
         if (Object.keys(patch).length) changeSettings({ ...base, ...patch });
@@ -607,9 +613,10 @@ export default function App() {
           try {
             if (windowClosing.current) throw new Error(t("app.error.windowClosing"));
             const request = await invoke<CertSource | null>("dock_tool_window", { tool });
+            syncedTools.current.delete(source);
             if (!windowClosing.current) showToolTab(tool, request);
           } catch (reason) {
-            void sendWindowMessage("main", toolLabel(tool), { kind: "dock-failed", error: errorText(reason) }).catch(() => undefined);
+            void sendToTool(source, { kind: "dock-failed", error: errorText(reason) }).catch(() => undefined);
             throw reason;
           }
         });
@@ -617,10 +624,15 @@ export default function App() {
     }
   };
   useEffect(() => {
-    const subscription = listenWindowMessages("main", (message, source) => receiveToolMessage.current(message, source));
+    const subscription = listenToolMessages((message, source) => receiveToolMessage.current(message, source));
     void subscription.catch(reason => setStatus(errorText(reason)));
     return () => { void subscription.then(unlisten => unlisten()).catch(() => undefined); };
   }, []);
+  const setToolsClosing = async (closing: boolean) => {
+    toolsClosing.current = closing;
+    await invoke("set_tool_windows_closing", { closing });
+    await Promise.all([...syncedTools.current].map(label => sendToTool(label, { kind: closing ? "closing" : "reopen" })));
+  };
   const openCertificate = (source: CertSource) => openTool("certificates", source);
   const openTab = (kind: ShellKind, startCommand?: import("./lib/pty").StartCommand, profile?: string) => {
     if (windowClosing.current) return;
@@ -750,9 +762,11 @@ export default function App() {
     windowClosing.current = true;
     const locked: EditorHandle[] = [];
     let done = false;
+    let keepToolsLocked = false;
     let tunnelsStopped = false;
     let logsStopped = false;
     try {
+      await setToolsClosing(true);
       const approved = await closeAfterSsh(() => askSshClose(), async () => {
         await Promise.all(pendingOpens.current.values());
         // Freeze every document so a clean tab cannot become dirty mid-sequence.
@@ -785,7 +799,7 @@ export default function App() {
             // Point of no return: the data folder switch, or the update download and installation.
             setDataDir: async () => { if (restart.kind === "dataDir") await dataDirSet(restart.path, restart.copy); else await restart.install(); },
             // An update does not touch the data folder: writes stay possible, the restart dialog only appears if the restart fails.
-            lock: () => { if (restart.kind === "dataDir") lockForSwitch(restart.copy); },
+            lock: () => { keepToolsLocked = true; if (restart.kind === "dataDir") lockForSwitch(restart.copy); },
             restart: () => appRestart(),
             onRestartFailed: message => { if (restart.kind === "update") { setRestartForUpdate(true); setRestartRequired(true); setUpdateOpen(false); } setRestartError(message); },
           });
@@ -800,6 +814,7 @@ export default function App() {
     } catch (reason) {
       if (restart?.kind === "update" && isRestartRequired(reason)) {
         // Windows: the app was shut down but the installer did not start. No further work, only the restart dialog.
+        keepToolsLocked = true;
         settingsSync.lock(); setRestartForUpdate(true); setRestartNotInstalled(true); setRestartRequired(true); setUpdateOpen(false);
         return false;
       }
@@ -807,7 +822,13 @@ export default function App() {
       if (restart) throw new Error(t("app.error.dataDirSwitch", { reason: errorText(reason) }));
       reportStatus(t("app.error.windowClose", { reason: errorText(reason) }));
     }
-    finally { for (const handle of locked) handle.unlock(); windowClosing.current = false; }
+    finally {
+      for (const handle of locked) handle.unlock();
+      if (!done && !keepToolsLocked) {
+        await setToolsClosing(false).catch(reason => setStatus(errorText(reason)));
+        windowClosing.current = false;
+      }
+    }
     return done;
   };
   const openEditor = (browserSource: BrowserTab, path: string) => {
@@ -936,18 +957,27 @@ export default function App() {
     void pending.catch(() => setStatus(t("app.status.promptAnswerFailed")));
   };
   useEffect(() => {
-    const subscription = listen<number>("tunnel-prompt-closed", event => {
-      promptQueue.current = promptQueue.current.filter(item => item.prompt.requestId !== event.payload);
+    let disposed = false;
+    let revision = 0;
+    const sync = async () => {
+      const current = ++revision;
+      const previous = new Set(promptQueue.current.map(item => item.prompt.requestId));
+      const { ids, tunnelPrompts } = await ownedPrompts();
+      if (disposed || current !== revision) return;
+      const pending = new Set(ids);
+      promptQueue.current = promptQueue.current.filter(item => !previous.has(item.prompt.requestId) || pending.has(item.prompt.requestId));
       setPrompts([...promptQueue.current]);
-    });
-    return () => { void subscription.then(unlisten => unlisten()); };
-  }, []);
-  useEffect(() => {
-    const subscription = listen<SshPrompt>("werkterm-tool-tunnel-prompt", event => queuePrompt(-1, event.payload), {
-      target: { kind: "WebviewWindow", label: "main" },
-    });
-    void subscription.catch(reason => setStatus(errorText(reason)));
-    return () => { void subscription.then(unlisten => unlisten()).catch(() => undefined); };
+      for (const prompt of tunnelPrompts) queuePrompt(-1, prompt);
+    };
+    const subscriptions = ["tunnel-prompt-closed", "werkterm-tool-tunnel-prompt"].map(event =>
+      listen(event, () => { void sync().catch(reason => setStatus(errorText(reason))); }, {
+        target: { kind: "WebviewWindow", label: "main" },
+      }));
+    void Promise.all(subscriptions).then(sync).catch(reason => setStatus(errorText(reason)));
+    return () => {
+      disposed = true;
+      for (const subscription of subscriptions) void subscription.then(unlisten => unlisten()).catch(() => undefined);
+    };
   }, [queuePrompt]);
   const currentPrompt = prompts[0];
   const activeTab = tabs.find(tab => tab.id === activeId) ?? null;
@@ -1211,7 +1241,7 @@ export default function App() {
             const relocate = { destination: "window" as const, run: () => detachTool(tool) };
             return <div key={id} id={`tool-${id}`} className="tool-tabpanel" role="tabpanel" aria-labelledby={`tab-${id}`} hidden={activeId !== id}>
               <ModalScope.Provider value={activeId === id}>
-                {tool === "certificates" ? <CertificateTool relocate={relocate} requestKey={certificateRequest?.key} source={certificateRequest?.source} settings={settings} sessions={savedSessions} npmPromptChannel={tunnelPromptChannel} onSettingsChange={changeSettings} />
+                {tool === "certificates" ? <CertificateTool relocate={relocate} requestKey={certificateRequest?.key} source={certificateRequest?.source} settings={settings} sessions={savedSessions} npmPromptChannel={tunnelPromptChannel} onSettingsChange={update => { const current = settingsRef.current; changeSettings({ ...current, ...update(current) }); }} />
                   : tool === "tunnels" ? <TunnelDialog relocate={relocate} sessions={savedSessions} tunnels={tunnels} statuses={tunnelStatuses} reload={reloadTunnels} start={startTunnel} />
                   : <ToolDialog relocate={relocate} kind={tool} />}
               </ModalScope.Provider>

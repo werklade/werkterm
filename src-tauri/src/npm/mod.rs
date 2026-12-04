@@ -396,7 +396,7 @@ impl Slot {
     async fn run<T>(
         self: &Arc<Self>,
         manager: &NpmManager,
-        ssh_context: Option<(tauri::AppHandle, Channel<SshPrompt>)>,
+        ssh_context: Option<(tauri::WebviewWindow, Channel<SshPrompt>)>,
         connection: NpmConnection,
         operation: impl AsyncFnOnce(
             &Client<'_>,
@@ -420,7 +420,9 @@ impl Slot {
                 state.endpoint = Some(connection.clone());
             }
             if connection.transport == Transport::Ssh {
-                let (app, on_prompt) = ssh_context.ok_or_else(|| ui_err("NPM_SESSION_MISSING"))?;
+                let (window, on_prompt) =
+                    ssh_context.ok_or_else(|| ui_err("NPM_SESSION_MISSING"))?;
+                let app = window.app_handle();
                 let sessions = sessions_list(app.clone()).await;
                 let route = sessions
                     .as_ref()
@@ -447,7 +449,12 @@ impl Slot {
                 if state.ssh.is_none() {
                     let pending = app.state::<Arc<PendingPrompts>>().inner().clone();
                     let prompter = Arc::new(TauriPrompter {
-                        closed: Some(app),
+                        closed: Some(app.clone()),
+                        owner: if window.label() == "tool-certificates" {
+                            "tool-certificates"
+                        } else {
+                            "main"
+                        },
                         connect_token: u32::MAX,
                         pending,
                         send: Arc::new(move |prompt| on_prompt.send(prompt).is_ok()),
@@ -484,7 +491,7 @@ impl Slot {
 #[tauri::command]
 pub async fn npm_fetch(
     state: State<'_, NpmManager>,
-    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     on_prompt: Channel<SshPrompt>,
     connection: NpmConnection,
     two_factor_code: Option<String>,
@@ -492,7 +499,7 @@ pub async fn npm_fetch(
 ) -> Result<NpmSnapshot, String> {
     run_command(
         &state,
-        app,
+        window,
         on_prompt,
         connection,
         two_factor_code,
@@ -505,7 +512,7 @@ pub async fn npm_fetch(
 
 async fn run_command(
     state: &NpmManager,
-    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     on_prompt: Channel<SshPrompt>,
     connection: NpmConnection,
     two_factor_code: Option<String>,
@@ -520,7 +527,7 @@ async fn run_command(
         .slot(&connection.id)
         .run(
             state,
-            Some((app, on_prompt)),
+            Some((window, on_prompt)),
             connection,
             async move |client, token, cancellation| {
                 let mut auth = client.authenticated(token, code, || async {
@@ -608,7 +615,7 @@ pub async fn npm_delete_password(state: State<'_, NpmManager>, id: String) -> Re
 #[tauri::command]
 pub async fn npm_upload_certificate(
     state: State<'_, NpmManager>,
-    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     on_prompt: Channel<SshPrompt>,
     connection: NpmConnection,
     two_factor_code: Option<String>,
@@ -617,7 +624,7 @@ pub async fn npm_upload_certificate(
 ) -> Result<NpmWriteResult, String> {
     run_command(
         &state,
-        app,
+        window,
         on_prompt,
         connection,
         two_factor_code,
@@ -630,7 +637,7 @@ pub async fn npm_upload_certificate(
 #[tauri::command]
 pub async fn npm_create_letsencrypt(
     state: State<'_, NpmManager>,
-    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     on_prompt: Channel<SshPrompt>,
     connection: NpmConnection,
     two_factor_code: Option<String>,
@@ -639,7 +646,7 @@ pub async fn npm_create_letsencrypt(
 ) -> Result<NpmWriteResult, String> {
     run_command(
         &state,
-        app,
+        window,
         on_prompt,
         connection,
         two_factor_code,
@@ -652,7 +659,7 @@ pub async fn npm_create_letsencrypt(
 #[tauri::command]
 pub async fn npm_renew_certificate(
     state: State<'_, NpmManager>,
-    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     on_prompt: Channel<SshPrompt>,
     connection: NpmConnection,
     two_factor_code: Option<String>,
@@ -661,7 +668,7 @@ pub async fn npm_renew_certificate(
 ) -> Result<NpmWriteResult, String> {
     run_command(
         &state,
-        app,
+        window,
         on_prompt,
         connection,
         two_factor_code,
@@ -674,7 +681,7 @@ pub async fn npm_renew_certificate(
 #[tauri::command]
 pub async fn npm_delete_certificate(
     state: State<'_, NpmManager>,
-    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     on_prompt: Channel<SshPrompt>,
     connection: NpmConnection,
     two_factor_code: Option<String>,
@@ -683,7 +690,7 @@ pub async fn npm_delete_certificate(
 ) -> Result<NpmWriteResult, String> {
     run_command(
         &state,
-        app,
+        window,
         on_prompt,
         connection,
         two_factor_code,
@@ -696,7 +703,7 @@ pub async fn npm_delete_certificate(
 #[tauri::command]
 pub async fn npm_assign_certificate(
     state: State<'_, NpmManager>,
-    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     on_prompt: Channel<SshPrompt>,
     connection: NpmConnection,
     two_factor_code: Option<String>,
@@ -705,7 +712,7 @@ pub async fn npm_assign_certificate(
 ) -> Result<NpmWriteResult, String> {
     run_command(
         &state,
-        app,
+        window,
         on_prompt,
         connection,
         two_factor_code,

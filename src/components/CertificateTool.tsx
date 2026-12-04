@@ -14,7 +14,8 @@ import type { SshPrompt } from "../lib/ssh";
 import { PasswordField } from "./PasswordField";
 import { ModalScope } from "./useModal";
 import { ToolFrame, type ToolPresentation } from "./ToolFrame";
-import type { CertOrgProfile, Settings } from "../lib/settings";
+import type { CertOrgProfile } from "../lib/settings";
+import type { CertificateSettings } from "../lib/windowSync";
 import "./CertificateTool.css";
 
 type Tab = "overview" | "request" | "view" | "server";
@@ -29,10 +30,10 @@ const certificateExtensions = ["pem", "crt", "cer", "der", "p12", "pfx", "csr", 
  */
 export function CertificateTool({ source, settings, sessions = [], npmPromptChannel = () => new Channel<SshPrompt>(), onSettingsChange, requestKey, ...presentation }: {
   source?: CertSource | null;
-  settings: Settings;
+  settings: CertificateSettings;
   sessions?: SavedSession[];
   npmPromptChannel?: NpmPromptChannel;
-  onSettingsChange(settings: Settings): void;
+  onSettingsChange(update: (current: CertificateSettings) => Partial<CertificateSettings>): void;
   requestKey?: number;
 } & ToolPresentation) {
   const t = useT();
@@ -41,13 +42,7 @@ export function CertificateTool({ source, settings, sessions = [], npmPromptChan
   const [tab, setTab] = useState<Tab>(initialTab);
   const [viewRequest, setViewRequest] = useState<{ source: CertSource; nonce: number } | null>(null);
   const [status, setStatus] = useState("");
-  const settingsRef = useRef(settings);
-  settingsRef.current = settings;
-  const changeSettings = (patch: Partial<Settings>) => {
-    const next = { ...settingsRef.current, ...patch };
-    settingsRef.current = next;
-    onSettingsChange(next);
-  };
+  const changeSettings = (patch: Partial<CertificateSettings>) => onSettingsChange(() => patch);
   const setProfiles = (certOrgProfiles: CertOrgProfile[]) => changeSettings({ certOrgProfiles });
   const setFolder = (certStoreFolder: string) => changeSettings({ certStoreFolder: certStoreFolder.trim() });
   // The stored value may carry spaces typed in the settings dialog; the tool always works with the trimmed path.
@@ -104,7 +99,7 @@ export function CertificateTool({ source, settings, sessions = [], npmPromptChan
           <CertificateOverview folder={folder} active={tab === "overview"} onChooseFolder={setFolder} onView={showInView} view={settings.certOverviewView}
             onViewChange={certOverviewView => changeSettings({ certOverviewView })} onCopy={copy}
             npmConnections={settings.npmConnections} sessions={sessions} npmPromptChannel={npmPromptChannel}
-            onNpmChange={update => changeSettings({ npmConnections: update(settingsRef.current.npmConnections) })} />
+            onNpmChange={update => onSettingsChange(current => ({ npmConnections: update(current.npmConnections) }))} />
         </ModalScope.Provider>
       </div>
       <div id="cert-panel-request" role="tabpanel" aria-labelledby="cert-tab-request" hidden={tab !== "request"}>

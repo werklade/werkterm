@@ -11,7 +11,7 @@ use std::{
     },
     time::Duration,
 };
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -639,9 +639,18 @@ impl TunnelManager {
         app: tauri::AppHandle,
         id: &str,
         allow_public: bool,
+        standalone: bool,
         prompter: Arc<dyn crate::ssh::Prompter>,
     ) -> Result<(), String> {
         let _operation = self.operations.lock().await;
+        if standalone
+            && app
+                .state::<crate::tool_windows::ToolWindows>()
+                .closing
+                .load(Ordering::Acquire)
+        {
+            return Err("Windows are closing".into());
+        }
         let t = tunnels_list(app.clone())
             .await?
             .into_iter()
@@ -896,6 +905,7 @@ fn prompter(
     // A reserved owner token prevents terminal cancellation from canceling tunnel prompts.
     Arc::new(crate::commands::TauriPrompter {
         closed: Some(app),
+        owner: "main",
         connect_token: u32::MAX,
         pending,
         send: Arc::new(move |prompt| channel.send(prompt).is_ok()),
@@ -911,7 +921,20 @@ pub async fn tunnel_start(
     on_prompt: tauri::ipc::Channel<crate::commands::SshPrompt>,
 ) -> Result<(), String> {
     let prompt = prompter(app.clone(), pending.inner().clone(), on_prompt);
-    manager.start(app, &id, allow_public, prompt).await
+    manager.start(app, &id, allow_public, false, prompt).await
+}
+
+#[tauri::command]
+pub async fn set_tool_windows_closing(
+    app: tauri::AppHandle,
+    manager: State<'_, Arc<TunnelManager>>,
+    closing: bool,
+) -> Result<(), String> {
+    let _operation = manager.operations.lock().await;
+    app.state::<crate::tool_windows::ToolWindows>()
+        .closing
+        .store(closing, Ordering::Release);
+    Ok(())
 }
 
 #[tauri::command]
@@ -924,13 +947,18 @@ pub async fn tool_tunnel_start(
 ) -> Result<(), String> {
     // Reconnects may need authentication after the standalone window has closed.
     let handle = app.clone();
+    let registry = pending.inner().clone();
     let prompt = Arc::new(crate::commands::TauriPrompter {
         closed: Some(handle.clone()),
+        owner: "main",
         connect_token: u32::MAX,
         pending: pending.inner().clone(),
-        send: Arc::new(move |prompt| crate::tool_windows::send_tunnel_prompt(&handle, prompt)),
+        send: Arc::new(move |prompt| {
+            registry.retain_tunnel_prompt(prompt)
+                && crate::tool_windows::send_tunnel_prompt(&handle)
+        }),
     });
-    manager.start(app, &id, allow_public, prompt).await
+    manager.start(app, &id, allow_public, true, prompt).await
 }
 #[tauri::command]
 pub async fn tunnel_stop(manager: State<'_, Arc<TunnelManager>>, id: String) -> Result<(), String> {
@@ -982,6 +1010,7 @@ pub async fn tunnel_autostart(
                 app.clone(),
                 &t.id,
                 allowed,
+                false,
                 prompter(app.clone(), pending.inner().clone(), on_prompt.clone()),
             )
             .await

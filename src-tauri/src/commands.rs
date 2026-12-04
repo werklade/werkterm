@@ -39,9 +39,16 @@ enum PendingAnswer {
     Secret(oneshot::Sender<Option<String>>),
 }
 
+struct PromptEntry {
+    token: u32,
+    owner: &'static str,
+    answer: PendingAnswer,
+    notification: Option<SshPrompt>,
+}
+
 pub struct PendingPrompts {
     next_id: AtomicU32,
-    answers: Mutex<HashMap<u32, (u32, PendingAnswer)>>,
+    answers: Mutex<HashMap<u32, PromptEntry>>,
 }
 
 impl Default for PendingPrompts {
@@ -58,14 +65,14 @@ impl PendingPrompts {
         if let Ok(mut answers) = self.answers.lock() {
             let ids: Vec<_> = answers
                 .iter()
-                .filter_map(|(id, (owner, _))| (*owner == token).then_some(*id))
+                .filter_map(|(id, entry)| (entry.token == token).then_some(*id))
                 .collect();
             for id in ids {
-                match answers.remove(&id) {
-                    Some((_, PendingAnswer::HostKey(sender))) => {
+                match answers.remove(&id).map(|entry| entry.answer) {
+                    Some(PendingAnswer::HostKey(sender)) => {
                         let _ = sender.send(false);
                     }
-                    Some((_, PendingAnswer::Secret(sender))) => {
+                    Some(PendingAnswer::Secret(sender)) => {
                         let _ = sender.send(None);
                     }
                     None => (),
@@ -74,21 +81,96 @@ impl PendingPrompts {
         }
     }
 
-    fn register(self: &Arc<Self>, token: u32, answer: PendingAnswer) -> Option<PendingPrompt> {
+    fn register(
+        self: &Arc<Self>,
+        token: u32,
+        owner: &'static str,
+        answer: PendingAnswer,
+    ) -> Option<PendingPrompt> {
         let id = self
             .next_id
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .ok()?;
-        self.answers.lock().ok()?.insert(id, (token, answer));
+        self.answers.lock().ok()?.insert(
+            id,
+            PromptEntry {
+                token,
+                owner,
+                answer,
+                notification: None,
+            },
+        );
         Some(PendingPrompt {
             id,
+            owner,
             pending: Arc::clone(self),
             closed: None,
         })
     }
+    pub(crate) fn retain_tunnel_prompt(&self, prompt: SshPrompt) -> bool {
+        let id = match &prompt {
+            SshPrompt::HostKey { request_id, .. } | SshPrompt::Secret { request_id, .. } => {
+                *request_id
+            }
+        };
+        let Ok(mut answers) = self.answers.lock() else {
+            return false;
+        };
+        let Some(entry) = answers.get_mut(&id).filter(|entry| entry.owner == "main") else {
+            return false;
+        };
+        entry.notification = Some(prompt);
+        true
+    }
+
+    fn for_owner(&self, owner: &str) -> Result<OwnedPrompts, String> {
+        let answers = self
+            .answers
+            .lock()
+            .map_err(|_| String::from(ui_err("SSH_PROMPT_FAILED")))?;
+        let mut ids = Vec::new();
+        let mut tunnel_prompts = Vec::new();
+        for (&id, entry) in answers.iter().filter(|(_, entry)| entry.owner == owner) {
+            ids.push(id);
+            if let Some(prompt) = &entry.notification {
+                tunnel_prompts.push((id, prompt.clone()));
+            }
+        }
+        tunnel_prompts.sort_by_key(|(id, _)| *id);
+        Ok(OwnedPrompts {
+            ids,
+            tunnel_prompts: tunnel_prompts
+                .into_iter()
+                .map(|(_, prompt)| prompt)
+                .collect(),
+        })
+    }
+
+    fn take_answer(
+        &self,
+        id: u32,
+        owner: &str,
+        matches_kind: impl FnOnce(&PendingAnswer) -> bool,
+    ) -> Result<PendingAnswer, String> {
+        let mut answers = self
+            .answers
+            .lock()
+            .map_err(|_| String::from(ui_err("SSH_PROMPT_FAILED")))?;
+        if answers
+            .get(&id)
+            .is_some_and(|entry| entry.owner == owner && matches_kind(&entry.answer))
+        {
+            return Ok(answers
+                .remove(&id)
+                .expect("entry checked under lock")
+                .answer);
+        }
+        Err(ui_err("SSH_PROMPT_EXPIRED").into())
+    }
 }
 
 struct PendingPrompt {
+    owner: &'static str,
     closed: Option<tauri::AppHandle>,
     id: u32,
     pending: Arc<PendingPrompts>,
@@ -96,17 +178,19 @@ struct PendingPrompt {
 
 impl Drop for PendingPrompt {
     fn drop(&mut self) {
-        if let Some(app) = &self.closed {
-            use tauri::Emitter;
-            let _ = app.emit("tunnel-prompt-closed", self.id);
-        }
         if let Ok(mut answers) = self.pending.answers.lock() {
             answers.remove(&self.id);
+        }
+        if let Some(app) = &self.closed {
+            use tauri::Emitter;
+            // Event subscriptions are selectable by the frontend. Prompt data stays in owner-scoped IPC.
+            let _ = app.emit_to(self.owner, "tunnel-prompt-closed", ());
         }
     }
 }
 
 pub(crate) struct TauriPrompter {
+    pub(crate) owner: &'static str,
     pub(crate) closed: Option<tauri::AppHandle>,
     pub(crate) connect_token: u32,
     pub(crate) pending: Arc<PendingPrompts>,
@@ -122,12 +206,14 @@ impl Prompter for TauriPrompter {
         fingerprint: String,
     ) -> PromptFuture<bool> {
         let token = self.connect_token;
+        let owner = self.owner;
         let pending = Arc::clone(&self.pending);
         let send = self.send.clone();
         let closed = self.closed.clone();
         Box::pin(async move {
             let (sender, receiver) = oneshot::channel();
-            let Some(mut request) = pending.register(token, PendingAnswer::HostKey(sender)) else {
+            let Some(mut request) = pending.register(token, owner, PendingAnswer::HostKey(sender))
+            else {
                 return false;
             };
             request.closed = closed;
@@ -152,12 +238,13 @@ impl Prompter for TauriPrompter {
 
     fn ask_secret(&self, kind: SecretKind, label: String) -> PromptFuture<Option<String>> {
         let token = self.connect_token;
+        let owner = self.owner;
         let pending = Arc::clone(&self.pending);
         let send = self.send.clone();
         let closed = self.closed.clone();
         Box::pin(async move {
             let (sender, receiver) = oneshot::channel();
-            let mut request = pending.register(token, PendingAnswer::Secret(sender))?;
+            let mut request = pending.register(token, owner, PendingAnswer::Secret(sender))?;
             request.closed = closed;
             let kind = match kind {
                 SecretKind::Username => "username",
@@ -456,6 +543,7 @@ pub async fn ssh_connect(
         None => ssh_options.as_deref().unwrap_or_default(),
     })?;
     let prompter = Arc::new(TauriPrompter {
+        owner: "main",
         closed: None,
         connect_token,
         pending: Arc::clone(pending.inner()),
@@ -486,26 +574,32 @@ pub async fn ssh_connect(
         .await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedPrompts {
+    ids: Vec<u32>,
+    tunnel_prompts: Vec<SshPrompt>,
+}
+
+#[tauri::command]
+pub fn ssh_owned_prompts(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<PendingPrompts>>,
+) -> Result<OwnedPrompts, String> {
+    state.for_owner(window.label())
+}
+
 #[tauri::command]
 pub async fn ssh_answer_host_key(
+    window: tauri::WebviewWindow,
     state: State<'_, Arc<PendingPrompts>>,
     request_id: u32,
     accept: bool,
 ) -> Result<(), String> {
-    let sender = {
-        let mut answers = state
-            .answers
-            .lock()
-            .map_err(|_| String::from(ui_err("SSH_PROMPT_FAILED")))?;
-        if !matches!(
-            answers.get(&request_id),
-            Some((_, PendingAnswer::HostKey(_)))
-        ) {
-            return Err(ui_err("SSH_PROMPT_EXPIRED").into());
-        }
-        answers.remove(&request_id)
-    };
-    if let Some((_, PendingAnswer::HostKey(sender))) = sender {
+    let answer = state.take_answer(request_id, window.label(), |answer| {
+        matches!(answer, PendingAnswer::HostKey(_))
+    })?;
+    if let PendingAnswer::HostKey(sender) = answer {
         let _ = sender.send(accept);
     }
     Ok(())
@@ -513,33 +607,30 @@ pub async fn ssh_answer_host_key(
 
 #[tauri::command]
 pub async fn ssh_answer_secret(
+    window: tauri::WebviewWindow,
     state: State<'_, Arc<PendingPrompts>>,
     request_id: u32,
     mut secret: Option<String>,
 ) -> Result<(), String> {
-    let sender = {
-        let mut answers = state
-            .answers
-            .lock()
-            .map_err(|_| String::from(ui_err("SSH_PROMPT_FAILED")))?;
-        if !matches!(
-            answers.get(&request_id),
-            Some((_, PendingAnswer::Secret(_)))
-        ) {
+    match state.take_answer(request_id, window.label(), |answer| {
+        matches!(answer, PendingAnswer::Secret(_))
+    }) {
+        Ok(PendingAnswer::Secret(sender)) => {
+            if let Err(mut secret) = sender.send(secret)
+                && let Some(secret) = secret.as_mut()
+            {
+                secret.clear();
+            }
+            Ok(())
+        }
+        Ok(PendingAnswer::HostKey(_)) => unreachable!("answer kind checked under lock"),
+        Err(error) => {
             if let Some(secret) = secret.as_mut() {
                 secret.clear();
             }
-            return Err(ui_err("SSH_PROMPT_EXPIRED").into());
+            Err(error)
         }
-        answers.remove(&request_id)
-    };
-    if let Some((_, PendingAnswer::Secret(sender))) = sender
-        && let Err(mut secret) = sender.send(secret)
-        && let Some(secret) = secret.as_mut()
-    {
-        secret.clear();
     }
-    Ok(())
 }
 
 #[tauri::command]
@@ -619,10 +710,68 @@ mod tests {
         assert_eq!(secret["requestId"], 8);
     }
     #[test]
+    fn only_prompt_owner_can_take_the_answer() {
+        let pending = Arc::new(PendingPrompts::default());
+        let (host, host_answer) = oneshot::channel();
+        let (secret, secret_answer) = oneshot::channel();
+        let host = pending
+            .register(1, "main", PendingAnswer::HostKey(host))
+            .unwrap();
+        let secret = pending
+            .register(2, "tool-certificates", PendingAnswer::Secret(secret))
+            .unwrap();
+        assert!(pending.retain_tunnel_prompt(SshPrompt::HostKey {
+            request_id: host.id,
+            host: "example.test".into(),
+            port: 22,
+            key_type: "ssh-ed25519".into(),
+            fingerprint: "test".into(),
+        }));
+        let main = pending.for_owner("main").unwrap();
+        assert_eq!(main.ids, [host.id]);
+        assert_eq!(main.tunnel_prompts.len(), 1);
+        let certificates = pending.for_owner("tool-certificates").unwrap();
+        assert_eq!(certificates.ids, [secret.id]);
+        assert!(certificates.tunnel_prompts.is_empty());
+        let host_kind = |answer: &PendingAnswer| matches!(answer, PendingAnswer::HostKey(_));
+        let secret_kind = |answer: &PendingAnswer| matches!(answer, PendingAnswer::Secret(_));
+        assert!(
+            pending
+                .take_answer(host.id, "tool-certificates", host_kind)
+                .is_err()
+        );
+        assert!(pending.take_answer(secret.id, "main", secret_kind).is_err());
+        assert!(
+            pending
+                .take_answer(secret.id, "tool-certificates", host_kind)
+                .is_err()
+        );
+        let PendingAnswer::HostKey(sender) =
+            pending.take_answer(host.id, "main", host_kind).unwrap()
+        else {
+            panic!("expected host key")
+        };
+        sender.send(true).unwrap();
+        assert!(host_answer.blocking_recv().unwrap());
+        let PendingAnswer::Secret(sender) = pending
+            .take_answer(secret.id, "tool-certificates", secret_kind)
+            .unwrap()
+        else {
+            panic!("expected secret")
+        };
+        sender.send(Some("test".into())).unwrap();
+        assert_eq!(
+            secret_answer.blocking_recv().unwrap().as_deref(),
+            Some("test")
+        );
+    }
+    #[test]
     fn canceled_prompt_removes_pending_answer() {
         let pending = Arc::new(PendingPrompts::default());
         let (sender, receiver) = oneshot::channel();
-        let request = pending.register(1, PendingAnswer::HostKey(sender)).unwrap();
+        let request = pending
+            .register(1, "main", PendingAnswer::HostKey(sender))
+            .unwrap();
         assert_eq!(pending.answers.lock().unwrap().len(), 1);
         drop(request);
         assert!(pending.answers.lock().unwrap().is_empty());
@@ -634,9 +783,15 @@ mod tests {
         let (host, host_answer) = oneshot::channel();
         let (secret, secret_answer) = oneshot::channel();
         let (other, mut other_answer) = oneshot::channel();
-        let _host = pending.register(7, PendingAnswer::HostKey(host)).unwrap();
-        let _secret = pending.register(7, PendingAnswer::Secret(secret)).unwrap();
-        let _other = pending.register(8, PendingAnswer::HostKey(other)).unwrap();
+        let _host = pending
+            .register(7, "main", PendingAnswer::HostKey(host))
+            .unwrap();
+        let _secret = pending
+            .register(7, "main", PendingAnswer::Secret(secret))
+            .unwrap();
+        let _other = pending
+            .register(8, "main", PendingAnswer::HostKey(other))
+            .unwrap();
         pending.cancel(7);
         assert!(!host_answer.blocking_recv().unwrap());
         assert_eq!(secret_answer.blocking_recv().unwrap(), None);

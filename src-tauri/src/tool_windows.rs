@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 use tauri::{
@@ -14,6 +14,7 @@ use tauri::{
     WebviewWindowBuilder, Window, WindowEvent,
 };
 
+const TOOL_MESSAGE_EVENT: &str = "werkterm-tool-message";
 const TOOLS: [&str; 5] = ["ascii", "keygen", "certificates", "ports", "tunnels"];
 
 fn tool_location(tool: &str) -> Result<(String, WebviewUrl), String> {
@@ -28,6 +29,7 @@ fn tool_location(tool: &str) -> Result<(String, WebviewUrl), String> {
 
 #[derive(Default)]
 pub struct ToolWindows {
+    pub(crate) closing: AtomicBool,
     certificate_source: Mutex<Option<CertificateRequest>>,
     certificate_revision: AtomicU64,
     last_bounds: Mutex<HashMap<String, Bounds>>,
@@ -43,7 +45,7 @@ pub struct CertificateRequest {
 // command surface and explicitly allow only the commands used by each tool.
 fn allows_command(label: &str, command: &str) -> bool {
     if label == "main" {
-        return true;
+        return command != "tool_window_message";
     }
     let Some(tool) = label
         .strip_prefix("tool-")
@@ -51,7 +53,7 @@ fn allows_command(label: &str, command: &str) -> bool {
     else {
         return false;
     };
-    if command == "icon_sets_load" {
+    if matches!(command, "icon_sets_load" | "tool_window_message") {
         return true;
     }
     match tool {
@@ -63,6 +65,7 @@ fn allows_command(label: &str, command: &str) -> bool {
         "certificates" => matches!(
             command,
             "get_certificate_source"
+                | "ssh_owned_prompts"
                 | "ssh_answer_host_key"
                 | "ssh_answer_secret"
                 | "cert_view_file"
@@ -116,6 +119,49 @@ pub fn restrict(
             true
         }
     }
+}
+
+#[tauri::command]
+pub fn tool_window_message(
+    app: AppHandle,
+    window: WebviewWindow,
+    message: Value,
+) -> Result<(), String> {
+    let source = window.label();
+    if !allows_command(source, "tool_window_message") {
+        return Err("Expected tool window".into());
+    }
+    validate_tool_message(
+        source,
+        &message,
+        app.state::<ToolWindows>().closing.load(Ordering::Acquire),
+    )?;
+    app.emit_to(
+        "main",
+        TOOL_MESSAGE_EVENT,
+        serde_json::json!({ "source": source, "message": message }),
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn validate_tool_message(source: &str, message: &Value, closing: bool) -> Result<(), String> {
+    match (source, message.get("kind").and_then(Value::as_str)) {
+        (_, Some("ready")) | ("tool-tunnels", Some("reload-tunnels")) => {}
+        (_, Some("dock")) | ("tool-certificates", Some("settings")) => {
+            if closing {
+                return Err("Windows are closing".into());
+            }
+        }
+        _ => return Err("Unavailable tool message".into()),
+    }
+    if serde_json::to_vec(message)
+        .map_err(|error| error.to_string())?
+        .len()
+        > 256 * 1024
+    {
+        return Err("Tool message is too large".into());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -187,8 +233,11 @@ fn restore_bounds(window: &WebviewWindow, tool: &str) -> Option<()> {
         .iter()
         .find(|monitor| {
             let area = monitor.work_area();
-            let x = i64::from(bounds.x.unwrap_or(i32::MIN)) - i64::from(area.position.x);
-            let y = i64::from(bounds.y.unwrap_or(i32::MIN)) - i64::from(area.position.y);
+            let (Some(x), Some(y)) = (bounds.x, bounds.y) else {
+                return false;
+            };
+            let x = i64::from(x) + i64::from(bounds.width) / 2 - i64::from(area.position.x);
+            let y = i64::from(y) + i64::from(bounds.height) / 2 - i64::from(area.position.y);
             (0..i64::from(area.size.width)).contains(&x)
                 && (0..i64::from(area.size.height)).contains(&y)
         })
@@ -211,14 +260,12 @@ fn restore_bounds(window: &WebviewWindow, tool: &str) -> Option<()> {
     let min_height = ((480.0 * monitor.scale_factor()).round() as u32).clamp(1, max_height);
     let width = bounds.width.clamp(min_width, max_width);
     let height = bounds.height.clamp(min_height, max_height);
-    let _ = window.set_min_size(Some(PhysicalSize::new(min_width, min_height)));
     let clamp = |saved: i32, origin: i32, available: u32, occupied: u32| {
         i64::from(saved).clamp(
             i64::from(origin),
             i64::from(origin) + i64::from(available.saturating_sub(occupied)),
         ) as i32
     };
-    let _ = window.set_size(PhysicalSize::new(width, height));
     if let (Some(x), Some(y)) = (bounds.x, bounds.y) {
         let _ = window.set_position(PhysicalPosition::new(
             clamp(
@@ -235,6 +282,8 @@ fn restore_bounds(window: &WebviewWindow, tool: &str) -> Option<()> {
             ),
         ));
     }
+    let _ = window.set_min_size(Some(PhysicalSize::new(min_width, min_height)));
+    let _ = window.set_size(PhysicalSize::new(width, height));
     Some(())
 }
 
@@ -245,12 +294,12 @@ fn focus(window: &WebviewWindow) -> tauri::Result<()> {
     window.set_focus()
 }
 
-pub fn send_tunnel_prompt(app: &AppHandle, prompt: crate::commands::SshPrompt) -> bool {
+pub fn send_tunnel_prompt(app: &AppHandle) -> bool {
     let Some(main) = app.get_webview_window("main") else {
         return false;
     };
     let _ = focus(&main);
-    app.emit_to("main", "werkterm-tool-tunnel-prompt", prompt)
+    app.emit_to("main", "werkterm-tool-tunnel-prompt", ())
         .is_ok()
 }
 
@@ -385,6 +434,14 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         }
         WindowEvent::Destroyed => {
             save_bounds(app, tool);
+            let _ = app.emit_to(
+                "main",
+                TOOL_MESSAGE_EVENT,
+                serde_json::json!({
+                    "source": window.label(),
+                    "message": { "kind": "closed" },
+                }),
+            );
             if tool == "keygen" {
                 app.state::<Arc<crate::keygen::KeygenState>>().clear();
             } else if tool == "certificates" {
@@ -425,8 +482,32 @@ mod tests {
     }
 
     #[test]
+    fn validates_tool_message_permissions_and_shutdown() {
+        let settings = serde_json::json!({ "kind": "settings", "patch": {} });
+        let dock = serde_json::json!({ "kind": "dock" });
+        let ready = serde_json::json!({ "kind": "ready" });
+        let closed = serde_json::json!({ "kind": "closed" });
+        let oversized = serde_json::json!({ "kind": "ready", "extra": "x".repeat(256 * 1024) });
+        assert!(validate_tool_message("tool-ascii", &settings, false).is_err());
+        assert!(validate_tool_message("tool-certificates", &settings, false).is_ok());
+        assert!(validate_tool_message("tool-certificates", &settings, true).is_err());
+        assert!(validate_tool_message("tool-ascii", &dock, true).is_err());
+        assert!(validate_tool_message("tool-ascii", &ready, true).is_ok());
+        assert!(validate_tool_message("tool-ascii", &closed, false).is_err());
+        assert!(validate_tool_message("tool-ascii", &oversized, false).is_err());
+    }
+
+    #[test]
     fn scopes_application_commands_to_each_tool() {
         assert!(allows_command("main", "settings_save"));
+        assert!(!allows_command("main", "tool_window_message"));
+        for tool in TOOLS {
+            assert!(allows_command(
+                &format!("tool-{tool}"),
+                "tool_window_message"
+            ));
+        }
+        assert!(!allows_command("tool-unknown", "tool_window_message"));
         assert!(!allows_command("tool-certificates", "settings_save"));
         assert!(allows_command("tool-certificates", "cert_view_remote"));
         assert!(!allows_command("tool-ports", "cert_view_remote"));

@@ -98,6 +98,8 @@ pub fn run() {
         .plugin(updater_plugin())
         .invoke_handler(tool_windows::restrict(tauri::generate_handler![
             tool_windows::open_tool_window,
+            tool_windows::tool_window_message,
+            tunnels::set_tool_windows_closing,
             tool_windows::dock_tool_window,
             tool_windows::get_certificate_source,
             npm::npm_fetch,
@@ -219,6 +221,7 @@ pub fn run() {
             monitor::local::local_monitor_stop,
             commands::ssh_connect,
             commands::ssh_cancel_connect,
+            commands::ssh_owned_prompts,
             commands::ssh_answer_host_key,
             commands::ssh_answer_secret,
             commands::ssh_write,
