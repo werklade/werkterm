@@ -49,10 +49,14 @@ fn step(path: &'static str, status: u16, body: Value) -> Step {
 }
 
 fn version() -> Step {
+    version_at(17, 1)
+}
+
+fn version_at(minor: u32, revision: u32) -> Step {
     step(
         VERSION,
         200,
-        json!({"version":{"major":2,"minor":17,"revision":1}}),
+        json!({"version":{"major":2,"minor":minor,"revision":revision}}),
     )
 }
 
@@ -343,7 +347,10 @@ async fn version_and_login_token_reuse_and_disconnect() {
         fetch(&manager, &conn, None, None),
     );
     for snapshot in [first.unwrap(), second.unwrap()] {
-        assert_eq!(snapshot.version, "2.17.1");
+        assert_eq!(
+            serde_json::to_value(snapshot.version).unwrap(),
+            json!({"major": 2, "minor": 17, "revision": 1})
+        );
         assert!(snapshot.certificates.is_empty());
         assert!(!snapshot.truncated);
         assert!(snapshot.fetched_at <= now_unix());
@@ -1073,6 +1080,86 @@ fn assign_input() -> AssignInput {
 }
 
 #[tokio::test]
+async fn letsencrypt_create_uses_version_specific_meta() {
+    for (minor, revision, fields, meta) in [
+        (
+            12,
+            6,
+            json!({"email": "me@example.test", "keyType": "rsa"}),
+            json!({"letsencrypt_email": "me@example.test", "letsencrypt_agree": true, "dns_challenge": false}),
+        ),
+        (
+            13,
+            0,
+            json!({"email": "ignored", "keyType": "rsa"}),
+            json!({"dns_challenge": false}),
+        ),
+        (
+            17,
+            1,
+            json!({"keyType": "rsa"}),
+            json!({"dns_challenge": false, "key_type": "rsa"}),
+        ),
+        (
+            17,
+            1,
+            json!({}),
+            json!({"dns_challenge": false, "key_type": "ecdsa"}),
+        ),
+    ] {
+        let mut input = fields;
+        input["domains"] = json!(["host.example.test"]);
+        input["agree"] = json!(true);
+        let create = action(
+            "POST",
+            client::CERTIFICATES,
+            Some(json!({
+                "provider": "letsencrypt",
+                "domain_names": ["host.example.test"],
+                "meta": meta,
+            })),
+            201,
+            json!({"id": 4}),
+        );
+        let mut steps = vec![
+            login(LOGIN),
+            user(false, "manage", "manage", "user"),
+            version_at(minor, revision),
+            create,
+        ];
+        steps.extend(refreshed("letsencrypt"));
+        let operation = write::Operation::CreateLetsEncrypt(serde_json::from_value(input).unwrap());
+        assert!(
+            execute(steps, operation, None)
+                .await
+                .unwrap()
+                .snapshot
+                .is_some()
+        );
+    }
+}
+
+#[tokio::test]
+async fn letsencrypt_create_requires_legacy_email_before_posting() {
+    let input = serde_json::from_value(json!({
+        "domains": ["host.example.test"], "agree": true
+    }))
+    .unwrap();
+    let error = execute(
+        vec![
+            login(LOGIN),
+            user(false, "manage", "manage", "user"),
+            version_at(12, 6),
+        ],
+        write::Operation::CreateLetsEncrypt(input),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error, "NPM_INVALID_EMAIL");
+}
+
+#[tokio::test]
 async fn letsencrypt_create_renew_delete_and_assign_requests() {
     use write::Operation;
     const CREATE: &str = "/api/nginx/certificates";
@@ -1086,7 +1173,7 @@ async fn letsencrypt_create_renew_delete_and_assign_requests() {
             CREATE,
             Some(json!({
                 "provider": "letsencrypt", "domain_names": ["host.example.test"],
-                "meta": {"letsencrypt_email": "me@example.test", "letsencrypt_agree": true, "dns_challenge": false, "key_type": "ecdsa"}
+                "meta": {"dns_challenge": false, "key_type": "ecdsa"}
             })),
             201,
             json!({"id": 4}),
@@ -1095,7 +1182,7 @@ async fn letsencrypt_create_renew_delete_and_assign_requests() {
     for (operation, mut steps) in [
         (
             Operation::CreateLetsEncrypt(letsencrypt_input()),
-            vec![login(LOGIN), me(), create()],
+            vec![login(LOGIN), me(), version(), create()],
         ),
         (
             Operation::Renew(certificate_input()),
@@ -1143,7 +1230,7 @@ async fn letsencrypt_create_renew_delete_and_assign_requests() {
     let mut lost = create();
     lost.drop_response = true;
     let error = execute(
-        vec![login(LOGIN), me(), lost],
+        vec![login(LOGIN), me(), version(), lost],
         Operation::CreateLetsEncrypt(letsencrypt_input()),
         None,
     )
@@ -1152,7 +1239,13 @@ async fn letsencrypt_create_renew_delete_and_assign_requests() {
     assert_eq!(error, "NPM_WRITE_UNCERTAIN");
 
     let result = execute(
-        vec![login(LOGIN), me(), create(), step(VERSION, 403, json!({}))],
+        vec![
+            login(LOGIN),
+            me(),
+            version(),
+            create(),
+            step(VERSION, 403, json!({})),
+        ],
         Operation::CreateLetsEncrypt(letsencrypt_input()),
         None,
     )
@@ -1168,7 +1261,7 @@ async fn letsencrypt_create_renew_delete_and_assign_requests() {
         if !succeeds {
             retry.status = 401;
         }
-        let mut steps = vec![login(LOGIN), me(), rejected, login(LOGIN), retry];
+        let mut steps = vec![login(LOGIN), me(), version(), rejected, login(LOGIN), retry];
         if succeeds {
             steps.extend(refreshed("letsencrypt"));
         }

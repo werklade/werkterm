@@ -988,6 +988,7 @@
   "npm.write.create.submit": "Create certificate",
   "npm.write.create.domains": "Domains (one per line or comma-separated)",
   "npm.write.create.email": "Email",
+  "npm.write.create.accountEmail": "Let’s Encrypt receives the NPM user’s e-mail address.",
   "npm.write.create.keyType": "Key type",
   "npm.write.create.agree": "Accept the Let’s Encrypt terms",
   "npm.write.create.http": "NPM requests the certificate over HTTP (port 80 must be reachable for every domain). DNS validation is unavailable.",

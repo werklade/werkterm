@@ -1,6 +1,6 @@
 use super::{
-    Level, NpmCertificate, NpmConnection, NpmHostSummary, NpmPermissions, NpmSnapshot, Pem,
-    ProxyHost, Visibility,
+    Level, NpmCertificate, NpmConnection, NpmHostSummary, NpmPermissions, NpmSnapshot, NpmVersion,
+    Pem, ProxyHost, Visibility,
     transport::{self, SshTransport},
 };
 use crate::{
@@ -544,12 +544,17 @@ where
         Ok((hosts, truncated))
     }
 
-    pub(super) async fn fetch(&mut self, store: Option<String>) -> Result<NpmSnapshot, String> {
+    pub(super) async fn version(&self) -> Result<NpmVersion, String> {
         let VersionResponse { version } = self
             .client
             .request(&Call::new(Method::GET, "/api/"), None)
             .await?
             .json(None)?;
+        Ok(version)
+    }
+
+    pub(super) async fn fetch(&mut self, store: Option<String>) -> Result<NpmSnapshot, String> {
+        let version = self.version().await?;
         let certificates = self.certificates().await?;
         let user = self.me().await?;
         let permissions = user.permissions();
@@ -715,14 +720,7 @@ impl Login {
 
 #[derive(Deserialize)]
 struct VersionResponse {
-    version: Version,
-}
-
-#[derive(Deserialize)]
-struct Version {
-    major: u32,
-    minor: u32,
-    revision: u32,
+    version: NpmVersion,
 }
 
 #[derive(Deserialize)]
@@ -817,7 +815,7 @@ fn parse_pem(pem: &str, now: i64) -> Result<Pem, String> {
 
 fn snapshot(
     raw: Vec<RawCertificate>,
-    version: Version,
+    version: NpmVersion,
     store: Option<&str>,
     permissions: NpmPermissions,
     proxy_hosts: Vec<NpmHostSummary>,
@@ -892,7 +890,7 @@ fn snapshot(
         }
     }
     NpmSnapshot {
-        version: format!("{}.{}.{}", version.major, version.minor, version.revision),
+        version,
         fetched_at: now,
         certificates,
         truncated,

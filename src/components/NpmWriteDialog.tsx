@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import { useT } from "../i18n";
 import { errorText } from "../lib/backendError";
 import { exportErrorText, exportPassphraseProblem, type StoreEntry } from "../lib/certs";
-import { npmErrorKind, type NpmCertificate, type NpmConnection, type NpmSnapshot, type NpmWriteInput } from "../lib/npm";
+import { npmErrorKind, npmVersionAtLeast, type NpmCertificate, type NpmConnection, type NpmSnapshot, type NpmVersion, type NpmWriteInput } from "../lib/npm";
 import { useModal } from "./useModal";
 
 export type NpmSectionAction = { kind: "create" } | { kind: "renew" | "assign" | "delete"; certificate: NpmCertificate };
@@ -62,18 +62,20 @@ function certificateInUse(snapshot: NpmSnapshot, certificate: NpmCertificate) {
   return certificate.proxyHosts.length > 0 || snapshot.proxyHosts.some(host => host.certificateId === certificate.id);
 }
 
-function CreateFields({ agree, onAgree }: { agree: boolean; onAgree(agree: boolean): void }) {
+function CreateFields({ version, agree, onAgree }: { version?: NpmVersion; agree: boolean; onAgree(agree: boolean): void }) {
   const t = useT();
   return <>
     <label className="cert-input">{t("npm.write.create.domains")}
       <textarea name="domains" rows={4} required data-autofocus />
     </label>
-    <label className="cert-input">{t("npm.write.create.email")}
-      <input type="email" name="email" maxLength={254} required />
-    </label>
-    <label className="cert-input">{t("npm.write.create.keyType")}
+    {version && (npmVersionAtLeast(version, 2, 13)
+      ? <p>{t("npm.write.create.accountEmail")}</p>
+      : <label className="cert-input">{t("npm.write.create.email")}
+        <input type="email" name="email" maxLength={254} required />
+      </label>)}
+    {version && npmVersionAtLeast(version, 2, 14) && <label className="cert-input">{t("npm.write.create.keyType")}
       <select name="keyType" defaultValue="ecdsa"><option value="ecdsa">ECDSA</option><option value="rsa">RSA</option></select>
-    </label>
+    </label>}
     <label className="cert-check"><input type="checkbox" checked={agree} required onChange={event => onAgree(event.target.checked)} />
       {t("npm.write.create.agree")}
     </label>
@@ -135,7 +137,7 @@ export function NpmWriteDialog({ action, targets, onClose, onWrite, onConnection
   let blocked = !target;
   if (action.kind === "create") {
     blocked ||= !agree;
-    details = <CreateFields agree={agree} onAgree={setAgree} />;
+    details = <CreateFields version={target?.snapshot.version} agree={agree} onAgree={setAgree} />;
   } else if (action.kind === "upload") {
     const expired = !!action.entry.certificate && action.entry.certificate.notAfter <= Math.floor(Date.now() / 1000);
     blocked ||= !action.entry.certificate || expired;
@@ -206,7 +208,12 @@ export function NpmWriteDialog({ action, targets, onClose, onWrite, onConnection
         (form.elements.namedItem("domains") as HTMLTextAreaElement).focus();
         return;
       }
-      write = { kind: "create", input: { domains, email: field("email").trim(), agree, keyType: field("keyType") === "rsa" ? "rsa" : "ecdsa" } };
+      const keyType = field("keyType");
+      write = { kind: "create", input: {
+        domains, agree,
+        email: fields.has("email") ? field("email").trim() : undefined,
+        keyType: keyType === "rsa" || keyType === "ecdsa" ? keyType : undefined,
+      } };
     } else if (action.kind === "upload") {
       const { entry } = action;
       if (!entry.certificate) return;

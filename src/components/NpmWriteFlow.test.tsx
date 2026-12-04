@@ -59,7 +59,7 @@ const connection: NpmConnection = {
   email: "ops@example.test", pinnedSha256: null, allowHttp: false,
 };
 const snapshot: NpmSnapshot = {
-  version: "2.13.4", fetchedAt: 1, truncated: false, certificates: [], proxyHosts: [],
+  version: { major: 2, minor: 13, revision: 4 }, fetchedAt: 1, truncated: false, certificates: [], proxyHosts: [],
   permissions: { admin: true, certificates: "manage", proxyHosts: "manage", visibility: "all", proxyHostIds: [] },
 };
 const entry: StoreEntry = {

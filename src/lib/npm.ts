@@ -73,9 +73,9 @@ export interface NpmUploadInput {
 
 export interface NpmLetsEncryptInput {
   domains: string[];
-  email: string;
+  email?: string;
   agree: boolean;
-  keyType: "ecdsa" | "rsa";
+  keyType?: "ecdsa" | "rsa";
 }
 
 export interface NpmCertificateInput {
@@ -86,8 +86,19 @@ export interface NpmAssignInput extends NpmCertificateInput {
   hostId: number;
 }
 
+export interface NpmVersion {
+  major: number;
+  minor: number;
+  revision: number;
+}
+
+export const npmVersionAtLeast = (version: NpmVersion, major: number, minor: number) =>
+  version.major > major || (version.major === major && version.minor >= minor);
+
+export const formatNpmVersion = ({ major, minor, revision }: NpmVersion) => `${major}.${minor}.${revision}`;
+
 export interface NpmSnapshot {
-  version: string;
+  version: NpmVersion;
   fetchedAt: number;
   certificates: NpmCertificate[];
   truncated: boolean;

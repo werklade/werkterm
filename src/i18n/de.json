@@ -988,6 +988,7 @@
   "npm.write.create.submit": "Zertifikat anlegen",
   "npm.write.create.domains": "Domains (eine pro Zeile oder durch Kommas getrennt)",
   "npm.write.create.email": "E-Mail",
+  "npm.write.create.accountEmail": "Let’s Encrypt erhält die E-Mail-Adresse des NPM-Benutzers.",
   "npm.write.create.keyType": "Schlüsseltyp",
   "npm.write.create.agree": "Bedingungen von Let’s Encrypt akzeptieren",
   "npm.write.create.http": "NPM fordert das Zertifikat per HTTP an (Port 80 muss für alle Domains erreichbar sein). Kein DNS-Verfahren.",

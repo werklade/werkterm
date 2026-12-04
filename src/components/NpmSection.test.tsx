@@ -31,7 +31,7 @@ const custom: NpmCertificate = {
 const data: NpmLoadState = {
   kind: "data",
   snapshot: {
-    version: "2.13.4", fetchedAt: now, certificates: [letsEncrypt, custom], truncated: false,
+    version: { major: 2, minor: 13, revision: 4 }, fetchedAt: now, certificates: [letsEncrypt, custom], truncated: false,
     permissions: { admin: true, certificates: "manage", proxyHosts: "manage", visibility: "all", proxyHostIds: [] },
     proxyHosts: [],
   },
@@ -261,8 +261,21 @@ describe("NPM write dialogs", () => {
     const html = renderDialog({ kind: "create" });
     expect(html).toContain('type="checkbox" required=""');
     expect(html).toContain("letsencrypt.org/repository");
-    expect(html).toContain('<option value="ecdsa" selected="">ECDSA</option>');
     expect(html).toMatch(/<button type="submit" class="cert-primary" disabled=""[^>]*>Zertifikat anlegen<\/button>/);
+  });
+
+  it.each([
+    { minor: 12, revision: 6, email: true, keyType: false },
+    { minor: 13, revision: 0, email: false, keyType: false },
+    { minor: 14, revision: 0, email: false, keyType: true },
+    { minor: 17, revision: 1, email: false, keyType: true },
+  ])("shows the supported creation fields on NPM 2.$minor.$revision", ({ minor, revision, email, keyType }) => {
+    const html = renderDialog({ kind: "create" }, { ...snapshot, version: { major: 2, minor, revision } });
+    expect(html.includes('name="email"')).toBe(email);
+    expect(html.includes("Let’s Encrypt erhält die E-Mail-Adresse des NPM-Benutzers.")).toBe(!email);
+    expect(html.includes('name="keyType"')).toBe(keyType);
+    if (email) expect(html).toMatch(/<input type="email"[^>]*required=""/);
+    if (keyType) expect(html).toContain('<option value="ecdsa" selected="">ECDSA</option>');
   });
 
   it("defines the same NPM write and permission keys in German and English", () => {

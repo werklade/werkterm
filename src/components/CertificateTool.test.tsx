@@ -476,7 +476,7 @@ describe("archive overview and confirmations", () => {
   it("uses the loaded NPM local match and warns even when a certificate has expired", () => {
     const connection = { id: "local", name: "Gateway" } as NpmConnection;
     const snapshot: NpmSnapshot = {
-      version: "2.0.0", fetchedAt: now, truncated: false,
+      version: { major: 2, minor: 0, revision: 0 }, fetchedAt: now, truncated: false,
       permissions: { admin: true, certificates: "manage", proxyHosts: "manage", visibility: "all", proxyHostIds: [] },
       proxyHosts: [],
       certificates: [{

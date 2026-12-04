@@ -1,5 +1,5 @@
 use super::{
-    Level, NpmWriteResult, OperationCancellation,
+    Level, NpmVersion, NpmWriteResult, OperationCancellation,
     client::{Authenticated, CERTIFICATES, Call, Payload},
 };
 use crate::{
@@ -43,9 +43,9 @@ enum UploadTarget {
 #[serde(rename_all = "camelCase")]
 pub struct LetsEncryptInput {
     domains: Vec<String>,
-    email: String,
+    email: Option<String>,
     agree: bool,
-    key_type: KeyType,
+    key_type: Option<KeyType>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -128,7 +128,9 @@ impl Operation {
             Self::Fetch => unreachable!(),
             Self::Upload(input) => upload(auth, store.as_deref(), input, cancellation).await?,
             Self::CreateLetsEncrypt(input) => {
-                auth.create(create_letsencrypt_call(&input)?).await?;
+                let version = auth.version().await?;
+                auth.create(create_letsencrypt_call(&input, &version)?)
+                    .await?;
             }
             Self::Renew(input) => {
                 let id = input.certificate_id;
@@ -202,34 +204,39 @@ impl LetsEncryptInput {
         if !self.agree {
             return Err(ui_err("NPM_AGREEMENT_REQUIRED").into());
         }
-        if self.email.len() > 254
-            || self
-                .email
-                .chars()
-                .any(|ch| ch.is_whitespace() || ch.is_control())
-            || !self
-                .email
-                .split_once('@')
-                .is_some_and(|(local, domain)| !local.is_empty() && dns_valid(domain, false))
-        {
-            return Err(ui_err("NPM_INVALID_EMAIL").into());
-        }
         Ok(())
+    }
+
+    fn legacy_email(&self) -> Result<&str, String> {
+        self.email
+            .as_deref()
+            .filter(|email| {
+                email.len() <= 254
+                    && !email
+                        .chars()
+                        .any(|ch| ch.is_whitespace() || ch.is_control())
+                    && email.split_once('@').is_some_and(|(local, domain)| {
+                        !local.is_empty() && dns_valid(domain, false)
+                    })
+            })
+            .ok_or_else(|| ui_err("NPM_INVALID_EMAIL").into())
     }
 }
 
-fn create_letsencrypt_call(input: &LetsEncryptInput) -> Result<Call, String> {
+fn create_letsencrypt_call(input: &LetsEncryptInput, version: &NpmVersion) -> Result<Call, String> {
+    let mut meta = json!({"dns_challenge": false});
+    if !version.at_least(2, 13) {
+        meta["letsencrypt_email"] = json!(input.legacy_email()?);
+        meta["letsencrypt_agree"] = json!(true);
+    } else if version.at_least(2, 14) {
+        meta["key_type"] = json!(input.key_type.as_ref().unwrap_or(&KeyType::Ecdsa));
+    }
     Call::new(Method::POST, CERTIFICATES)
         .letsencrypt()
         .json(&json!({
             "provider": "letsencrypt",
             "domain_names": input.domains,
-            "meta": {
-                "letsencrypt_email": input.email,
-                "letsencrypt_agree": true,
-                "dns_challenge": false,
-                "key_type": input.key_type,
-            }
+            "meta": meta,
         }))
 }
 
@@ -391,9 +398,9 @@ mod tests {
     fn input(domain: &str, email: &str, agree: bool) -> LetsEncryptInput {
         LetsEncryptInput {
             domains: vec![domain.into()],
-            email: email.into(),
+            email: Some(email.into()),
             agree,
-            key_type: KeyType::Ecdsa,
+            key_type: Some(KeyType::Ecdsa),
         }
     }
 
@@ -424,7 +431,7 @@ mod tests {
         }
         assert!(
             input("example.test", "bad@@example.test", true)
-                .validate()
+                .legacy_email()
                 .is_err()
         );
         assert!(
@@ -440,9 +447,16 @@ mod tests {
     fn selects_timeouts_per_call() {
         let long = Duration::from_secs(900);
         assert_eq!(
-            create_letsencrypt_call(&input("example.test", "me@example.test", true))
-                .unwrap()
-                .timeout(),
+            create_letsencrypt_call(
+                &input("example.test", "me@example.test", true),
+                &NpmVersion {
+                    major: 2,
+                    minor: 17,
+                    revision: 1
+                },
+            )
+            .unwrap()
+            .timeout(),
             long
         );
         assert_eq!(renew_call(4).timeout(), long);

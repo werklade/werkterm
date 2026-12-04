@@ -203,10 +203,23 @@ struct NpmHostSummary {
     editable: bool,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+struct NpmVersion {
+    major: u32,
+    minor: u32,
+    revision: u32,
+}
+
+impl NpmVersion {
+    fn at_least(&self, major: u32, minor: u32) -> bool {
+        (self.major, self.minor) >= (major, minor)
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NpmSnapshot {
-    version: String,
+    version: NpmVersion,
     fetched_at: i64,
     certificates: Vec<NpmCertificate>,
     truncated: bool,

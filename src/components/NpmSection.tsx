@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { tp, useT } from "../i18n";
 import { errorText } from "../lib/backendError";
 import { formatDate, formatDateTime } from "../lib/certs";
-import { canManageNpmCertificates, formatFingerprint, npmErrorKind, npmFetch, npmState, type NpmCertificate, type NpmConnection, type NpmPromptChannel, type NpmSnapshot } from "../lib/npm";
+import { canManageNpmCertificates, formatFingerprint, formatNpmVersion, npmErrorKind, npmFetch, npmState, type NpmCertificate, type NpmConnection, type NpmPromptChannel, type NpmSnapshot } from "../lib/npm";
 import { Badge } from "./CertificateCard";
 import { NpmTwoFactorInput, type NpmSectionAction } from "./NpmWriteDialog";
 
@@ -123,7 +123,7 @@ export function NpmSectionView({ connection, state, query, onlyProblems, now, on
     return !search || [cert.niceName, ...cert.domainNames, ...cert.proxyHosts.flatMap(host => host.domainNames),
       cert.localMatch?.project, cert.localMatch?.folder].some(value => value?.toLowerCase().includes(search));
   }).sort((a, b) => (a.expiresOn ?? Number.MAX_SAFE_INTEGER) - (b.expiresOn ?? Number.MAX_SAFE_INTEGER));
-  const status = snapshot ? t("npm.snapshot", { time: formatDateTime(snapshot.fetchedAt), version: snapshot.version })
+  const status = snapshot ? t("npm.snapshot", { time: formatDateTime(snapshot.fetchedAt), version: formatNpmVersion(snapshot.version) })
     : state.kind === "loading" ? t("app.loading") : state.kind === "error" ? t("npm.load.error") : t("npm.load.idle");
   return <section className="cert-group npm-section">
     <div className="cert-row npm-section-head">
