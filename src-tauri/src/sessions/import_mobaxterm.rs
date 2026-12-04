@@ -190,6 +190,17 @@ pub fn parse(text: &str, bases: &ImportBases) -> Result<ImportPreview, String> {
                 );
                 continue;
             }
+            // Browser sessions carry a URL instead of a host in field 1.
+            "11" => {
+                result.skipped += 1;
+                result.warnings.push(
+                    ui_err("MOBAXTERM_BROWSER_SKIPPED")
+                        .arg("name", name.trim())
+                        .into(),
+                );
+                continue;
+            }
+            // RDP (type 4) deliberately stays generic until Werkterm supports RDP (#47).
             code => {
                 result.skipped += 1;
                 result.warnings.push(
@@ -387,6 +398,18 @@ COM3  (USB Serial Port (COM3))= #131#8%0%1009600%3%0%0%1%2%COM3  (USB Serial Por
         assert_eq!(
             parsed.warnings,
             [r#"MOBAXTERM_SERIAL_SKIPPED: {"args":{"name":"COM3  (USB Serial Port (COM3))"}}"#]
+        );
+    }
+
+    #[test]
+    fn skips_browser_sessions_with_a_named_message() {
+        let text = "[Bookmarks]\n192.0.2.36= #313#11%https://192.0.2.36/%-1%-1%%%%%%%%#MobaFont%10%0#0# #-1\n";
+        let parsed = parse(text, &bases()).unwrap();
+        assert!(parsed.candidates.is_empty());
+        assert_eq!(parsed.skipped, 1);
+        assert_eq!(
+            parsed.warnings,
+            [r#"MOBAXTERM_BROWSER_SKIPPED: {"args":{"name":"192.0.2.36"}}"#]
         );
     }
 

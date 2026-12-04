@@ -1822,6 +1822,7 @@
   "error.MOBAXTERM_FORMAT_SKIPPED": "Unbekanntes MobaXterm-Zeilenformat für {name} übersprungen",
   "error.MOBAXTERM_TYPE_SKIPPED": "MobaXterm-Sitzungstyp {type} für {name} wird nicht unterstützt und übersprungen",
   "error.MOBAXTERM_SERIAL_SKIPPED": "Serielle Sitzung {name} übersprungen (der Import übernimmt nur SSH und Telnet)",
+  "error.MOBAXTERM_BROWSER_SKIPPED": "Browser-Sitzung {name} übersprungen (der Import übernimmt nur SSH und Telnet)",
   "error.MOBAXTERM_INVALID_ENTRY": "Ungültiger MobaXterm-Eintrag übersprungen",
   "error.WINDTERM_CORRUPT": "WindTerm-Datei ist beschädigt (Zeile {line}, Spalte {column})",
   "error.WINDTERM_NO_PROFILE_PATH": "profiles.config enthält keinen Profilpfad",

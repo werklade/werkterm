@@ -1822,6 +1822,7 @@
   "error.MOBAXTERM_FORMAT_SKIPPED": "Unknown MobaXterm line format for {name} skipped",
   "error.MOBAXTERM_TYPE_SKIPPED": "MobaXterm session type {type} for {name} is not supported and was skipped",
   "error.MOBAXTERM_SERIAL_SKIPPED": "Serial session {name} skipped (the import only takes SSH and Telnet)",
+  "error.MOBAXTERM_BROWSER_SKIPPED": "Browser session {name} skipped (the import only takes SSH and Telnet)",
   "error.MOBAXTERM_INVALID_ENTRY": "Invalid MobaXterm entry skipped",
   "error.WINDTERM_CORRUPT": "WindTerm file is corrupt (line {line}, column {column})",
   "error.WINDTERM_NO_PROFILE_PATH": "profiles.config contains no profile path",
