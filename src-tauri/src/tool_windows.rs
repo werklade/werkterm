@@ -459,14 +459,39 @@ pub async fn open_tool_window(
             .lock()
             .map_err(|error| error.to_string())?
             .insert(label.clone(), (generation.clone(), None));
-        let built = WebviewWindowBuilder::new(&app, &label, url)
+        let builder = WebviewWindowBuilder::new(&app, &label, url)
             .title("Werkterm")
             .theme(main.theme().ok())
             .inner_size(960.0, 680.0)
             .min_inner_size(640.0, 480.0)
-            .incognito(true)
-            .visible(false)
-            .build();
+            .visible(false);
+        // Tool windows keep their web storage apart from the main window. WebKitGTK ties the app's
+        // custom protocol to the web context and Tauri registers it once per context, so an
+        // incognito (ephemeral) context could not load the page ("The URL can't be shown").
+        // There, each tool window gets its own data directory and with it its own context.
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+        ))]
+        let builder = match app.path().app_cache_dir() {
+            Ok(cache) => builder.data_directory(cache.join("tool-webviews").join(&label)),
+            Err(error) => {
+                remove_tool_subscription(&state, &label, &generation);
+                return Err(error.to_string());
+            }
+        };
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+        )))]
+        let builder = builder.incognito(true);
+        let built = builder.build();
         let window = match built {
             Ok(window) => window,
             Err(error) => {
