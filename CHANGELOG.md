@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.7.0] – 2026-12-04
+
 ### Added
 
 - Certificates: archive request folders and projects (moved to `_archive` in the main folder), show the archive, restore entries to their original place and delete archived entries permanently. Confirmations name keys, still valid certificates, files that may hold private keys (e.g. PFX) and NPM usage; deleting those needs an extra acknowledgement and offers an export first (issue #60).
