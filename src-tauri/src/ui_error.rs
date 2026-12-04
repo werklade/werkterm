@@ -146,6 +146,16 @@ mod tests {
     }
 
     #[test]
+    fn npm_rejection_message_round_trips_as_an_argument() {
+        let message = r#"Certificate "example.test" is in use \u{202E}"#;
+        let error = String::from(ui_err("NPM_REJECTED").arg("message", message));
+        assert_eq!(code_of(&error), Some("NPM_REJECTED"));
+        let (_, payload) = error.split_once(": ").unwrap();
+        let payload: serde_json::Value = serde_json::from_str(payload).unwrap();
+        assert_eq!(payload, serde_json::json!({"args": {"message": message}}));
+    }
+
+    #[test]
     fn extracts_codes_only_from_coded_errors() {
         assert_eq!(code_of("CONFLICT"), Some("CONFLICT"));
         assert_eq!(code_of(r#"EXISTS: {"args":{}}"#), Some("EXISTS"));

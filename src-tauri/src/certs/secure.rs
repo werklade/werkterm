@@ -109,6 +109,147 @@ pub(super) mod win {
         Ok(())
     }
 
+    /// Deletes the opened entry, clearing read-only on legacy filesystems if needed.
+    pub(in super::super) fn delete_entry(path: &Path, directory: bool) -> io::Result<()> {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+            FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_READ_ATTRIBUTES,
+            FILE_WRITE_ATTRIBUTES, FileDispositionInfoEx, SetFileInformationByHandle,
+        };
+        // IGNORE_READONLY_ATTRIBUTE also needs FILE_WRITE_ATTRIBUTES on the handle (MS-FSA).
+        let file = open_delete_entry(
+            path,
+            directory,
+            DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+        )?;
+        // BACKUP_SEMANTICS opens files too: check the type of the entry actually opened, so a
+        // folder swapped for a file (or the reverse) is refused instead of deleted.
+        // The attribute, not is_dir(): a junction opened as a reparse point reports a symlink.
+        if (file.metadata()?.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0) != directory {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let info = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_DELETE
+                | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+                | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        };
+        // SAFETY: the handle and the correctly sized disposition structure are live.
+        if unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfoEx,
+                (&info as *const FILE_DISPOSITION_INFO_EX).cast(),
+                size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+            )
+        } == 0
+        {
+            let error = io::Error::last_os_error();
+            if !legacy_delete_required(&error) {
+                return Err(error);
+            }
+            drop(file);
+            return delete_entry_legacy(path, directory);
+        }
+        Ok(())
+    }
+
+    pub(super) fn legacy_delete_required(error: &io::Error) -> bool {
+        use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED};
+        error.raw_os_error().is_some_and(|code| {
+            code == ERROR_INVALID_PARAMETER as i32 || code == ERROR_NOT_SUPPORTED as i32
+        })
+    }
+
+    fn open_delete_entry(path: &Path, directory: bool, access: u32) -> io::Result<std::fs::File> {
+        use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let mut flags = FILE_FLAG_OPEN_REPARSE_POINT;
+        if directory {
+            flags |= FILE_FLAG_BACKUP_SEMANTICS;
+        }
+        OpenOptions::new()
+            .access_mode(access)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(flags)
+            .open(path)
+    }
+
+    pub(super) fn delete_entry_legacy(path: &Path, directory: bool) -> io::Result<()> {
+        use std::fs;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+            FILE_BASIC_INFO, FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES, FileBasicInfo,
+            GetFileInformationByHandleEx, SetFileInformationByHandle,
+        };
+        let file = open_delete_entry(
+            path,
+            directory,
+            FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+        )?;
+        let mut info = FILE_BASIC_INFO::default();
+        let size = size_of::<FILE_BASIC_INFO>() as u32;
+        // SAFETY: the live file handle and buffer match the FileBasicInfo class.
+        if unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileBasicInfo,
+                (&mut info as *mut FILE_BASIC_INFO).cast(),
+                size,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let original = info.FileAttributes;
+        let set_attributes = |attributes: u32| {
+            let info = FILE_BASIC_INFO {
+                FileAttributes: attributes,
+                ..Default::default()
+            };
+            // SAFETY: this updates attributes on the entry opened without following links.
+            unsafe {
+                SetFileInformationByHandle(
+                    file.as_raw_handle(),
+                    FileBasicInfo,
+                    (&info as *const FILE_BASIC_INFO).cast(),
+                    size,
+                )
+            }
+        };
+        let cleared = original & FILE_ATTRIBUTE_READONLY != 0;
+        if cleared {
+            let attributes = original & !FILE_ATTRIBUTE_READONLY;
+            let attributes = if attributes == 0 {
+                FILE_ATTRIBUTE_NORMAL
+            } else {
+                attributes
+            };
+            if set_attributes(attributes) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        // RemoveDirectoryW and DeleteFileW remove links themselves. The handle shares delete
+        // access, so it stays open to restore read-only if the removal fails (e.g. not empty).
+        let result = if directory {
+            fs::remove_dir(path)
+        } else {
+            fs::remove_file(path)
+        };
+        if result.is_err() && cleared {
+            set_attributes(original);
+        }
+        drop(file);
+        result
+    }
+
     /// NUL-terminated wide path for Win32 calls without the MAX_PATH limit: made absolute
     /// and normalised (separators, `.` and `..`), then prefixed with `\\?\` (UNC paths with
     /// `\\?\UNC\`) unless it already has a device prefix.
@@ -368,6 +509,51 @@ pub(super) mod tests {
             );
         }
         assert!(restrict_error(io::Error::from_raw_os_error(5)).starts_with("CERT_FAILED"));
+    }
+
+    #[test]
+    fn legacy_delete_clears_read_only_and_only_retries_unsupported_errors() {
+        for code in [50, 87] {
+            assert!(win::legacy_delete_required(&io::Error::from_raw_os_error(
+                code
+            )));
+        }
+        assert!(!win::legacy_delete_required(&io::Error::from_raw_os_error(
+            5
+        )));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("readonly.key");
+        fs::write(&path, b"key").unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+        win::delete_entry_legacy(&path, false).unwrap();
+        assert!(!path.exists());
+
+        let empty = temp.path().join("empty");
+        let full = temp.path().join("full");
+        for dir in [&empty, &full] {
+            fs::create_dir(dir).unwrap();
+        }
+        fs::write(full.join("keep.txt"), b"keep").unwrap();
+        for dir in [&empty, &full] {
+            let mut permissions = fs::metadata(dir).unwrap().permissions();
+            permissions.set_readonly(true);
+            fs::set_permissions(dir, permissions).unwrap();
+        }
+        win::delete_entry_legacy(&empty, true).unwrap();
+        assert!(!empty.exists());
+        let error = win::delete_entry_legacy(&full, true).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(145)); // ERROR_DIR_NOT_EMPTY
+        assert!(full.join("keep.txt").exists());
+        let mut permissions = fs::metadata(&full).unwrap().permissions();
+        assert!(
+            permissions.readonly(),
+            "read-only must be restored after a failed removal"
+        );
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&full, permissions).unwrap();
     }
 
     #[test]

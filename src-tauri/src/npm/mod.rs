@@ -3,6 +3,8 @@ mod client;
 #[cfg(test)]
 mod tests;
 mod transport;
+mod write;
+pub use write::{AssignInput, CertificateInput, LetsEncryptInput, UploadInput};
 
 use crate::{
     commands::{PendingPrompts, SshPrompt, TauriPrompter},
@@ -14,7 +16,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     hash::RandomState,
-    sync::{Arc, Mutex as MapMutex},
+    sync::{
+        Arc, Mutex as MapMutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tauri::{Manager, State, ipc::Channel};
 use tokio::{
@@ -156,13 +161,86 @@ impl NpmConnection {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Level {
+    View,
+    Manage,
+    #[default]
+    #[serde(other)]
+    Hidden,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Visibility {
+    All,
+    #[default]
+    #[serde(other)]
+    User,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NpmPermissions {
+    admin: bool,
+    certificates: Level,
+    proxy_hosts: Level,
+    visibility: Visibility,
+    proxy_host_ids: Vec<i64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NpmHostSummary {
+    id: i64,
+    domain_names: Vec<String>,
+    enabled: bool,
+    certificate_id: i64,
+    ssl_forced: bool,
+    http2: bool,
+    hsts: bool,
+    editable: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct NpmVersion {
+    major: u32,
+    minor: u32,
+    revision: u32,
+}
+
+impl NpmVersion {
+    fn at_least(&self, major: u32, minor: u32) -> bool {
+        (self.major, self.minor) >= (major, minor)
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NpmSnapshot {
-    version: String,
+    version: NpmVersion,
     fetched_at: i64,
     certificates: Vec<NpmCertificate>,
     truncated: bool,
+    permissions: NpmPermissions,
+    proxy_hosts: Vec<NpmHostSummary>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NpmWriteResult {
+    snapshot: Option<NpmSnapshot>,
+    refresh_error: Option<String>,
+}
+
+impl NpmWriteResult {
+    fn into_snapshot(self) -> Result<NpmSnapshot, String> {
+        self.snapshot.ok_or_else(|| {
+            self.refresh_error
+                .expect("a refresh without a snapshot has an error")
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -288,80 +366,125 @@ impl NpmManager {
         }
     }
 
-    async fn disconnect_all(&self) {
+    fn cancel_all(&self) -> impl Future<Output = ()> + use<> {
         let slots = std::mem::take(&mut *self.slots.lock().unwrap());
         for slot in slots.values() {
             slot.cancel.send_replace(true);
         }
-        for slot in slots.into_values() {
-            *slot.state.lock().await = Cached::default();
+        async move {
+            for slot in slots.into_values() {
+                *slot.state.lock().await = Cached::default();
+            }
         }
+    }
+
+    async fn disconnect_all(&self) {
+        self.cancel_all().await;
+    }
+
+    pub(crate) fn close_tool_window(&self) {
+        tauri::async_runtime::spawn(self.cancel_all());
     }
 }
 
+struct OperationCancellation {
+    signal: watch::Receiver<bool>,
+    finishing_write: AtomicBool,
+}
+
 impl Slot {
-    async fn fetch<F: std::future::Future<Output = Result<Zeroizing<String>, String>>>(
+    async fn run<T>(
         self: &Arc<Self>,
         manager: &NpmManager,
-        ssh_context: Option<(tauri::AppHandle, Channel<SshPrompt>)>,
+        ssh_context: Option<(tauri::WebviewWindow, Channel<SshPrompt>)>,
         connection: NpmConnection,
-        code: Option<Zeroizing<String>>,
-        store_base_dir: Option<String>,
-        password: impl Fn() -> F,
-    ) -> Result<NpmSnapshot, String> {
+        operation: impl AsyncFnOnce(
+            &Client<'_>,
+            &mut Option<Token>,
+            &OperationCancellation,
+        ) -> Result<T, String>,
+    ) -> Result<T, String> {
         let mut cancel = self.cancel.subscribe();
+        let cancellation = OperationCancellation {
+            signal: cancel.clone(),
+            finishing_write: AtomicBool::new(false),
+        };
+        let run = async {
+            let mut state = self.state.lock().await;
+            if state
+                .endpoint
+                .as_ref()
+                .is_none_or(|old| !connection.same_endpoint(old))
+            {
+                *state = Cached::default();
+                state.endpoint = Some(connection.clone());
+            }
+            if connection.transport == Transport::Ssh {
+                let (window, on_prompt) =
+                    ssh_context.ok_or_else(|| ui_err("NPM_SESSION_MISSING"))?;
+                let owner = match window.label() {
+                    "main" => "main",
+                    "tool-certificates" => "tool-certificates",
+                    _ => return Err("Unavailable NPM prompt owner".into()),
+                };
+                let app = window.app_handle();
+                let sessions = sessions_list(app.clone()).await;
+                let route = sessions
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|sessions| Route::lookup(connection.session_id.as_deref(), sessions));
+                let route = match route {
+                    Ok(route) => route,
+                    Err(error) => {
+                        *state = Cached::default();
+                        return Err(error);
+                    }
+                };
+                let fingerprint = route.fingerprint(&manager.session_hasher);
+                if state.session_fingerprint != Some(fingerprint) {
+                    state.ssh = None;
+                    state.token = None;
+                    state.session_fingerprint = Some(fingerprint);
+                }
+                if state.ssh.as_ref().is_some_and(|ssh| {
+                    ssh.transport.is_closed() || ssh.deadline.remaining(Instant::now()).is_zero()
+                }) {
+                    state.ssh = None;
+                }
+                if state.ssh.is_none() {
+                    let pending = app.state::<Arc<PendingPrompts>>().inner().clone();
+                    let prompter = Arc::new(TauriPrompter {
+                        closed: Some(app.clone()),
+                        owner,
+                        connect_token: u32::MAX,
+                        pending,
+                        send: Arc::new(move |prompt| on_prompt.send(prompt).is_ok()),
+                    });
+                    let transport = route.connect(prompter, self.cancel.subscribe()).await?;
+                    state.ssh = Some(CachedSsh::new(transport, self));
+                }
+            }
+            let Cached { ssh, token, .. } = &mut *state;
+            let client = Client {
+                connection: &connection,
+                ssh: ssh.as_ref().map(|ssh| &ssh.transport),
+            };
+            let result = operation(&client, token, &cancellation).await;
+            if let Some(ssh) = ssh {
+                ssh.deadline = IdleDeadline::after_use(Instant::now());
+            }
+            result
+        };
+        tokio::pin!(run);
         tokio::select! {
             biased;
-            _ = cancel.wait_for(|cancelled| *cancelled) => Err(ui_err("NPM_DISCONNECTED").into()),
-            result = async {
-                let mut state = self.state.lock().await;
-                if state.endpoint.as_ref().is_none_or(|old| !connection.same_endpoint(old)) {
-                    *state = Cached::default();
-                    state.endpoint = Some(connection.clone());
+            () = async { drop(cancel.wait_for(|cancelled| *cancelled).await) } => {
+                if cancellation.finishing_write.load(Ordering::Relaxed) {
+                    return run.await;
                 }
-                if connection.transport == Transport::Ssh {
-                    let (app, on_prompt) = ssh_context.ok_or_else(|| ui_err("NPM_SESSION_MISSING"))?;
-                    let sessions = sessions_list(app.clone()).await;
-                    let route = sessions.as_ref().map_err(Clone::clone)
-                        .and_then(|sessions| Route::lookup(connection.session_id.as_deref(), sessions));
-                    let route = match route {
-                        Ok(route) => route,
-                        Err(error) => {
-                            *state = Cached::default();
-                            return Err(error);
-                        }
-                    };
-                    let fingerprint = route.fingerprint(&manager.session_hasher);
-                    if state.session_fingerprint != Some(fingerprint) {
-                        state.ssh = None;
-                        state.token = None;
-                        state.session_fingerprint = Some(fingerprint);
-                    }
-                    if state.ssh.as_ref().is_some_and(|ssh| {
-                        ssh.transport.is_closed() || ssh.deadline.remaining(Instant::now()).is_zero()
-                    }) {
-                        state.ssh = None;
-                    }
-                    if state.ssh.is_none() {
-                        let pending = app.state::<Arc<PendingPrompts>>().inner().clone();
-                        let prompter = Arc::new(TauriPrompter {
-                            closed: Some(app),
-                            connect_token: u32::MAX,
-                            pending,
-                            send: Arc::new(move |prompt| on_prompt.send(prompt).is_ok()),
-                        });
-                        let transport = route.connect(prompter, self.cancel.subscribe()).await?;
-                        state.ssh = Some(CachedSsh::new(transport, self));
-                    }
-                }
-                let Cached { ssh, token, .. } = &mut *state;
-                let client = Client { connection: &connection, ssh: ssh.as_ref().map(|ssh| &ssh.transport) };
-                let result = client.fetch(token, code, store_base_dir, password).await;
-                if let Some(ssh) = ssh {
-                    ssh.deadline = IdleDeadline::after_use(Instant::now());
-                }
-                result
-            } => result,
+                Err(ui_err("NPM_DISCONNECTED").into())
+            }
+            result = &mut run => result,
         }
     }
 }
@@ -369,27 +492,51 @@ impl Slot {
 #[tauri::command]
 pub async fn npm_fetch(
     state: State<'_, NpmManager>,
-    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     on_prompt: Channel<SshPrompt>,
     connection: NpmConnection,
     two_factor_code: Option<String>,
     store_base_dir: Option<String>,
 ) -> Result<NpmSnapshot, String> {
+    run_command(
+        &state,
+        window,
+        on_prompt,
+        connection,
+        two_factor_code,
+        store_base_dir,
+        write::Operation::Fetch,
+    )
+    .await?
+    .into_snapshot()
+}
+
+async fn run_command(
+    state: &NpmManager,
+    window: tauri::WebviewWindow,
+    on_prompt: Channel<SshPrompt>,
+    connection: NpmConnection,
+    two_factor_code: Option<String>,
+    store_base_dir: Option<String>,
+    operation: write::Operation,
+) -> Result<NpmWriteResult, String> {
     let code = two_factor_code.map(Zeroizing::new);
     connection.validate()?;
+    operation.validate()?;
     let account = format!("npm:{}", connection.id);
     state
         .slot(&connection.id)
-        .fetch(
-            &state,
-            Some((app, on_prompt)),
+        .run(
+            state,
+            Some((window, on_prompt)),
             connection,
-            code,
-            store_base_dir,
-            || async {
-                crate::secrets::get_zeroizing_password(account.clone())
-                    .await?
-                    .ok_or_else(|| ui_err("NPM_PASSWORD_MISSING").into())
+            async move |client, token, cancellation| {
+                let mut auth = client.authenticated(token, code, || async {
+                    crate::secrets::get_zeroizing_password(account.clone())
+                        .await?
+                        .ok_or_else(|| ui_err("NPM_PASSWORD_MISSING").into())
+                });
+                operation.run(&mut auth, store_base_dir, cancellation).await
             },
         )
         .await
@@ -464,4 +611,114 @@ pub async fn npm_delete_password(state: State<'_, NpmManager>, id: String) -> Re
     crate::secrets::delete_password(account).await?;
     state.disconnect(&id).await;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn npm_upload_certificate(
+    state: State<'_, NpmManager>,
+    window: tauri::WebviewWindow,
+    on_prompt: Channel<SshPrompt>,
+    connection: NpmConnection,
+    two_factor_code: Option<String>,
+    store_base_dir: Option<String>,
+    input: UploadInput,
+) -> Result<NpmWriteResult, String> {
+    run_command(
+        &state,
+        window,
+        on_prompt,
+        connection,
+        two_factor_code,
+        store_base_dir,
+        write::Operation::Upload(input),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn npm_create_letsencrypt(
+    state: State<'_, NpmManager>,
+    window: tauri::WebviewWindow,
+    on_prompt: Channel<SshPrompt>,
+    connection: NpmConnection,
+    two_factor_code: Option<String>,
+    store_base_dir: Option<String>,
+    input: LetsEncryptInput,
+) -> Result<NpmWriteResult, String> {
+    run_command(
+        &state,
+        window,
+        on_prompt,
+        connection,
+        two_factor_code,
+        store_base_dir,
+        write::Operation::CreateLetsEncrypt(input),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn npm_renew_certificate(
+    state: State<'_, NpmManager>,
+    window: tauri::WebviewWindow,
+    on_prompt: Channel<SshPrompt>,
+    connection: NpmConnection,
+    two_factor_code: Option<String>,
+    store_base_dir: Option<String>,
+    input: CertificateInput,
+) -> Result<NpmWriteResult, String> {
+    run_command(
+        &state,
+        window,
+        on_prompt,
+        connection,
+        two_factor_code,
+        store_base_dir,
+        write::Operation::Renew(input),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn npm_delete_certificate(
+    state: State<'_, NpmManager>,
+    window: tauri::WebviewWindow,
+    on_prompt: Channel<SshPrompt>,
+    connection: NpmConnection,
+    two_factor_code: Option<String>,
+    store_base_dir: Option<String>,
+    input: CertificateInput,
+) -> Result<NpmWriteResult, String> {
+    run_command(
+        &state,
+        window,
+        on_prompt,
+        connection,
+        two_factor_code,
+        store_base_dir,
+        write::Operation::Delete(input),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn npm_assign_certificate(
+    state: State<'_, NpmManager>,
+    window: tauri::WebviewWindow,
+    on_prompt: Channel<SshPrompt>,
+    connection: NpmConnection,
+    two_factor_code: Option<String>,
+    store_base_dir: Option<String>,
+    input: AssignInput,
+) -> Result<NpmWriteResult, String> {
+    run_command(
+        &state,
+        window,
+        on_prompt,
+        connection,
+        two_factor_code,
+        store_base_dir,
+        write::Operation::Assign(input),
+    )
+    .await
 }

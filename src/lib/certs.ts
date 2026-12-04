@@ -253,7 +253,7 @@ export interface StoreCsr { file: string; names: string[]; keyDescription: strin
 export interface StoreKey { file: string; encrypted: boolean }
 export interface StoreCertificate {
   file: string; subject: string; issuer: string; notAfter: number; notBefore: number; names: string[];
-  selfSigned: SelfSigned; matchesRequest: boolean | null;
+  selfSigned: SelfSigned; matchesRequest: boolean | null; sha256?: string;
 }
 export interface StoreEntry {
   folderName: string; path: string; domain: string; created: string | null;
@@ -262,8 +262,34 @@ export interface StoreEntry {
   csr: StoreCsr | null; key: StoreKey | null; certificate: StoreCertificate | null; errors: { file: string; code: string }[];
 }
 export interface StoreList { entries: StoreEntry[]; truncated: boolean; projects: string[] }
+export interface StoreArchiveList extends StoreList { archived: true; root: string | null }
 
 export const listStore = (baseDir: string) => invoke<StoreList>("cert_store_list", { baseDir });
+export interface StoreRemoveInfo {
+  requests: number;
+  keys: number;
+  certificates: number;
+  unknown: number;
+  validCertificates: { folder: string; notAfter: number; sha256: string }[];
+}
+
+export const archiveStoreFolder = (baseDir: string, path: string) => invoke<string>("cert_store_archive", { baseDir, path });
+export const listStoreArchive = (baseDir: string) => invoke<StoreArchiveList>("cert_store_archive_list", { baseDir });
+export const restoreStoreFolder = (baseDir: string, path: string) => invoke<string>("cert_store_restore", { baseDir, path });
+export const deleteArchivedStoreFolder = (baseDir: string, path: string) => invoke<void>("cert_store_delete_archived", { baseDir, path });
+export const storeRemoveInfo = (baseDir: string, path: string) => invoke<StoreRemoveInfo>("cert_store_remove_info", { baseDir, path });
+
+export function archiveErrorText(reason: unknown): string {
+  const error = parseBackendError(reason);
+  if (error?.code === "CERT_INVALID_INPUT") {
+    if (error.detail === "base_dir") return t("cert.req.error.baseDir");
+    if (error.detail === "too_large") return t("cert.archive.error.tooLarge");
+    if (error.detail === "folder_exhausted") return t("cert.archive.error.folderExhausted");
+    if (error.detail === "folder") return t("cert.archive.error.folder");
+  }
+  return projectErrorText(reason, "move");
+}
+
 /** Names of the project folders only (cheap; for the request form). Names are compared exactly, case-sensitively. */
 export const listProjects = (baseDir: string) => invoke<string[]>("cert_store_projects", { baseDir });
 /** Creates a project folder in the main folder and returns its absolute path. */
@@ -278,6 +304,7 @@ export function projectErrorText(reason: unknown, context: "create" | "move"): s
   const error = parseBackendError(reason);
   if (error?.code === "EXISTS") return t(context === "move" ? "cert.project.error.moveExists" : "cert.project.error.exists");
   if (error?.code === "CERT_INVALID_INPUT") {
+    if (error.detail === "reserved") return t("cert.project.error.reserved");
     if (error.detail === "same_place") return t("cert.project.error.samePlace");
     if (error.detail === "project") return t("cert.project.error.invalid");
     if (error.detail === "project_missing") return t("cert.project.error.missing");

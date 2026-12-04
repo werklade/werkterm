@@ -102,7 +102,7 @@ dialog select:disabled, dialog option:disabled {
 }
 
 .password-field { position: relative; display: flex; align-items: center; }
-.ssh-dialog .password-field input { width: 100%; padding-right: 40px; }
+:is(.ssh-dialog, .tool-page) .password-field input { width: 100%; padding-right: 40px; }
 .password-field .password-toggle {
   position: absolute; right: 3px; width: 32px; height: 28px;
   display: grid; place-items: center; padding: 4px;

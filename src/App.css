@@ -93,11 +93,11 @@ input::placeholder { color: var(--fg-muted); }
   padding: 24px;
 }
 .ssh-dialog::backdrop { background: var(--bg-app); opacity: 0.75; }
-.ssh-dialog h2 { margin-top: 0; font-size: 18px; overflow-wrap: anywhere; }
-.ssh-dialog input:not([type="checkbox"]):not([type="radio"]) { width: 100%; }
+:is(.ssh-dialog, .tool-page) h2 { margin-top: 0; font-size: 18px; overflow-wrap: anywhere; }
+:is(.ssh-dialog, .tool-page) input:not([type="checkbox"]):not([type="radio"]) { width: 100%; }
 /* Checkboxes and radios sit left of their text on the same line. */
-.ssh-dialog label:has(> input[type="checkbox"]), .ssh-dialog label:has(> input[type="radio"]) { display: flex; align-items: center; gap: 8px; margin: 6px 0; cursor: pointer; }
-.ssh-dialog label > input[type="checkbox"], .ssh-dialog label > input[type="radio"] { flex: none; width: 16px; height: 16px; margin: 0; }
+:is(.ssh-dialog, .tool-page) label:has(> input[type="checkbox"]), :is(.ssh-dialog, .tool-page) label:has(> input[type="radio"]) { display: flex; align-items: center; gap: 8px; margin: 6px 0; cursor: pointer; }
+:is(.ssh-dialog, .tool-page) label > input[type="checkbox"], :is(.ssh-dialog, .tool-page) label > input[type="radio"] { flex: none; width: 16px; height: 16px; margin: 0; }
 .dialog-button { border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 6px 10px; background: var(--bg-toolbar); white-space: nowrap; }
 .dialog-button:hover:not(:disabled) { background: var(--bg-hover); }
 .diff-dialog { width: min(560px, calc(100vw - 32px)); box-sizing: border-box; }
@@ -233,7 +233,21 @@ input::placeholder { color: var(--fg-muted); }
 .split-divider-x { top: 0; bottom: 0; width: 6px; transform: translateX(-3px); cursor: col-resize; }
 .split-divider-y { left: 0; right: 0; height: 6px; transform: translateY(-3px); cursor: row-resize; }
 .split-divider:focus-visible { outline: 2px solid var(--accent); }
-.tool-dialog { width: min(900px, 92vw); max-height: 90vh; }
+.tool-tabpanel, .tool-window { height: 100%; }
+.tool-window { display: flex; flex-direction: column; }
+.tool-window-error { margin: 0; padding: 8px 12px; color: var(--danger); }
+.tool-page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.tool-page-header button { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px; }
+.tool-page {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  padding: clamp(12px, 2vw, 24px);
+  color: var(--fg-primary);
+  background: var(--bg-content);
+}
+.tool-page .tool-table-scroll { max-height: none; }
+.tool-page .tool-controls > label { display: flex; align-items: center; gap: 8px; }
 .tool-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
 .tool-controls > input { flex: 1; min-width: 180px; }
 .tool-table-scroll { overflow: auto; max-height: 55vh; }

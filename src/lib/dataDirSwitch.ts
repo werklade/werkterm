@@ -18,12 +18,18 @@ export interface SwitchSteps {
  * restart. A rejection before setDataDir propagates (nothing was switched, everything stays writable); after it
  * the lock is set and a failing restart is only reported.
  */
-export async function runSwitch(steps: SwitchSteps): Promise<void> {
+export async function runSwitch(steps: SwitchSteps): Promise<boolean> {
   await steps.flushSettings();
   await steps.stopTunnels();
   await steps.saveLastTabs();
   await steps.stopLogs();
   await steps.setDataDir();
   steps.lock();
-  try { await steps.restart(); } catch (reason) { steps.onRestartFailed(errorText(reason)); }
+  try {
+    await steps.restart();
+    return true;
+  } catch (reason) {
+    steps.onRestartFailed(errorText(reason));
+    return false;
+  }
 }

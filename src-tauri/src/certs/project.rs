@@ -17,6 +17,9 @@ const MAX_NAME_CHARS: usize = 64;
 /// so a folder created under Linux stays usable under Windows.
 pub(super) fn validate_project_name(name: &str) -> Result<&str, String> {
     let name = name.trim();
+    if super::archive::is_archive_name(name.as_ref()) {
+        return Err(invalid("reserved").into());
+    }
     let count = name.chars().count();
     let forbidden = |ch: char| {
         ch.is_control()
@@ -95,6 +98,11 @@ fn create_project(base_dir: &str, name: &str) -> Result<PathBuf, String> {
         return Err(exists_error(existing, io::ErrorKind::AlreadyExists.into()));
     }
     let path = base.join(name);
+    create_secure_dir(&path)?;
+    Ok(path)
+}
+
+pub(super) fn create_secure_dir(path: &Path) -> Result<(), String> {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -102,18 +110,18 @@ fn create_project(base_dir: &str, name: &str) -> Result<PathBuf, String> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    match builder.create(&path) {
+    match builder.create(path) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            return Err(exists_error(&path, error));
+            return Err(exists_error(path, error));
         }
         Err(error) => return Err(file_error(error)),
     }
-    if let Err(error) = secure_folder(&path) {
-        let _ = fs::remove_dir(&path);
+    if let Err(error) = secure_folder(path) {
+        let _ = fs::remove_dir(path);
         return Err(error);
     }
-    Ok(path)
+    Ok(())
 }
 
 /// Unix: mode 0700 regardless of the umask. Windows: an owner-only DACL that request
@@ -171,6 +179,16 @@ fn request_parent(base: &Path, folder: &Path) -> Result<PathBuf, String> {
         return Err(bad());
     }
     let parent = folder.parent().ok_or_else(bad)?;
+    if folder
+        .strip_prefix(base)
+        .ok()
+        .and_then(|path| path.components().next())
+        .is_some_and(
+            |part| matches!(part, Component::Normal(name) if super::archive::is_archive_name(name)),
+        )
+    {
+        return Err(bad());
+    }
     // symlink_metadata: neither the folder nor its project folder may be a symlink/junction.
     if folder.file_name().is_none() || !is_real_dir(folder) {
         return Err(bad());
@@ -206,7 +224,7 @@ fn move_request(base_dir: &str, folder: &str, project: Option<&str>) -> Result<P
     Ok(target)
 }
 
-fn rename_error(target: &Path, error: io::Error) -> String {
+pub(super) fn rename_error(target: &Path, error: io::Error) -> String {
     match error.kind() {
         io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty => {
             exists_error(target, error)
@@ -233,7 +251,7 @@ pub async fn cert_store_move(
 /// Renames `from` to `to`, failing with AlreadyExists instead of replacing an existing entry
 /// (also an empty folder). Windows: a rename on one volume keeps the folder's own DACL.
 #[cfg(windows)]
-fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     use super::secure::win::wide;
     use windows_sys::Win32::{
         Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS},
@@ -259,7 +277,7 @@ fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 /// Linux: renameat2 with RENAME_NOREPLACE. Without it (old kernel, file system without
 /// support) the move is refused: check-then-rename could replace an empty folder.
 #[cfg(target_os = "linux")]
-fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let from_c = CString::new(from.as_os_str().as_bytes())?;
     let to_c = CString::new(to.as_os_str().as_bytes())?;
@@ -286,7 +304,7 @@ fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Other systems have no atomic no-replace rename here: refuse instead of check-then-rename.
 #[cfg(not(any(windows, target_os = "linux")))]
-fn rename_no_replace(_from: &Path, _to: &Path) -> io::Result<()> {
+pub(super) fn rename_no_replace(_from: &Path, _to: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 

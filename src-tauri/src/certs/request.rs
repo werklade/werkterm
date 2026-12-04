@@ -37,7 +37,7 @@ pub struct RequestInput {
     passphrase: Option<Zeroizing<String>>,
 }
 
-pub(super) fn deserialize_passphrase<'de, D: Deserializer<'de>>(
+pub(crate) fn deserialize_passphrase<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Zeroizing<String>>, D::Error> {
     Ok(Option::<String>::deserialize(deserializer)?.map(Zeroizing::new))

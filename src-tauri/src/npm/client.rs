@@ -1,5 +1,6 @@
 use super::{
-    NpmCertificate, NpmConnection, NpmSnapshot, Pem, ProxyHost,
+    Level, NpmCertificate, NpmConnection, NpmHostSummary, NpmPermissions, NpmSnapshot, NpmVersion,
+    Pem, ProxyHost, Visibility,
     transport::{self, SshTransport},
 };
 use crate::{
@@ -30,7 +31,80 @@ use zeroize::Zeroizing;
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const MAX_CERTIFICATES: usize = 2000;
 const MAX_PEM: usize = 64 * 1024;
-const CERTIFICATES: &str = "/api/nginx/certificates?expand=proxy_hosts";
+pub(super) const CERTIFICATES: &str = "/api/nginx/certificates";
+const CERTIFICATE_LIST: &str = "/api/nginx/certificates?expand=proxy_hosts";
+const PROXY_HOST_LIST: &str = "/api/nginx/proxy-hosts?expand=certificate";
+const ME: &str = "/api/users/me?expand=permissions";
+
+#[derive(Clone, Copy)]
+pub(super) enum Timeout {
+    Default,
+    LetsEncrypt,
+}
+
+impl Timeout {
+    pub(super) const fn duration(self) -> Duration {
+        match self {
+            Self::Default => Duration::from_secs(20),
+            Self::LetsEncrypt => Duration::from_secs(15 * 60),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Payload {
+    pub(super) content_type: String,
+    pub(super) bytes: Bytes,
+    pub(super) sensitive: bool,
+}
+
+impl Payload {
+    fn json(value: &impl Serialize, sensitive: bool) -> Result<Self, String> {
+        Ok(Self {
+            content_type: "application/json".into(),
+            bytes: Bytes::from_owner(encode(value)?),
+            sensitive,
+        })
+    }
+}
+
+pub(super) struct Call {
+    method: Method,
+    path: String,
+    payload: Option<Payload>,
+    timeout: Timeout,
+}
+
+impl Call {
+    pub(super) fn new(method: Method, path: impl Into<String>) -> Self {
+        Self {
+            method,
+            path: path.into(),
+            payload: None,
+            timeout: Timeout::Default,
+        }
+    }
+
+    pub(super) fn json(mut self, value: &impl Serialize) -> Result<Self, String> {
+        self.payload = Some(Payload::json(value, false)?);
+        Ok(self)
+    }
+
+    pub(super) fn with_payload(mut self, payload: Payload) -> Self {
+        self.payload = Some(payload);
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn timeout(&self) -> Duration {
+        self.timeout.duration()
+    }
+
+    pub(super) fn letsencrypt(mut self) -> Self {
+        self.timeout = Timeout::LetsEncrypt;
+        self
+    }
+}
 
 pub(super) struct Token {
     value: Zeroizing<String>,
@@ -47,10 +121,25 @@ struct Response {
     status: StatusCode,
     retry_after: Option<u64>,
     body: Zeroizing<Vec<u8>>,
+    sensitive: bool,
 }
 
 impl Response {
-    fn json<T: DeserializeOwned>(&self) -> Result<T, String> {
+    fn check(&self, token: Option<&Token>) -> Result<(), String> {
+        match self.status {
+            StatusCode::BAD_REQUEST => {
+                // Responses to login and multipart requests can echo submitted secrets.
+                let message = if self.sensitive {
+                    String::new()
+                } else {
+                    self.rejection_message(token)
+                };
+                return Err(ui_err("NPM_REJECTED").arg("message", message).into());
+            }
+            StatusCode::FORBIDDEN => return Err(ui_err("NPM_FORBIDDEN").into()),
+            StatusCode::NOT_FOUND => return Err(ui_err("NPM_NOT_FOUND").into()),
+            _ => {}
+        }
         if self.status == StatusCode::TOO_MANY_REQUESTS {
             let mut error = ui_err("NPM_RATE_LIMITED");
             if let Some(seconds) = self.retry_after {
@@ -63,6 +152,41 @@ impl Response {
                 .arg("status", self.status.as_u16().to_string())
                 .into());
         }
+        Ok(())
+    }
+
+    fn rejection_message(&self, token: Option<&Token>) -> String {
+        #[derive(Deserialize)]
+        struct Rejection {
+            error: RejectionError,
+        }
+        #[derive(Deserialize)]
+        struct RejectionError {
+            #[serde(default, deserialize_with = "secret")]
+            message: Option<Zeroizing<String>>,
+        }
+        let Some(message) = serde_json::from_slice::<Rejection>(&self.body)
+            .ok()
+            .and_then(|value| value.error.message)
+        else {
+            return String::new();
+        };
+        if message.contains("PRIVATE KEY")
+            || token.is_some_and(|token| message.contains(token.value.as_str()))
+        {
+            return String::new();
+        }
+        escape_ui(
+            &message
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(300)
+                .collect::<String>(),
+        )
+    }
+
+    fn json<T: DeserializeOwned>(&self, token: Option<&Token>) -> Result<T, String> {
+        self.check(token)?;
         serde_json::from_slice(&self.body).map_err(|_| ui_err("NPM_BAD_RESPONSE").into())
     }
 }
@@ -81,35 +205,40 @@ pub(super) struct Client<'a> {
 }
 
 impl Client<'_> {
-    async fn request(
+    async fn request(&self, call: &Call, token: Option<&Token>) -> Result<Response, String> {
+        self.request_tracked(call, token, &mut false).await
+    }
+
+    async fn request_tracked(
         &self,
-        path: &'static str,
-        body: Option<Zeroizing<Vec<u8>>>,
+        call: &Call,
         token: Option<&Token>,
+        dispatched: &mut bool,
     ) -> Result<Response, String> {
-        tokio::time::timeout(Duration::from_secs(20), self.exchange(path, body, token))
-            .await
-            .map_err(transport::unreachable)?
+        let response = tokio::time::timeout(
+            call.timeout.duration(),
+            self.exchange(call, token, dispatched),
+        )
+        .await
+        .map_err(transport::unreachable)??;
+        *dispatched = false;
+        Ok(response)
     }
 
     async fn exchange(
         &self,
-        path: &'static str,
-        body: Option<Zeroizing<Vec<u8>>>,
+        call: &Call,
         token: Option<&Token>,
+        dispatched: &mut bool,
     ) -> Result<Response, String> {
         let mut request = Request::builder()
-            .method(if body.is_some() {
-                Method::POST
-            } else {
-                Method::GET
-            })
-            .uri(path)
+            .method(&call.method)
+            .uri(&call.path)
             .header(header::HOST, self.connection.authority())
             .header(header::ACCEPT, "application/json")
             .header(header::CONNECTION, "close");
-        if body.is_some() {
-            request = request.header(header::CONTENT_TYPE, "application/json");
+        if let Some(payload) = &call.payload {
+            request = request.header(header::CONTENT_TYPE, &payload.content_type);
         }
         if let Some(token) = token {
             let bytes = Zeroizing::new(format!("Bearer {}", token.value.as_str()).into_bytes());
@@ -119,7 +248,11 @@ impl Client<'_> {
             request = request.header(header::AUTHORIZATION, value);
         }
         let request = request
-            .body(Full::new(body.map_or_else(Bytes::new, Bytes::from_owner)))
+            .body(Full::new(
+                call.payload
+                    .as_ref()
+                    .map_or_else(Bytes::new, |payload| payload.bytes.clone()),
+            ))
             .map_err(|_| ui_err("NPM_INVALID_CONNECTION"))?;
         let stream = transport::open(self.connection, self.ssh).await?;
         let (mut sender, driver) = http1::handshake(TokioIo::new(stream))
@@ -128,6 +261,7 @@ impl Client<'_> {
         let _driver = AbortOnDrop(tokio::spawn(async move {
             let _ = driver.await;
         }));
+        *dispatched = true;
         let response = sender.send_request(request).await.map_err(http_error)?;
         let (parts, mut incoming) = response.into_parts();
         let size_hint = incoming.size_hint();
@@ -169,45 +303,26 @@ impl Client<'_> {
                 .and_then(|value| value.to_str().ok())
                 .and_then(retry_after_seconds),
             body,
+            sensitive: call
+                .payload
+                .as_ref()
+                .is_some_and(|payload| payload.sensitive),
         })
     }
 
-    pub(super) async fn fetch<F: Future<Output = Result<Zeroizing<String>, String>>>(
-        &self,
-        token: &mut Option<Token>,
+    pub(super) fn authenticated<'a, F>(
+        &'a self,
+        token: &'a mut Option<Token>,
         code: Option<Zeroizing<String>>,
-        store_base_dir: Option<String>,
-        password: impl Fn() -> F,
-    ) -> Result<NpmSnapshot, String> {
-        let VersionResponse { version } = self.request("/api/", None, None).await?.json()?;
-        let used_cached_token = token.as_ref().is_some_and(Token::usable);
-        if !used_cached_token {
-            *token = None;
-            *token = Some(
-                self.login(password().await?, code.as_deref().map(String::as_str))
-                    .await?,
-            );
+        password: F,
+    ) -> Authenticated<'a, F> {
+        Authenticated {
+            client: self,
+            token,
+            code,
+            password,
+            first_request: true,
         }
-        let mut response = self.request(CERTIFICATES, None, token.as_ref()).await?;
-        if used_cached_token && response.status == StatusCode::UNAUTHORIZED {
-            *token = None;
-            *token = Some(
-                self.login(password().await?, code.as_deref().map(String::as_str))
-                    .await?,
-            );
-            response = self.request(CERTIFICATES, None, token.as_ref()).await?;
-        }
-        match response.status {
-            StatusCode::UNAUTHORIZED => {
-                *token = None;
-                return Err(ui_err("NPM_AUTH_FAILED").into());
-            }
-            StatusCode::FORBIDDEN => return Err(ui_err("NPM_FORBIDDEN").into()),
-            _ => {}
-        }
-        tokio::task::spawn_blocking(move || snapshot(response, version, store_base_dir.as_deref()))
-            .await
-            .map_err(|_| ui_err("NPM_BAD_RESPONSE"))?
     }
 
     async fn login(
@@ -225,19 +340,27 @@ impl Client<'_> {
             challenge_token: &'a str,
             code: &'a str,
         }
-        let body = encode(&Credentials {
-            identity: &self.connection.email,
-            secret: &password,
-        })?;
+        let body = Payload::json(
+            &Credentials {
+                identity: &self.connection.email,
+                secret: &password,
+            },
+            true,
+        )?;
         drop(password);
-        let response = self.request("/api/tokens", Some(body), None).await?;
+        let response = self
+            .request(
+                &Call::new(Method::POST, "/api/tokens").with_payload(body),
+                None,
+            )
+            .await?;
         if matches!(
             response.status,
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
         ) {
             return Err(ui_err("NPM_AUTH_FAILED").into());
         }
-        let login: Login = response.json()?;
+        let login: Login = response.json(None)?;
         if !login.requires_2fa {
             return login.token();
         }
@@ -246,11 +369,19 @@ impl Client<'_> {
             .filter(|value| !value.is_empty())
             .ok_or_else(|| ui_err("NPM_BAD_RESPONSE"))?;
         let code = code.ok_or_else(|| ui_err("NPM_2FA_REQUIRED"))?;
-        let body = encode(&TwoFactor {
-            challenge_token: &challenge,
-            code,
-        })?;
-        let response = self.request("/api/tokens/2fa", Some(body), None).await?;
+        let body = Payload::json(
+            &TwoFactor {
+                challenge_token: &challenge,
+                code,
+            },
+            true,
+        )?;
+        let response = self
+            .request(
+                &Call::new(Method::POST, "/api/tokens/2fa").with_payload(body),
+                None,
+            )
+            .await?;
         if matches!(
             response.status,
             StatusCode::BAD_REQUEST
@@ -260,8 +391,243 @@ impl Client<'_> {
         ) {
             return Err(ui_err("NPM_2FA_FAILED").into());
         }
-        response.json::<Login>()?.token()
+        response.json::<Login>(None)?.token()
     }
+}
+
+pub(super) struct Authenticated<'a, F> {
+    client: &'a Client<'a>,
+    token: &'a mut Option<Token>,
+    code: Option<Zeroizing<String>>,
+    password: F,
+    first_request: bool,
+}
+
+impl<F, P> Authenticated<'_, F>
+where
+    F: Fn() -> P,
+    P: Future<Output = Result<Zeroizing<String>, String>>,
+{
+    async fn login(&mut self) -> Result<(), String> {
+        *self.token = None;
+        *self.token = Some(
+            self.client
+                .login(
+                    (self.password)().await?,
+                    self.code.as_ref().map(|code| code.as_str()),
+                )
+                .await?,
+        );
+        Ok(())
+    }
+
+    async fn request(&mut self, call: &Call, dispatched: &mut bool) -> Result<Response, String> {
+        let first = std::mem::take(&mut self.first_request);
+        if !self.token.as_ref().is_some_and(|token| {
+            if first {
+                token.usable()
+            } else {
+                token.expires > now_unix()
+            }
+        }) {
+            self.login().await?;
+        }
+        let mut response = self
+            .client
+            .request_tracked(call, self.token.as_ref(), dispatched)
+            .await?;
+        if response.status == StatusCode::UNAUTHORIZED {
+            self.login().await?;
+            response = self
+                .client
+                .request_tracked(call, self.token.as_ref(), dispatched)
+                .await?;
+        }
+        if response.status == StatusCode::UNAUTHORIZED {
+            *self.token = None;
+            return Err(ui_err("NPM_AUTH_FAILED").into());
+        }
+        Ok(response)
+    }
+
+    pub(super) async fn json<T: DeserializeOwned>(&mut self, call: Call) -> Result<T, String> {
+        self.request(&call, &mut false)
+            .await?
+            .json(self.token.as_ref())
+    }
+
+    pub(super) async fn send(&mut self, call: Call) -> Result<(), String> {
+        self.request(&call, &mut false)
+            .await?
+            .check(self.token.as_ref())
+    }
+
+    async fn create_response(&mut self, call: Call) -> Result<Response, String> {
+        let mut dispatched = false;
+        let result = tokio::time::timeout(
+            call.timeout.duration(),
+            self.request(&call, &mut dispatched),
+        )
+        .await
+        .map_err(transport::unreachable)
+        .and_then(|result| result);
+        result.map_err(|error| {
+            if dispatched {
+                ui_err("NPM_WRITE_UNCERTAIN").into()
+            } else {
+                error
+            }
+        })
+    }
+
+    pub(super) async fn create(&mut self, call: Call) -> Result<(), String> {
+        self.create_response(call).await?.check(self.token.as_ref())
+    }
+
+    pub(super) async fn create_json<T: DeserializeOwned>(
+        &mut self,
+        call: Call,
+    ) -> Result<T, String> {
+        let response = self.create_response(call).await?;
+        response.check(self.token.as_ref())?;
+        serde_json::from_slice(&response.body).map_err(|_| ui_err("NPM_WRITE_UNCERTAIN").into())
+    }
+
+    pub(super) async fn me(&mut self) -> Result<User, String> {
+        self.json(Call::new(Method::GET, ME)).await
+    }
+
+    async fn certificates(&mut self) -> Result<Vec<RawCertificate>, String> {
+        self.json(Call::new(Method::GET, CERTIFICATE_LIST)).await
+    }
+
+    pub(super) async fn certificate_provider(&mut self, id: i64) -> Result<Option<String>, String> {
+        Ok(self
+            .certificates()
+            .await?
+            .into_iter()
+            .find(|cert| cert.id == id)
+            .map(|cert| cert.provider))
+    }
+
+    pub(super) async fn hosts(
+        &mut self,
+        user: &User,
+        permissions: &NpmPermissions,
+    ) -> Result<(Vec<NpmHostSummary>, bool), String> {
+        if permissions.proxy_hosts == Level::Hidden {
+            return Ok((Vec::new(), false));
+        }
+        let raw: Vec<RawHostSummary> = self.json(Call::new(Method::GET, PROXY_HOST_LIST)).await?;
+        let truncated = raw.len() > MAX_CERTIFICATES;
+        let hosts = raw
+            .into_iter()
+            .take(MAX_CERTIFICATES)
+            .map(|host| {
+                let editable = permissions.admin
+                    || (permissions.proxy_hosts == Level::Manage
+                        && (permissions.visibility == Visibility::All
+                            || host.owner_user_id == user.id
+                            || permissions.proxy_host_ids.contains(&host.host.id)));
+                NpmHostSummary {
+                    id: host.host.id,
+                    domain_names: domains(host.host.domain_names),
+                    enabled: host.host.enabled.get(),
+                    certificate_id: host.certificate_id,
+                    ssl_forced: host.host.ssl_forced.get(),
+                    http2: host.http2_support.get(),
+                    hsts: host.hsts_enabled.get(),
+                    editable,
+                }
+            })
+            .collect();
+        Ok((hosts, truncated))
+    }
+
+    pub(super) async fn version(&self) -> Result<NpmVersion, String> {
+        let VersionResponse { version } = self
+            .client
+            .request(&Call::new(Method::GET, "/api/"), None)
+            .await?
+            .json(None)?;
+        Ok(version)
+    }
+
+    pub(super) async fn fetch(&mut self, store: Option<String>) -> Result<NpmSnapshot, String> {
+        let version = self.version().await?;
+        let certificates = self.certificates().await?;
+        let user = self.me().await?;
+        let permissions = user.permissions();
+        let (proxy_hosts, hosts_truncated) = self.hosts(&user, &permissions).await?;
+        tokio::task::spawn_blocking(move || {
+            snapshot(
+                certificates,
+                version,
+                store.as_deref(),
+                permissions,
+                proxy_hosts,
+                hosts_truncated,
+            )
+        })
+        .await
+        .map_err(|_| ui_err("NPM_BAD_RESPONSE").into())
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct User {
+    id: i64,
+    roles: Vec<String>,
+    permissions: Option<RawPermissions>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawPermissions {
+    visibility: Visibility,
+    certificates: Level,
+    proxy_hosts: Level,
+    meta: Option<PermissionMeta>,
+}
+
+#[derive(Deserialize)]
+struct PermissionMeta {
+    #[serde(default)]
+    proxy_host_ids: Vec<i64>,
+}
+
+impl User {
+    pub(super) fn permissions(&self) -> NpmPermissions {
+        let admin = self.roles.iter().any(|role| role == "admin");
+        let raw = self.permissions.as_ref();
+        NpmPermissions {
+            admin,
+            certificates: if admin {
+                Level::Manage
+            } else {
+                raw.map_or(Level::Hidden, |raw| raw.certificates)
+            },
+            proxy_hosts: if admin {
+                Level::Manage
+            } else {
+                raw.map_or(Level::Hidden, |raw| raw.proxy_hosts)
+            },
+            visibility: raw.map_or(Visibility::User, |raw| raw.visibility),
+            proxy_host_ids: raw
+                .and_then(|raw| raw.meta.as_ref())
+                .map_or_else(Vec::new, |meta| meta.proxy_host_ids.clone()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RawHostSummary {
+    #[serde(flatten)]
+    host: RawProxyHost,
+    owner_user_id: i64,
+    certificate_id: i64,
+    http2_support: SqlBool,
+    hsts_enabled: SqlBool,
 }
 
 fn retry_after_seconds(value: &str) -> Option<u64> {
@@ -354,14 +720,7 @@ impl Login {
 
 #[derive(Deserialize)]
 struct VersionResponse {
-    version: Version,
-}
-
-#[derive(Deserialize)]
-struct Version {
-    major: u32,
-    minor: u32,
-    revision: u32,
+    version: NpmVersion,
 }
 
 #[derive(Deserialize)]
@@ -455,13 +814,15 @@ fn parse_pem(pem: &str, now: i64) -> Result<Pem, String> {
 }
 
 fn snapshot(
-    response: Response,
-    version: Version,
+    raw: Vec<RawCertificate>,
+    version: NpmVersion,
     store: Option<&str>,
-) -> Result<NpmSnapshot, String> {
-    let raw: Vec<RawCertificate> = response.json()?;
+    permissions: NpmPermissions,
+    proxy_hosts: Vec<NpmHostSummary>,
+    hosts_truncated: bool,
+) -> NpmSnapshot {
     let now = now_unix();
-    let truncated = raw.len() > MAX_CERTIFICATES;
+    let truncated = raw.len() > MAX_CERTIFICATES || hosts_truncated;
     let date_format =
         format_description::parse_borrowed::<2>("[year]-[month]-[day] [hour]:[minute]:[second]")
             .expect("valid NPM date format");
@@ -528,10 +889,12 @@ fn snapshot(
                 .cloned();
         }
     }
-    Ok(NpmSnapshot {
-        version: format!("{}.{}.{}", version.major, version.minor, version.revision),
+    NpmSnapshot {
+        version,
         fetched_at: now,
         certificates,
         truncated,
-    })
+        permissions,
+        proxy_hosts,
+    }
 }

@@ -2,7 +2,7 @@ use crate::ui_error::{code_of, ui_code, ui_err};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
-    io::Write,
+    io::{self, Write},
     net::IpAddr,
     path::{Path, PathBuf},
     sync::{
@@ -11,7 +11,7 @@ use std::{
     },
     time::Duration,
 };
-use tauri::{Emitter, State};
+use tauri::{Manager, State, ipc::Channel};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -189,8 +189,34 @@ struct Running {
 pub struct TunnelManager {
     operations: tokio::sync::Mutex<()>,
     autostarted: AtomicBool,
+    status_channel: Mutex<Option<Channel<Status>>>,
     running: tokio::sync::Mutex<HashMap<String, Running>>,
 }
+#[tauri::command]
+pub fn tunnel_subscribe_status(
+    window: tauri::WebviewWindow,
+    manager: State<'_, Arc<TunnelManager>>,
+    channel: Channel<Status>,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Expected main window".into());
+    }
+    *manager
+        .status_channel
+        .lock()
+        .map_err(|error| error.to_string())? = Some(channel);
+    Ok(())
+}
+
+fn send_status(app: &tauri::AppHandle, status: &Status) {
+    let manager = app.state::<Arc<TunnelManager>>();
+    if let Ok(channel) = manager.status_channel.lock()
+        && let Some(channel) = channel.as_ref()
+    {
+        let _ = channel.send(status.clone());
+    }
+}
+
 pub(crate) struct Forward {
     pub channel: russh::Channel<russh::client::Msg>,
     pub address: String,
@@ -492,6 +518,19 @@ async fn local_connection(
         }
     }
 }
+fn bind_error(error: io::Error, port: u16) -> String {
+    match error.kind() {
+        io::ErrorKind::AddrInUse => ui_err("TUNNEL_PORT_IN_USE").arg("port", port.to_string()),
+        // Windows reports WSAEACCES for reserved or system-held ports, not for low ports.
+        #[cfg(unix)]
+        io::ErrorKind::PermissionDenied if port < 1024 => {
+            ui_err("TUNNEL_PORT_PRIVILEGED").arg("port", port.to_string())
+        }
+        _ => ui_err("TUNNEL_BIND_FAILED").detail(error),
+    }
+    .into()
+}
+
 async fn run_once(
     t: &Tunnel,
     sessions: &[crate::sessions::SavedSession],
@@ -520,15 +559,7 @@ async fn run_once(
         Some(
             TcpListener::bind((address, t.bind_port))
                 .await
-                .map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::AddrInUse {
-                        String::from(
-                            ui_err("TUNNEL_PORT_IN_USE").arg("port", t.bind_port.to_string()),
-                        )
-                    } else {
-                        String::from(ui_err("TUNNEL_BIND_FAILED").detail(e))
-                    }
-                })?,
+                .map_err(|error| bind_error(error, t.bind_port))?,
         )
     } else {
         None
@@ -615,27 +646,41 @@ async fn run_once(
     .await;
     outcome
 }
-/// No automatic reconnect after a cancellation, a host key problem or an occupied port.
+/// No automatic reconnect after a cancellation, a host key problem or a permanent bind error.
 fn is_final_error(error: &str) -> bool {
     crate::ssh::is_final_connect_error(error)
         || matches!(
             code_of(error),
-            Some("TUNNEL_PORT_IN_USE" | "TUNNEL_REMOTE_REJECTED" | "TUNNEL_LOGIN_CANCELED")
+            Some(
+                "TUNNEL_PORT_IN_USE"
+                    | "TUNNEL_PORT_PRIVILEGED"
+                    | "TUNNEL_REMOTE_REJECTED"
+                    | "TUNNEL_LOGIN_CANCELED"
+            )
         )
 }
 impl TunnelManager {
     async fn start(
         self: &Arc<Self>,
         app: tauri::AppHandle,
-        t: Tunnel,
+        id: &str,
         allow_public: bool,
+        standalone: bool,
         prompter: Arc<dyn crate::ssh::Prompter>,
     ) -> Result<(), String> {
         let _operation = self.operations.lock().await;
+        if standalone
+            && app
+                .state::<crate::tool_windows::ToolWindows>()
+                .closing
+                .load(Ordering::Acquire)
+        {
+            return Err("Windows are closing".into());
+        }
         let t = tunnels_list(app.clone())
             .await?
             .into_iter()
-            .find(|saved| saved.id == t.id)
+            .find(|saved| saved.id == id)
             .ok_or(ui_code("TUNNEL_NOT_FOUND"))?;
         if !is_loopback(&t.bind_address) && !allow_public {
             return Err(ui_err("TUNNEL_PUBLIC_CONFIRM").into());
@@ -662,7 +707,7 @@ impl TunnelManager {
             loop {
                 tokio::select! { _=event_cancel.changed()=>break, _=tick.tick()=> {
                     let mut s=state.lock().unwrap(); s.connections=stats.active.load(Ordering::Relaxed); s.bytes_in=stats.incoming.load(Ordering::Relaxed); s.bytes_out=stats.outgoing.load(Ordering::Relaxed);
-                    let _=event_app.emit("tunnel-status",s.clone());
+                    send_status(&event_app, &s);
                 } }
             }
         });
@@ -724,7 +769,7 @@ impl TunnelManager {
             s.connections = 0;
             s.bytes_in = counters.incoming.load(Ordering::Relaxed);
             s.bytes_out = counters.outgoing.load(Ordering::Relaxed);
-            let _ = app.emit("tunnel-status", s.clone());
+            send_status(&app, &s);
         });
         running.insert(
             id,
@@ -747,9 +792,7 @@ impl TunnelManager {
                 r.joined = true;
             }
             set_state(&r.status, "stopped", None);
-            let _ = r
-                .app
-                .emit("tunnel-status", r.status.lock().unwrap().clone());
+            send_status(&r.app, &r.status.lock().unwrap());
         }
     }
     /// Holds the operation lock so no tunnel can start while the caller works.
@@ -886,6 +929,7 @@ fn prompter(
     // A reserved owner token prevents terminal cancellation from canceling tunnel prompts.
     Arc::new(crate::commands::TauriPrompter {
         closed: Some(app),
+        owner: "main",
         connect_token: u32::MAX,
         pending,
         send: Arc::new(move |prompt| channel.send(prompt).is_ok()),
@@ -900,19 +944,45 @@ pub async fn tunnel_start(
     allow_public: bool,
     on_prompt: tauri::ipc::Channel<crate::commands::SshPrompt>,
 ) -> Result<(), String> {
-    let t = tunnels_list(app.clone())
-        .await?
-        .into_iter()
-        .find(|t| t.id == id)
-        .ok_or(ui_code("TUNNEL_NOT_FOUND"))?;
-    manager
-        .start(
-            app.clone(),
-            t,
-            allow_public,
-            prompter(app.clone(), pending.inner().clone(), on_prompt),
-        )
-        .await
+    let prompt = prompter(app.clone(), pending.inner().clone(), on_prompt);
+    manager.start(app, &id, allow_public, false, prompt).await
+}
+
+#[tauri::command]
+pub async fn set_tool_windows_closing(
+    app: tauri::AppHandle,
+    manager: State<'_, Arc<TunnelManager>>,
+    closing: bool,
+) -> Result<(), String> {
+    let _operation = manager.operations.lock().await;
+    app.state::<crate::tool_windows::ToolWindows>()
+        .closing
+        .store(closing, Ordering::Release);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn tool_tunnel_start(
+    app: tauri::AppHandle,
+    manager: State<'_, Arc<TunnelManager>>,
+    pending: State<'_, Arc<crate::commands::PendingPrompts>>,
+    id: String,
+    allow_public: bool,
+) -> Result<(), String> {
+    // Reconnects may need authentication after the standalone window has closed.
+    let handle = app.clone();
+    let registry = pending.inner().clone();
+    let prompt = Arc::new(crate::commands::TauriPrompter {
+        closed: Some(handle.clone()),
+        owner: "main",
+        connect_token: u32::MAX,
+        pending: pending.inner().clone(),
+        send: Arc::new(move |prompt| {
+            registry.retain_tunnel_prompt(prompt)
+                && crate::tool_windows::send_tunnel_prompt(&handle)
+        }),
+    });
+    manager.start(app, &id, allow_public, true, prompt).await
 }
 #[tauri::command]
 pub async fn tunnel_stop(manager: State<'_, Arc<TunnelManager>>, id: String) -> Result<(), String> {
@@ -962,8 +1032,9 @@ pub async fn tunnel_autostart(
         if let Err(error) = manager
             .start(
                 app.clone(),
-                t,
+                &t.id,
                 allowed,
+                false,
                 prompter(app.clone(), pending.inner().clone(), on_prompt.clone()),
             )
             .await

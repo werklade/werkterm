@@ -1,8 +1,7 @@
 /* Certificate tool. Colours come from the theme tokens only; status text stays in --fg-primary on a tinted
    background so contrast follows the theme (dark and light). Orange (--accent) is used for the primary button only. */
-.cert-dialog { box-sizing: border-box; width: min(1000px, 94vw); max-width: min(1000px, 94vw); height: min(780px, 90vh); max-height: 90vh; }
-.cert-dialog[open] { display: flex; flex-direction: column; }
-.cert-dialog .dialog-actions { flex: none; margin-top: 12px; }
+.tool-page.cert-tool { display: flex; flex-direction: column; }
+.cert-tool .dialog-actions { flex: none; margin-top: 12px; }
 .cert-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 4px 4px 0; }
 .cert-body [hidden] { display: none; }
 
@@ -144,3 +143,32 @@
 .npm-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
 .npm-section .cert-row > label { min-inline-size: 0; }
 .npm-local-match { margin-block: 8px 0; overflow-wrap: anywhere; }
+
+.cert-group-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cert-group-header > h3 { flex: 1 1 14rem; min-inline-size: 0; }
+.cert-remove-dialog { inline-size: min(560px, 92vw); max-block-size: 85vh; overflow: auto; overflow-wrap: anywhere; }
+.cert-remove-dialog h2 { margin-block-start: 0; }
+.cert-remove-dialog p, .cert-remove-dialog ul { margin-block: 0; }
+.cert-remove-dialog ul { padding-inline-start: 1.4em; }
+.cert-remove-dialog .cert-notice p { margin-block-start: 6px; }
+.cert-remove-dialog .dialog-actions .cert-danger,
+.cert-body button.cert-danger:not(.password-toggle) {
+  color: var(--fg-primary);
+  border-color: var(--danger);
+  background: var(--error-bg);
+}
+.cert-remove-dialog .dialog-actions .cert-danger:disabled,
+.cert-body button.cert-danger:disabled { color: var(--fg-muted); }
+.cert-remove-dialog .cert-export-before-delete {
+  align-self: flex-start;
+  padding: 6px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-toolbar);
+}
+
+.npm-write-dialog .npm-write-fields { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.npm-write-dialog label.npm-host-option:has(> input[type="radio"]) { align-items: flex-start; }
+.cert-notice-good { border-color: var(--success); background: color-mix(in srgb, var(--success) 18%, transparent); }
+.npm-write-dialog .dialog-actions button.cert-danger:hover:not(:disabled) { background: var(--error-bg); }
+.npm-write-dialog .dialog-actions button.cert-primary:disabled { background: var(--bg-toolbar); }

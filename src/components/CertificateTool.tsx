@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useToolDraft } from "../lib/toolDraft";
+import { useContext, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { writeClipboardText } from "../lib/clipboard";
@@ -12,8 +13,10 @@ import { npmDisconnectAll, type NpmPromptChannel } from "../lib/npm";
 import type { SavedSession } from "../lib/sessions";
 import type { SshPrompt } from "../lib/ssh";
 import { PasswordField } from "./PasswordField";
-import { useModal } from "./useModal";
-import type { CertOrgProfile, Settings } from "../lib/settings";
+import { ModalScope } from "./useModal";
+import { ToolFrame, type ToolPresentation } from "./ToolFrame";
+import type { CertOrgProfile } from "../lib/settings";
+import type { CertificateSettings } from "../lib/windowSync";
 import "./CertificateTool.css";
 
 type Tab = "overview" | "request" | "view" | "server";
@@ -26,32 +29,32 @@ const certificateExtensions = ["pem", "crt", "cer", "der", "p12", "pfx", "csr", 
  * Certificate tool: overview of the main folder, request creation, file view, server check.
  * `source` (from the file browser) opens the view tab on that file; otherwise the overview is shown.
  */
-export function CertificateTool({ source, settings, sessions = [], npmPromptChannel = () => new Channel<SshPrompt>(), onSettingsChange, onClose }: {
+export function CertificateTool({ source, settings, sessions = [], npmPromptChannel = () => new Channel<SshPrompt>(), onSettingsChange, requestKey, ...presentation }: {
   source?: CertSource | null;
-  settings: Settings;
+  settings: CertificateSettings;
   sessions?: SavedSession[];
   npmPromptChannel?: NpmPromptChannel;
-  onSettingsChange(settings: Settings): void;
-  onClose(): void;
-}) {
+  onSettingsChange(update: (current: CertificateSettings) => Partial<CertificateSettings>): void;
+  requestKey?: number;
+} & ToolPresentation) {
   const t = useT();
-  const dialog = useModal();
+  const toolActive = useContext(ModalScope);
   const initialTab: Tab = source ? "view" : "overview";
-  const [tab, setTab] = useState<Tab>(initialTab);
+  const [tab, setTab] = useToolDraft<Tab>("tab", initialTab);
   const [viewRequest, setViewRequest] = useState<{ source: CertSource; nonce: number } | null>(null);
   const [status, setStatus] = useState("");
-  const settingsRef = useRef(settings);
-  settingsRef.current = settings;
-  const changeSettings = (patch: Partial<Settings>) => {
-    const next = { ...settingsRef.current, ...patch };
-    settingsRef.current = next;
-    onSettingsChange(next);
-  };
+  const changeSettings = (patch: Partial<CertificateSettings>) => onSettingsChange(() => patch);
   const setProfiles = (certOrgProfiles: CertOrgProfile[]) => changeSettings({ certOrgProfiles });
   const setFolder = (certStoreFolder: string) => changeSettings({ certStoreFolder: certStoreFolder.trim() });
   // The stored value may carry spaces typed in the settings dialog; the tool always works with the trimmed path.
   const folder = settings.certStoreFolder.trim();
   const showInView = (next: CertSource) => { setViewRequest(current => ({ source: next, nonce: (current?.nonce ?? 0) + 1 })); setTab("view"); };
+  const handledRequest = useRef(requestKey);
+  useEffect(() => {
+    if (handledRequest.current === requestKey) return;
+    handledRequest.current = requestKey;
+    if (source) showInView(source);
+  }, [requestKey, source]);
   const mounted = useRef(true);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
@@ -87,25 +90,26 @@ export function CertificateTool({ source, settings, sessions = [], npmPromptChan
     choose(tabs[index].id);
     document.getElementById(`cert-tab-${tabs[index].id}`)?.focus();
   };
-  return <dialog ref={dialog} className="ssh-dialog tool-dialog cert-dialog" aria-modal="true" aria-labelledby="cert-title" onCancel={event => { event.preventDefault(); onClose(); }}>
-    <h2 id="cert-title">{t("menu.tools.certificates")}</h2>
+  return <ToolFrame className="cert-tool" title={t("menu.tools.certificates")} {...presentation}>
     <div className="cert-tabs" role="tablist" aria-label={t("cert.tabs.label")} onKeyDown={onKeyDown}>
-      {tabs.map(item => <button key={item.id} id={`cert-tab-${item.id}`} type="button" role="tab" aria-selected={tab === item.id} aria-controls={`cert-panel-${item.id}`} tabIndex={tab === item.id ? 0 : -1} data-autofocus={item.id === initialTab ? "" : undefined} onClick={() => choose(item.id)}>{t(item.label)}</button>)}
+      {tabs.map(item => <button key={item.id} id={`cert-tab-${item.id}`} type="button" role="tab" aria-selected={tab === item.id} aria-controls={`cert-panel-${item.id}`} tabIndex={tab === item.id ? 0 : -1} onClick={() => choose(item.id)}>{t(item.label)}</button>)}
     </div>
     <div className="cert-body">
       <div id="cert-panel-overview" role="tabpanel" aria-labelledby="cert-tab-overview" hidden={tab !== "overview"}>
-        <CertificateOverview folder={folder} active={tab === "overview"} onChooseFolder={setFolder} onView={showInView} view={settings.certOverviewView}
-          onViewChange={certOverviewView => changeSettings({ certOverviewView })} onCopy={copy}
-          npmConnections={settings.npmConnections} sessions={sessions} npmPromptChannel={npmPromptChannel}
-          onNpmChange={update => changeSettings({ npmConnections: update(settingsRef.current.npmConnections) })} /></div>
+        <ModalScope.Provider value={toolActive && tab === "overview"}>
+          <CertificateOverview folder={folder} active={tab === "overview"} onChooseFolder={setFolder} onView={showInView} view={settings.certOverviewView}
+            onViewChange={certOverviewView => changeSettings({ certOverviewView })} onCopy={copy}
+            npmConnections={settings.npmConnections} sessions={sessions} npmPromptChannel={npmPromptChannel}
+            onNpmChange={update => onSettingsChange(current => ({ npmConnections: update(current.npmConnections) }))} />
+        </ModalScope.Provider>
+      </div>
       <div id="cert-panel-request" role="tabpanel" aria-labelledby="cert-tab-request" hidden={tab !== "request"}>
         <RequestSection folder={folder} active={tab === "request"} profiles={settings.certOrgProfiles} onProfilesChange={setProfiles} onChooseFolder={setFolder} onCopy={copy} onOverview={() => setTab("overview")} /></div>
       <div id="cert-panel-view" role="tabpanel" aria-labelledby="cert-tab-view" hidden={tab !== "view"}><ViewSection initial={source ?? null} request={viewRequest} onCopy={copy} /></div>
       <div id="cert-panel-server" role="tabpanel" aria-labelledby="cert-tab-server" hidden={tab !== "server"}><ServerSection onCopy={copy} /></div>
     </div>
     {status && <p role="status">{status}</p>}
-    <div className="dialog-actions"><button onClick={onClose}>{t("common.close")}</button></div>
-  </dialog>;
+  </ToolFrame>;
 }
 
 function ViewSection({ initial, request: external, onCopy }: { initial: CertSource | null; request: { source: CertSource; nonce: number } | null; onCopy(value: string): void }) {
@@ -113,7 +117,7 @@ function ViewSection({ initial, request: external, onCopy }: { initial: CertSour
   const mounted = useRef(true);
   const request = useRef(0);
   const passwordInput = useRef<HTMLInputElement>(null);
-  const [source, setSource] = useState<CertSource | null>(initial);
+  const [source, setSource] = useToolDraft<CertSource | null>("view.source", initial, value => value !== null && typeof value === "object");
   const [view, setView] = useState<CertView | null>(null);
   const [error, setError] = useState("");
   const [prompt, setPrompt] = useState<{ wrong: boolean } | null>(null);
@@ -133,7 +137,7 @@ function ViewSection({ initial, request: external, onCopy }: { initial: CertSour
   };
   useEffect(() => {
     mounted.current = true;
-    if (initial) void run(initial);
+    if (!external && source) void run(source);
     return () => { mounted.current = false; };
   }, []);
   useEffect(() => { if (prompt) passwordInput.current?.focus(); }, [prompt]);
@@ -171,9 +175,9 @@ function ServerSection({ onCopy }: { onCopy(value: string): void }) {
   const t = useT();
   const mounted = useRef(true);
   const request = useRef(0);
-  const [host, setHost] = useState("");
-  const [port, setPort] = useState("443");
-  const [sni, setSni] = useState("");
+  const [host, setHost] = useToolDraft("server.host", "");
+  const [port, setPort] = useToolDraft("server.port", "443");
+  const [sni, setSni] = useToolDraft("server.sni", "");
   const [hostError, setHostError] = useState("");
   const [portError, setPortError] = useState("");
   const [busy, setBusy] = useState(false);

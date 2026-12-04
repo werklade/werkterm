@@ -24,6 +24,7 @@ export const resizeSsh = (id: number, cols: number, rows: number) => invoke<void
 /** Whether the login shell of the SSH session is Bash; any failure resolves to false in the backend. */
 export const loginShellIsBash = (id: number) => invoke<boolean>("ssh_login_shell_is_bash", { id });
 export const closeSsh = (id: number) => invoke<void>("ssh_close", { id });
+export const ownedPrompts = () => invoke<{ ids: number[]; tunnelPrompts: SshPrompt[] }>("ssh_owned_prompts");
 export const answerHostKey = (requestId: number, accept: boolean) => invoke<void>("ssh_answer_host_key", { requestId, accept });
 export const answerSecret = (requestId: number, secret: string | null) => invoke<void>("ssh_answer_secret", { requestId, secret });
 

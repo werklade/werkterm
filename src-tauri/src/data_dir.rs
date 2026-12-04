@@ -303,7 +303,7 @@ fn retrying(mut operation: impl FnMut() -> std::io::Result<()>) -> std::io::Resu
 
 /// Returns the metadata of the written version, taken from the closed temporary file
 /// (rename keeps size and modification time).
-fn atomic(path: &Path, bytes: &[u8]) -> std::io::Result<fs::Metadata> {
+pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> std::io::Result<fs::Metadata> {
     let parent = path
         .parent()
         .ok_or_else(|| std::io::Error::other("invalid path"))?;

@@ -1,3 +1,4 @@
+import { toolIcons, type ToolName } from "../lib/toolTabs";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { KindIcon } from "./KindIcon";
 import { Icon } from "./Icon";
@@ -10,7 +11,7 @@ import { pageTarget, revealTarget, tabScrollState, wheelTarget } from "../lib/ta
 import { cleanTabTitle, displayTitle, isTerminalTab } from "../lib/tabTitle";
 import { useT } from "../i18n";
 
-export interface TerminalTab { profile?: string; startCommand?: string; recording?: boolean; id: number; kind: ConnectionKind; title: string; customTitle?: string; exited: boolean; tooltip?: string; dirty?: boolean; shell?: string; logPath?: string; connected?: boolean }
+export interface TerminalTab { profile?: string; startCommand?: string; recording?: boolean; id: number; kind: ConnectionKind; tool?: ToolName; title: string; customTitle?: string; exited: boolean; tooltip?: string; dirty?: boolean; shell?: string; logPath?: string; connected?: boolean }
 interface Props {
   onLogToggle?(id: number): void; onOpenLogFolder?(): void;
   showNumbers?: boolean; showClose?: boolean;
@@ -21,6 +22,7 @@ interface Props {
   onSelect: (id: number) => void; onClose: (id: number) => void; onOpen: (kind: ShellKind, startCommand?: undefined, profile?: string) => void;
 }
 function tabIcon(tab: TerminalTab) {
+  if (tab.tool) return <Icon name={toolIcons[tab.tool]}/>;
   if (tab.startCommand === "hardware") return <Icon name="tools"/>;
   if (tab.startCommand === "processes") return <Icon name="view"/>;
   return <KindIcon kind={tab.kind} shell={tab.shell} profile={tab.profile}/>;
@@ -175,7 +177,7 @@ export function TabBar({ onLogToggle, onOpenLogFolder, tabs, activeId, hasWsl, p
             onContextMenu={event => { event.preventDefault(); setContext({ id: tab.id, x: event.clientX, y: event.clientY }); }}
             onAuxClick={event => { if (event.button === 1) { event.preventDefault(); onClose(tab.id); } }}
             onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}>
-          <TabControl type={editing ? undefined : "button"} role="tab" id={`tab-${tab.id}`} aria-controls={`${tab.kind === "editor" ? "editor" : tab.kind === "folderDiff" ? "folderDiff" : tab.kind === "diff" ? "diff" : "terminal"}-${tab.id}`} aria-selected={tab.id === activeId} aria-label={editing ? tabTitle(tab, index) : undefined} onClick={editing ? undefined : () => selectTab(tab.id)} onDoubleClick={editing ? undefined : () => startRename(tab)} onKeyDown={event => { if (!editing && event.key === "F2" && isTerminalTab(tab)) { event.preventDefault(); event.stopPropagation(); startRename(tab); } }} onAuxClick={editing ? event => event.stopPropagation() : undefined} onMouseDown={editing ? event => event.stopPropagation() : undefined} title={tabTooltip(tab)}>
+          <TabControl type={editing ? undefined : "button"} role="tab" id={`tab-${tab.id}`} aria-controls={`${isTerminalTab(tab) ? "terminal" : tab.kind}-${tab.id}`} aria-selected={tab.id === activeId} aria-label={editing ? tabTitle(tab, index) : undefined} onClick={editing ? undefined : () => selectTab(tab.id)} onDoubleClick={editing ? undefined : () => startRename(tab)} onKeyDown={event => { if (!editing && event.key === "F2" && isTerminalTab(tab)) { event.preventDefault(); event.stopPropagation(); startRename(tab); } }} onAuxClick={editing ? event => event.stopPropagation() : undefined} onMouseDown={editing ? event => event.stopPropagation() : undefined} title={tabTooltip(tab)}>
             {tabIcon(tab)}
             {isElevatedProfile(tab.profile) && <span className="elevated-indicator" role="img" title={t("tab.elevated")} aria-label={t("tab.elevated")}><Icon name="shield"/></span>}
             {tab.recording && <span className="record-indicator" aria-label={t("tab.recording")}>●</span>}

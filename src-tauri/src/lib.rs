@@ -28,6 +28,7 @@ pub mod shells;
 pub mod ssh;
 pub mod telnet;
 mod terminal_colors;
+mod tool_windows;
 mod transfer_tree;
 pub mod tunnels;
 pub mod ui_error;
@@ -67,12 +68,29 @@ fn updater_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(tool_windows::ToolWindows::default())
         .manage(Arc::new(tunnels::TunnelManager::default()))
         .manage(npm::NpmManager::default())
         .manage(Arc::new(keygen::KeygenState::default()))
         .manage(certs::watch::CertState::default())
         .manage(Arc::new(editor::EditorDocs::default()))
         .setup(|app| {
+            #[cfg(any(
+                target_os = "linux",
+                target_os = "dragonfly",
+                target_os = "freebsd",
+                target_os = "netbsd",
+                target_os = "openbsd"
+            ))]
+            {
+                use tauri::Manager;
+                if let Err(error) = app
+                    .state::<tool_windows::ToolWindows>()
+                    .initialize_profile(app.handle())
+                {
+                    eprintln!("{error}");
+                }
+            }
             // Dragging out is optional: without a staging folder the commands report an error.
             let _ = drag_out::init_cache(app.handle());
             editor::init_cache(app.handle()).map_err(std::io::Error::other)?;
@@ -81,6 +99,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            tool_windows::on_window_event(window, event);
             if dnd_debug::enabled() {
                 dnd_debug::log(window, event);
             }
@@ -93,8 +112,21 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(updater_plugin())
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(tool_windows::restrict(tauri::generate_handler![
+            tool_windows::open_tool_window,
+            tool_windows::tool_window_message,
+            tool_windows::tool_window_subscribe,
+            tool_windows::tool_window_send,
+            tool_windows::tool_window_pull,
+            tunnels::set_tool_windows_closing,
+            tool_windows::dock_tool_window,
+            tool_windows::abort_tool_transfer,
             npm::npm_fetch,
+            npm::npm_upload_certificate,
+            npm::npm_create_letsencrypt,
+            npm::npm_renew_certificate,
+            npm::npm_delete_certificate,
+            npm::npm_assign_certificate,
             npm::npm_disconnect,
             npm::npm_disconnect_all,
             npm::npm_set_password,
@@ -156,8 +188,10 @@ pub fn run() {
             tunnels::tunnel_save,
             tunnels::tunnel_delete,
             tunnels::tunnel_start,
+            tunnels::tool_tunnel_start,
             tunnels::tunnel_stop,
             tunnels::tunnel_list_status,
+            tunnels::tunnel_subscribe_status,
             tunnels::tunnel_autostart,
             keygen::keygen_begin,
             keygen::keygen_generate,
@@ -165,6 +199,11 @@ pub fn run() {
             keygen::keygen_close,
             certs::request::cert_request_create,
             certs::store::cert_store_list,
+            certs::archive::cert_store_archive,
+            certs::archive::cert_store_archive_list,
+            certs::archive::cert_store_restore,
+            certs::archive::cert_store_delete_archived,
+            certs::archive::cert_store_remove_info,
             certs::project::cert_store_create_project,
             certs::project::cert_store_move,
             certs::project::cert_store_projects,
@@ -202,6 +241,7 @@ pub fn run() {
             monitor::local::local_monitor_stop,
             commands::ssh_connect,
             commands::ssh_cancel_connect,
+            commands::ssh_owned_prompts,
             commands::ssh_answer_host_key,
             commands::ssh_answer_secret,
             commands::ssh_write,
@@ -246,7 +286,7 @@ pub fn run() {
             sessions::sessions_import_default_path,
             sessions::sessions_import_preview,
             sessions::sessions_import_commit
-        ])
+        ]))
         .build(tauri::generate_context!())
         .unwrap_or_else(|error| {
             eprintln!("error while running tauri application: {error}");
@@ -254,6 +294,7 @@ pub fn run() {
         })
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                tool_windows::save_all_bounds(app);
                 shutdown(app);
             }
         });

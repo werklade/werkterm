@@ -137,6 +137,12 @@ export function SettingsDialog({ settings, onChange, onClose, onClearRecents, ta
     <div id="settings-panel" role="tabpanel" aria-labelledby={`settings-tab-${tab}`} className="settings-fields">{tab === "general" ? <>
       <label>{t("settings.language")}<select value={settings.language} onChange={e => change({ language: e.target.value as LanguageSetting })}><option value="system">{t("settings.language.system")}</option><option value="de">{t("settings.language.de")}</option><option value="en">{t("settings.language.en")}</option></select></label>
       <label>{t("settings.uiScale")}<select value={settings.uiScale} onChange={e => change({ uiScale: Number(e.target.value) as Settings["uiScale"] })}>{uiScales.map(scale => <option key={scale} value={scale}>{t("settings.uiScale.value", { percent: scale })}</option>)}</select></label>
+      <label>{t("settings.toolOpening")}<select aria-describedby="settings-tool-opening-hint" value={settings.toolOpening}
+        onChange={event => change({ toolOpening: event.target.value === "window" ? "window" : "tab" })}>
+        <option value="tab">{t("settings.toolOpening.tab")}</option>
+        <option value="window">{t("settings.toolOpening.window")}</option>
+      </select></label>
+      <p id="settings-tool-opening-hint">{t("settings.toolOpening.hint")}</p>
       <label>{t("settings.cert.folder")}<input value={settings.certStoreFolder} spellCheck={false} onChange={e => change({ certStoreFolder: e.target.value })} onBlur={e => change({ certStoreFolder: e.target.value.trim() })} /></label>
       <button type="button" onClick={() => { void open({ directory: true, multiple: false, title: t("settings.cert.chooseTitle") }).then(path => { if (typeof path === "string") change({ certStoreFolder: path }); }).catch(reason => setError(errorText(reason))); }}>{t("settings.cert.choose")}</button>
       <div className="settings-action-row"><button type="button" className="settings-secondary" onClick={onClearRecents}>{t("settings.clearRecents")}</button></div>

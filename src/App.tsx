@@ -1,5 +1,9 @@
+import { collectToolDraft, normalizeToolDraft, ToolDraftProvider, ToolDraftTooLarge, type ToolDraft } from "./lib/toolDraft";
+import { forgetToolTab, getOrOpenToolTab, isToolName, openToolInPreferredLocation, type ToolName, type ToolTab } from "./lib/toolTabs";
+import { isToolWindowGone, listenToolMessages, sendToTool, toolLabel, toolSettingsPatch, toolSnapshotFor, type ToolLabel, type ToolNotification } from "./lib/windowSync";
 import { activateIconSet, reloadIconSet } from "./lib/iconSets";
 import { errorCode, errorText } from "./lib/backendError";
+import { isLinuxDesktop } from "./lib/platform";
 import { applyDesign, getDesign, getUserDesigns, registerUserDesign, syncUserDesigns, designWritesPending, designsChangedEvent, type StoredDesign } from "./lib/designs";
 import { SerialPermissionDialog } from "./components/SerialPermissionDialog";
 import { serialFixCommands, type SerialPermission } from "./lib/serialPermission";
@@ -16,7 +20,7 @@ import { TunnelDialog, TunnelConfirmDialog } from "./components/TunnelDialog";
 import { isLoopback, type Tunnel, type TunnelStatus } from "./lib/tunnels";
 import { listen } from "@tauri-apps/api/event";
 import { SshCloseDialog } from "./components/SshCloseDialog";
-import { activeSshTabs, shouldConfirmSsh, closeAfterSsh } from "./lib/sshClose";
+import { activeSshTabs, shouldConfirmSsh, closeAfterSsh, finishWindowClose } from "./lib/sshClose";
 import { shouldFocusMenu } from "./lib/menu";
 import { SplitLayout, paneStyle, useSplitRatios } from "./components/SplitLayout";
 import { assignPane, cleanPanes, paneCount, seedPanes, type SplitMode } from "./lib/split";
@@ -55,7 +59,7 @@ import { jumpHostHint, listSessionFolders, listSessions, sessionTarget, type Sav
 import { createUndoSlot, type UndoEntry } from "./lib/undoOffer";
 import { availableShells, availableShellProfiles, elevationHint, type ShellKind, type ShellProfile } from "./lib/pty";
 import { profileFromAction, profileKind, profileTitle, wslDistroFromProfile } from "./lib/shellProfiles";
-import { answerHostKey, answerSecret, type SshPrompt } from "./lib/ssh";
+import { answerHostKey, answerSecret, ownedPrompts, type SshPrompt } from "./lib/ssh";
 import { loadSettings, saveSettings, type Settings } from "./lib/settings";
 import { loadImportedFonts } from "./lib/fonts";
 import { revertedUiScale, uiScaler } from "./lib/uiScale";
@@ -76,7 +80,7 @@ import type { EditorDocument } from "./lib/editorTypes";
 import type { EditorHandle } from "./components/EditorView";
 import { parentPath } from "./lib/paths";
 import { browserForEditor, editorFileKey, sourceForEditorOpen } from "./lib/tabSources";
-import { useModal } from "./components/useModal";
+import { ModalScope, useModal } from "./components/useModal";
 import "./styles/theme.css";
 import "./App.css";
 import { PasteDialog } from "./components/PasteDialog";
@@ -88,6 +92,8 @@ const TerminalView = lazy(() => import("./components/TerminalView").then(module 
 
 const DiffView = lazy(() => import("./components/DiffView"));
 const EditorView = lazy(() => import("./components/EditorView"));
+type AppTab = BrowserTab | ToolTab;
+
 interface EditorTabState { document: EditorDocument; source: BrowserTab; sourceKey: string; dirty: boolean; status: string }
 function EditorCloseDialog({ name, busy, onAnswer }: { name: string; busy: boolean; onAnswer: (answer: "save" | "discard" | "cancel") => void }) {
   const t = useT();
@@ -140,10 +146,6 @@ export default function App() {
   const [restartError, setRestartError] = useState("");
   const [dataDirChange, setDataDirChange] = useState<{ status: DataDirStatus; choice: DataDirChoice } | null>(null);
   const [serialPermission, setSerialPermission] = useState<{ id: number; info: SerialPermission } | null>(null);
-  const [tool, setTool] = useState<"ascii" | "ports" | "keygen" | "certificates" | null>(null);
-  /** File to show when the certificate tool was opened from the file browser; `key` remounts the tool per request. */
-  const [certificateRequest, setCertificateRequest] = useState<{ key: number; source: CertSource | null }>({ key: 0, source: null });
-  const openCertificate = (source: CertSource | null) => { setCertificateRequest(current => ({ key: current.key + 1, source })); setTool("certificates"); };
   const [panes, setPanes] = useState<(number | null)[]>([]);
   const [focusedPane, setFocusedPane] = useState(0);
   const [ratios, setRatios] = useSplitRatios();
@@ -163,14 +165,15 @@ export default function App() {
   // useLanguage subscribes App, so the menus and tab titles built in this render pass follow a language switch.
   const language = useLanguage();
   // Stored tabs keep `titleKey` for built-in titles; `tabs` resolves them for the current language.
-  const [storedTabs, setTabs] = useState<BrowserTab[]>([]);
-  const tabs = useMemo(() => storedTabs.map(tab => tab.titleKey ? { ...tab, title: t(tab.titleKey, tab.titleParams) } : tab), [storedTabs, language]);
+  const [storedTabs, setTabs] = useState<AppTab[]>([]);
+  const tabs = useMemo(() => storedTabs.map(tab => tab.titleKey ? { ...tab, title: t(tab.titleKey, tab.kind === "tool" ? undefined : tab.titleParams) } : tab), [storedTabs, language]);
+  const browserTabs = useMemo(() => tabs.filter(tab => tab.kind !== "tool"), [tabs]);
   const [folderDiffs, setFolderDiffs] = useState<Record<number, FolderPair>>({});
   const [diffs, setDiffs] = useState<Record<number, DiffPair>>({});
   const [diffDialog, setDiffDialog] = useState(false);
   const [marked, setMarked] = useState<DiffSource | null>(null);
-  const markedSource = rememberedSource(marked, tabs);
-  useEffect(() => { if (marked && !rememberedSource(marked, tabs)) setMarked(null); }, [marked, tabs]);
+  const markedSource = rememberedSource(marked, browserTabs);
+  useEffect(() => { if (marked && !rememberedSource(marked, browserTabs)) setMarked(null); }, [marked, browserTabs]);
   const [editors, setEditors] = useState<Record<number, EditorTabState>>({});
   const editorsRef = useRef(editors);
   editorsRef.current = editors;
@@ -198,18 +201,40 @@ export default function App() {
   const [activeId, setActiveId] = useState<number | null>(0);
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
+  const [toolFocus, setToolFocus] = useState<{ id: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!toolFocus) return;
+    if (toolFocus.id === activeId) {
+      const panel = document.getElementById(`tool-${activeId}`);
+      const autofocus = Array.from(panel?.querySelectorAll<HTMLElement>("[data-autofocus]") ?? [])
+        .find(element => !element.closest("dialog, [hidden]"));
+      (autofocus ?? panel?.querySelector<HTMLElement>(".tool-page-header h2"))?.focus();
+    }
+    setToolFocus(null);
+  }, [activeId, toolFocus]);
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
   const [hasWsl, setHasWsl] = useState(false);
   const [shellsLoaded, setShellsLoaded] = useState(false);
   const [transfer, setTransfer] = useState<QueueState>(null);
   const [tunnelConfirmation, setTunnelConfirmation] = useState<((accepted: boolean) => void) | null>(null);
-  const [tunnelsOpen, setTunnelsOpen] = useState(false);
   const [tunnels, setTunnels] = useState<Tunnel[]>([]);
   const [tunnelStatuses, setTunnelStatuses] = useState<TunnelStatus[]>([]);
   const tunnelAutostart = useRef(false);
   const activeTunnels = tunnelStatuses.filter(s => ["running", "connecting", "reconnecting"].includes(s.state)).length;
-  const reloadTunnels = async () => { setTunnels(await invoke<Tunnel[]>("tunnels_list")); setTunnelStatuses(await invoke<TunnelStatus[]>("tunnel_list_status")); };
+  const tunnelStatusEvents = useRef(new Map<string, TunnelStatus>());
+  const reloadTunnels = async () => {
+    const before = new Map(tunnelStatusEvents.current);
+    const [definitions, statuses] = await Promise.all([
+      invoke<Tunnel[]>("tunnels_list"), invoke<TunnelStatus[]>("tunnel_list_status"),
+    ]);
+    const latest = new Map(statuses.map(status => [status.id, status]));
+    for (const [id, status] of tunnelStatusEvents.current) {
+      if (before.get(id) !== status && definitions.some(tunnel => tunnel.id === id)) latest.set(id, status);
+    }
+    setTunnels(definitions);
+    setTunnelStatuses([...latest.values()]);
+  };
   const tunnelPromptChannel = () => { const channel = new Channel<SshPrompt>(); channel.onmessage = prompt => queuePrompt(-1, prompt); return channel; };
   const startTunnel = async (t: Tunnel) => {
     const allowPublic = !isLoopback(t.bind_address) ? await new Promise<boolean>(resolve => setTunnelConfirmation(() => resolve)) : false;
@@ -219,13 +244,19 @@ export default function App() {
   useEffect(() => {
     if (!dataReady) return;
     let disposed = false;
-    const subscription = listen<TunnelStatus>("tunnel-status", event => { if (!disposed) setTunnelStatuses(current => [...current.filter(s => s.id !== event.payload.id), event.payload]); });
-    void subscription.then(async () => {
+    void Promise.resolve().then(async () => {
+      if (disposed) return;
+      const channel = new Channel<TunnelStatus>(status => {
+        if (disposed) return;
+        tunnelStatusEvents.current.set(status.id, status);
+        setTunnelStatuses(current => [...current.filter(s => s.id !== status.id), status]);
+      });
+      await invoke("tunnel_subscribe_status", { channel });
       if (disposed) return;
       await reloadTunnels();
       if (!tunnelAutostart.current) { tunnelAutostart.current = true; await invoke("tunnel_autostart", { onPrompt: tunnelPromptChannel() }); }
     }).catch(reason => setStatus(errorText(reason)));
-    return () => { disposed = true; void subscription.then(unlisten => unlisten()); };
+    return () => { disposed = true; };
   }, [dataReady]);
   // Empty means "ready": the default text is translated at render time, so it follows the language.
   const [status, setStatus] = useState("");
@@ -425,11 +456,14 @@ export default function App() {
   useEffect(() => { void activateIconSet(settings.iconSet).catch(reason => setStatus(errorText(reason))); }, [settings.iconSet]);
   useLayoutEffect(() => { applyDesign(getDesign(settings.design)); }, [settings, designRevision]);
   const [prompts, setPrompts] = useState<QueuedPrompt[]>([]);
+  const answeredTunnelPrompts = useRef(new Set<number>());
   const promptQueue = useRef<QueuedPrompt[]>([]);
   const liveTabs = useRef(new Set<number>());
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const nextId = useRef(1);
+  // Register each tool synchronously so repeated opens can reuse a tab before React renders it.
+  const openTools = useRef(new Map<ToolName, ToolTab>());
   const sessions = useRef(new Map<number, number>());
   const sshTabs = useRef(new Set<number>());
   const [conflict, setConflict] = useState<FileDialog | null>(null);
@@ -496,6 +530,208 @@ export default function App() {
     setPrompts([...promptQueue.current]);
     for (const item of removed) void declinePrompt(item.prompt).catch(() => undefined);
   }, []);
+  const pendingDrafts = useRef(new Map<ToolName, {
+    generation: string; draft: ToolDraft | null; source: CertSource | null; failures: number;
+  }>());
+  const showToolTab = (tool: ToolName, source: CertSource | null, draft?: ToolDraft | null) => {
+    const existing = openTools.current.get(tool);
+    const tab = getOrOpenToolTab(openTools.current, tool, () => nextId.current++, source, draft?.fields);
+    if (!existing) setTabs(current => [...current, tab]);
+    else if (existing !== tab) setTabs(current => current.map(item => item.id === tab.id ? tab : item));
+    setActiveId(tab.id);
+    setToolFocus({ id: tab.id });
+    if (tool === "tunnels") void reloadTunnels().catch(reason => setStatus(errorText(reason)));
+  };
+  const toolOperations = useRef(new Map<ToolName, Promise<void>>());
+  const runToolOperation = (tool: ToolName, operation: () => Promise<void>) => {
+    const queue = toolOperations.current;
+    const next = (queue.get(tool) ?? Promise.resolve()).then(operation).catch(reason => setStatus(errorText(reason)));
+    queue.set(tool, next);
+    void next.then(() => { if (queue.get(tool) === next) queue.delete(tool); });
+  };
+  const showToolWindow = (tool: ToolName, create: boolean, source: CertSource | null) =>
+    invoke<boolean>("open_tool_window", { tool, create, source });
+  const openTool = (tool: ToolName, source: CertSource | null = null) => {
+    if (windowClosing.current) return;
+    runToolOperation(tool, async () => {
+      if (windowClosing.current) return;
+      const transfer = pendingDrafts.current.get(tool);
+      // A transfer whose window is gone would otherwise come back as a tab next to a new window.
+      if (transfer && !await showToolWindow(tool, false, source)) {
+        restoreTransfer(tool, transfer.generation);
+        if (source) showToolTab(tool, source);
+        return;
+      }
+      if (transfer) return;
+      await openToolInPreferredLocation({
+        hasTab: name => openTools.current.has(name),
+        showTab: (name, request) => { if (!windowClosing.current) showToolTab(name, request); },
+        showWindow: showToolWindow,
+      }, tool, settingsRef.current.toolOpening, source);
+    });
+  };
+  const detachTool = (tool: ToolName) => runToolOperation(tool, async () => {
+    if (windowClosing.current) return;
+    const tab = openTools.current.get(tool);
+    if (!tab) return;
+    if (pendingDrafts.current.has(tool)) return;
+    const source = tab.certificateRequest?.source ?? null;
+    const draft = collectToolDraft(tool, tab.draft);
+    // Unique across reloads of the main window, so a late "closed" of an old window never matches.
+    const generation = `transfer-${crypto.randomUUID()}`;
+    const created = await invoke<boolean>("open_tool_window", {
+      tool, create: true, source: draft?.fields["view.source"] ? null : source,
+      existingSource: draft?.fields["view.source"] ?? source, transferId: generation,
+    });
+    // The tab stays until a new window exists. Its "ready" queues behind this operation, so the draft is registered first.
+    if (!created || openTools.current.get(tool)?.id !== tab.id || closeCommitted.current) return;
+    try {
+      pendingDrafts.current.set(tool, { generation, draft: collectToolDraft(tool, tab.draft), source, failures: 0 });
+    } catch (reason) {
+      if (!(reason instanceof ToolDraftTooLarge)) throw reason;
+      try {
+        await invoke("abort_tool_transfer", { tool, generation });
+      } catch (rollbackError) {
+        if (!isToolWindowGone(rollbackError)) throw rollbackError;
+      }
+      throw reason;
+    }
+    removeTab(tab.id);
+  });
+  const restoreTransfer = (tool: ToolName, generation: string) => {
+    const transfer = pendingDrafts.current.get(tool);
+    if (transfer?.generation !== generation) return;
+    pendingDrafts.current.delete(tool);
+    if (!closeCommitted.current) showToolTab(tool, transfer.source, transfer.draft);
+  };
+  const toolsClosing = useRef(false);
+  const closeCommitted = useRef(false);
+  const syncedTools = useRef(new Map<ToolLabel, string>());
+  const snapshotRevision = useRef(0);
+  const publishToolSnapshot = useRef<(tool: ToolName, generation: string) => Promise<void>>(async () => {});
+  publishToolSnapshot.current = (tool, generation) => {
+    const current = settingsRef.current;
+    return sendToTool(toolLabel(tool), {
+      kind: "snapshot", revision: ++snapshotRevision.current,
+      snapshot: toolSnapshotFor(tool, current, getDesign(current.design), savedSessions, tunnels, tunnelStatuses),
+    }, generation);
+  };
+  useEffect(() => {
+    for (const [label, generation] of syncedTools.current) {
+      const tool = label.slice(5);
+      if (isToolName(tool)) void publishToolSnapshot.current(tool, generation).catch(reason => {
+        if (!isToolWindowGone(reason)) setStatus(errorText(reason));
+      });
+    }
+  }, [settings, designRevision, savedSessions, tunnels, tunnelStatuses]);
+
+  const receiveToolMessage = useRef<(message: ToolNotification, source: ToolLabel, generation: string) => void>(() => {});
+  receiveToolMessage.current = (message, source, generation) => {
+    const tool = source.slice(5);
+    if (!isToolName(tool)) return;
+    switch (message.kind) {
+      case "ready":
+        runToolOperation(tool, async () => {
+          if (closeCommitted.current) return;
+          // A repeated "ready" (retry or reload) gets snapshot and draft again; the window applies a draft only once.
+          const wasSynced = syncedTools.current.get(source) === generation;
+          syncedTools.current.delete(source);
+          const pending = pendingDrafts.current.get(tool);
+          const transfer = pending?.generation === generation ? pending : undefined;
+          try {
+            await publishToolSnapshot.current(tool, generation);
+            if (toolsClosing.current) await sendToTool(source, { kind: "closing" }, generation);
+            // The transfer stays pending until the window confirms with "draft-applied".
+            await sendToTool(source, { kind: "draft", draft: transfer?.draft ?? null }, generation);
+            syncedTools.current.set(source, generation);
+          } catch (reason) {
+            const gone = isToolWindowGone(reason);
+            // A live window that was synced before keeps receiving broadcasts.
+            if (wasSynced && !gone && !syncedTools.current.has(source)) syncedTools.current.set(source, generation);
+            // The first failure waits for the window's second "ready"; after that the tool returns as a tab.
+            if (transfer && ++transfer.failures >= 2 && pendingDrafts.current.get(tool) === transfer) {
+              try {
+                await invoke("dock_tool_window", { tool, generation });
+              } catch (dockError) {
+                if (!isToolWindowGone(dockError)) throw dockError;
+              }
+              restoreTransfer(tool, generation);
+            }
+            // A closed or replaced window is no error for the user; its "closed" message follows.
+            if (!gone) throw reason;
+          }
+        });
+        break;
+      case "closed":
+        runToolOperation(tool, async () => {
+          if (syncedTools.current.get(source) === generation) syncedTools.current.delete(source);
+          restoreTransfer(tool, generation);
+        });
+        break;
+      case "draft-applied":
+        runToolOperation(tool, async () => {
+          if (pendingDrafts.current.get(tool)?.generation === generation) pendingDrafts.current.delete(tool);
+        });
+        break;
+      case "draft-ignored":
+        // The window already shows its own fields; the transfer stays pending so dock or close still restores it.
+        break;
+      case "settings": {
+        if (toolsClosing.current || tool !== "certificates") break;
+        const base = settingsRef.current;
+        const patch = toolSettingsPatch(base, normalizeSettings({ ...base, ...message.patch }));
+        if (Object.keys(patch).length) changeSettings({ ...base, ...patch });
+        break;
+      }
+      case "reload-tunnels":
+        if (tool === "tunnels") void reloadTunnels().catch(reason => setStatus(errorText(reason)));
+        break;
+      case "dock":
+        runToolOperation(tool, async () => {
+          try {
+            if (windowClosing.current) throw new Error(t("app.error.windowClosing"));
+            const request = await invoke<CertSource | null>("dock_tool_window", { tool, generation });
+            const transfer = pendingDrafts.current.get(tool);
+            const pending = transfer?.generation === generation ? transfer : undefined;
+            // The window's own fields win: it may have rendered without the transfer draft and been edited.
+            const draft = normalizeToolDraft(tool, message.draft) ?? pending?.draft ?? null;
+            if (pending) pendingDrafts.current.delete(tool);
+            if (syncedTools.current.get(source) === generation) syncedTools.current.delete(source);
+            if (!closeCommitted.current) showToolTab(tool, pending?.source ?? request, draft);
+          } catch (reason) {
+            if (isToolWindowGone(reason)) return;
+            void sendToTool(source, { kind: "dock-failed", error: errorText(reason) }, generation).catch(() => undefined);
+            throw reason;
+          }
+        });
+        break;
+    }
+  };
+  useEffect(() => {
+    let disposed = false;
+    const subscription = Promise.resolve().then(() => {
+      if (disposed) return;
+      return listenToolMessages(
+        (message, source, generation) => receiveToolMessage.current(message, source, generation),
+        reason => setStatus(errorText(reason)),
+      );
+    });
+    void subscription.catch(reason => setStatus(errorText(reason)));
+    return () => { disposed = true; void subscription.then(unlisten => unlisten?.()).catch(() => undefined); };
+  }, []);
+  const setToolsClosing = async (closing: boolean) => {
+    toolsClosing.current = closing;
+    await invoke("set_tool_windows_closing", { closing });
+    // A window that was just destroyed must not fail the broadcast; its "closed" message is still queued.
+    const results = await Promise.allSettled([...syncedTools.current].map(async ([label, generation]) => {
+      await sendToTool(label, { kind: closing ? "closing" : "reopen" }, generation);
+      const tool = label.slice(5);
+      if (!closing && isToolName(tool)) await publishToolSnapshot.current(tool, generation);
+    }));
+    const failed = results.find(result => result.status === "rejected" && !isToolWindowGone(result.reason));
+    if (failed?.status === "rejected") throw failed.reason;
+  };
+  const openCertificate = (source: CertSource) => openTool("certificates", source);
   const openTab = (kind: ShellKind, startCommand?: import("./lib/pty").StartCommand, profile?: string) => {
     if (windowClosing.current) return;
     const id = nextId.current++;
@@ -548,7 +784,9 @@ export default function App() {
     removePrompts(id);
     const currentTabs = tabsRef.current;
     const index = currentTabs.findIndex(tab => tab.id === id);
-    if (currentTabs[index]?.kind === "ssh" && currentTabs[index]?.sessionId === undefined && !currentTabs[index]?.exited) setStatus(t("app.status.connectAborted"));
+    forgetToolTab(openTools.current, id);
+    const tab = currentTabs[index];
+    if (tab?.kind === "ssh" && tab.sessionId === undefined && !tab.exited) setStatus(t("app.status.connectAborted"));
     if (activeIdRef.current === id) setActiveId(currentTabs[index + 1]?.id ?? currentTabs[index - 1]?.id ?? 0);
     setTabs(current => current.filter(tab => tab.id !== id));
   };
@@ -589,7 +827,7 @@ export default function App() {
     return true;
   };
   const askSshClose = async (ids?: number[]): Promise<boolean> => {
-    const candidates = tabsRef.current.filter(tab => !ids || ids.includes(tab.id));
+    const candidates = tabsRef.current.filter(tab => tab.kind !== "tool").filter(tab => !ids || ids.includes(tab.id));
     const tunnelCount = ids ? 0 : (await invoke<TunnelStatus[]>("tunnel_list_status").catch(() => tunnelStatuses)).filter(s => ["running", "connecting", "reconnecting"].includes(s.state)).length;
     if (!shouldConfirmSsh(candidates, settingsRef.current.confirmCloseSsh) && !(tunnelCount && settingsRef.current.confirmCloseSsh)) return true;
     const active = activeSshTabs(candidates);
@@ -601,7 +839,7 @@ export default function App() {
       setSshClose(null); resolve(accepted);
     } }));
   };
-  const renameTab = (id: number, customTitle: string | undefined) => setTabs(current => current.map(tab => tab.id === id && isTerminalTab(tab) && tab.customTitle !== customTitle ? { ...tab, customTitle } : tab));
+  const renameTab = (id: number, customTitle: string | undefined) => setTabs(current => current.map(tab => tab.id === id && tab.kind !== "tool" && isTerminalTab(tab) && tab.customTitle !== customTitle ? { ...tab, customTitle } : tab));
   const closeTab = (id: number) => {
     if (id === 0 || windowClosing.current || closing.current.size) return;
     closing.current.add(id);
@@ -622,9 +860,12 @@ export default function App() {
     windowClosing.current = true;
     const locked: EditorHandle[] = [];
     let done = false;
+    let exiting = false;
+    let keepToolsLocked = false;
     let tunnelsStopped = false;
     let logsStopped = false;
     try {
+      await setToolsClosing(true);
       const approved = await closeAfterSsh(() => askSshClose(), async () => {
         await Promise.all(pendingOpens.current.values());
         // Freeze every document so a clean tab cannot become dirty mid-sequence.
@@ -635,7 +876,7 @@ export default function App() {
         // Without a usable data folder (setup, unreachable) there is nowhere to store the last tabs; closing must still work.
         const saveLastTabs = async () => { if (dataReadyRef.current) await invoke("last_tabs_save", { tabs: terminalDescriptors(tabsRef.current) }); };
         const stopLogs = async () => {
-          const terminalTabs = tabsRef.current.filter(tab => tab.kind !== "editor" && tab.kind !== "diff" && tab.kind !== "folderDiff");
+          const terminalTabs = tabsRef.current.filter(tab => tab.kind !== "tool").filter(isTerminalTab);
           if (terminalTabs.some(tab => logPaths[tab.id])) logsStopped = true;
           await Promise.all(terminalTabs.map(tab => stopLog(tab.id)));
         };
@@ -645,7 +886,7 @@ export default function App() {
           if (running > 0 && !(await new Promise<boolean>(resolve => setTransfersPrompt({ count: running, answer: accepted => { setTransfersPrompt(null); resolve(accepted); } })))) return false;
         }
         if (restart) {
-          await runSwitch({
+          exiting = await runSwitch({
             flushSettings: () => settingsSync.flush(),
             // Approved closing also stops tunnels; the backend refuses a folder switch while any runs.
             stopTunnels: async () => {
@@ -657,21 +898,31 @@ export default function App() {
             // Point of no return: the data folder switch, or the update download and installation.
             setDataDir: async () => { if (restart.kind === "dataDir") await dataDirSet(restart.path, restart.copy); else await restart.install(); },
             // An update does not touch the data folder: writes stay possible, the restart dialog only appears if the restart fails.
-            lock: () => { if (restart.kind === "dataDir") lockForSwitch(restart.copy); },
+            lock: () => { keepToolsLocked = true; if (restart.kind === "dataDir") lockForSwitch(restart.copy); },
             restart: () => appRestart(),
-            onRestartFailed: message => { if (restart.kind === "update") { setRestartForUpdate(true); setRestartRequired(true); setUpdateOpen(false); } setRestartError(message); },
+            onRestartFailed: message => {
+              if (restart.kind === "update") { setRestartForUpdate(true); setRestartRequired(true); setUpdateOpen(false); }
+              else setDataDirChange(null);
+              setRestartError(message);
+            },
           });
         } else {
           await settingsSync.flush();
           await saveLastTabs();
           await stopLogs();
           await getCurrentWindow().destroy();
+          exiting = true;
+        }
+        if (exiting) {
+          closeCommitted.current = true;
+          pendingDrafts.current.clear();
         }
         done = true;
       }
     } catch (reason) {
       if (restart?.kind === "update" && isRestartRequired(reason)) {
         // Windows: the app was shut down but the installer did not start. No further work, only the restart dialog.
+        keepToolsLocked = true;
         settingsSync.lock(); setRestartForUpdate(true); setRestartNotInstalled(true); setRestartRequired(true); setUpdateOpen(false);
         return false;
       }
@@ -679,7 +930,11 @@ export default function App() {
       if (restart) throw new Error(t("app.error.dataDirSwitch", { reason: errorText(reason) }));
       reportStatus(t("app.error.windowClose", { reason: errorText(reason) }));
     }
-    finally { for (const handle of locked) handle.unlock(); windowClosing.current = false; }
+    finally {
+      for (const handle of locked) handle.unlock();
+      await finishWindowClose(windowClosing, exiting, keepToolsLocked ? undefined : () => setToolsClosing(false))
+        .catch(reason => setStatus(errorText(reason)));
+    }
     return done;
   };
   const openEditor = (browserSource: BrowserTab, path: string) => {
@@ -719,7 +974,8 @@ export default function App() {
       }
       if (kinds[0] !== "file") throw new Error(t("app.error.unsupportedCompare"));
       const pair = await loadDiffPair(sources);
-      for (const source of sources) if (!rememberedSource(source, tabsRef.current)) throw "SESSION_CLOSED:";
+      const liveBrowserTabs = tabsRef.current.filter(tab => tab.kind !== "tool");
+      for (const source of sources) if (!rememberedSource(source, liveBrowserTabs)) throw "SESSION_CLOSED:";
       if (windowClosing.current) return;
       const id = nextId.current++;
       setDiffs(current => ({ ...current, [id]: pair }));
@@ -738,7 +994,7 @@ export default function App() {
   const restartTab = useCallback((id: number) => {
     if (windowClosing.current) return;
     setTabs(current => current.map(tab => {
-      if (tab.id !== id || !tab.exited) return tab;
+      if (tab.kind === "tool" || tab.id !== id || !tab.exited) return tab;
       liveTabs.current.add(id);
       if (tab.kind === "ssh" || tab.kind === "telnet" || tab.kind === "serial") sshTabs.current.add(id);
       return { ...tab, exited: false, sessionId: undefined, generation: (tab.generation ?? 0) + 1 };
@@ -749,35 +1005,35 @@ export default function App() {
     cancelTabTransfers(id);
     liveTabs.current.delete(id);
     removePrompts(id);
-    setTabs(current => current.map(tab => tab.id === id ? { ...tab, exited: true, sessionId: undefined } : tab));
+    setTabs(current => current.map(tab => tab.kind !== "tool" && tab.id === id ? { ...tab, exited: true, sessionId: undefined } : tab));
   }, [removePrompts, cancelTabTransfers]);
   const setSession = useCallback((id: number, sessionId: number | null) => {
     if (sessionId === null) cancelTabTransfers(id);
     else if (liveTabs.current.has(id) && sshTabs.current.has(id)) {
       const tab = tabsRef.current.find(t => t.id === id);
       if (tab?.kind === "ssh") sessions.current.set(id, sessionId);
-      if (tab) {
+      if (tab && tab.kind !== "tool") {
         const at = Date.now();
         const item: Recent = tab.savedSessionId ? { kind: "saved", sessionId: tab.savedSessionId, name: tab.title, at } : { kind: "quick", target: tab.target ?? "", at };
         void invoke("recent_add", { item }).then(recentList).then(setRecents).catch(reason => setStatus(errorText(reason)));
       }
     }
-    setTabs(current => current.map(tab => tab.id === id && !tab.exited ? { ...tab, sessionId: sessionId ?? undefined } : tab));
+    setTabs(current => current.map(tab => tab.kind !== "tool" && tab.id === id && !tab.exited ? { ...tab, sessionId: sessionId ?? undefined } : tab));
   }, [cancelTabTransfers]);
   const setCwd = useCallback((id: number, cwd: { host: string; path: string }) => {
     setTabs(current => current.map(tab => {
-      if (tab.id !== id) return tab;
+      if (tab.kind === "tool" || tab.id !== id) return tab;
       const changed = tab.cwd?.path !== cwd.path || tab.cwd.host !== cwd.host;
       const follow = changed && (settingsRef.current.followTerminalFolder || (!tab.cwd && tab.browserPath === "" && tab.kind !== "ssh"));
       return { ...tab, cwd, browserPath: follow ? cwd.path : tab.browserPath };
     }));
   }, []);
   const setBrowserAccess = useCallback((id: number, sessionId: number, mode: "sftp" | "exec" | "local", sudo: boolean) => {
-    setTabs(current => current.map(tab => tab.id === id && tab.sessionId === sessionId && !tab.exited
+    setTabs(current => current.map(tab => tab.kind !== "tool" && tab.id === id && tab.sessionId === sessionId && !tab.exited
       ? { ...tab, browserAccess: { sessionId, mode, sudo } } : tab));
   }, []);
   const setPath = useCallback((id: number, browserPath: string) => {
-    setTabs(current => current.map(tab => tab.id === id ? { ...tab, browserPath } : tab));
+    setTabs(current => current.map(tab => tab.kind !== "tool" && tab.id === id ? { ...tab, browserPath } : tab));
   }, []);
   const changeSettings = (input: Settings) => {
     const next = normalizeSettings(input);
@@ -785,7 +1041,7 @@ export default function App() {
     setSettings(next);
     settingsSync.schedule(next);
     if (next.followTerminalFolder && !settings.followTerminalFolder) {
-      setTabs(current => current.map(tab => tab.cwd ? { ...tab, browserPath: tab.cwd.path } : tab));
+      setTabs(current => current.map(tab => tab.kind !== "tool" && tab.cwd ? { ...tab, browserPath: tab.cwd.path } : tab));
     }
   };
   const queuePrompt = useCallback((tabId: number, prompt: SshPrompt) => {
@@ -793,12 +1049,14 @@ export default function App() {
       void declinePrompt(prompt).catch(() => undefined);
       return;
     }
+    if (tabId === -1 && answeredTunnelPrompts.current.has(prompt.requestId)) return;
     if (promptQueue.current.some(item => item.prompt.requestId === prompt.requestId)) return;
     promptQueue.current = [...promptQueue.current, { tabId, prompt }];
     setPrompts([...promptQueue.current]);
   }, []);
   const answer = (item: QueuedPrompt, value: boolean | string | null) => {
     if (promptQueue.current[0] !== item) return;
+    if (item.tabId === -1) answeredTunnelPrompts.current.add(item.prompt.requestId);
     promptQueue.current = promptQueue.current.slice(1);
     setPrompts([...promptQueue.current]);
     const pending = item.prompt.type === "hostKey"
@@ -807,16 +1065,46 @@ export default function App() {
     void pending.catch(() => setStatus(t("app.status.promptAnswerFailed")));
   };
   useEffect(() => {
-    const subscription = listen<number>("tunnel-prompt-closed", event => {
-      promptQueue.current = promptQueue.current.filter(item => item.prompt.requestId !== event.payload);
+    let disposed = false;
+    let revision = 0;
+    const sync = async () => {
+      const current = ++revision;
+      const previous = new Set(promptQueue.current.map(item => item.prompt.requestId));
+      const answered = [...answeredTunnelPrompts.current];
+      const { ids, tunnelPrompts } = await ownedPrompts();
+      if (disposed || current !== revision) return;
+      const pending = new Set(ids);
+      for (const id of answered) if (!pending.has(id)) answeredTunnelPrompts.current.delete(id);
+      promptQueue.current = promptQueue.current.filter(item => !previous.has(item.prompt.requestId) || pending.has(item.prompt.requestId));
       setPrompts([...promptQueue.current]);
-    });
-    return () => { void subscription.then(unlisten => unlisten()); };
-  }, []);
+      for (const prompt of tunnelPrompts) queuePrompt(-1, prompt);
+    };
+    const subscriptions = ["tunnel-prompt-closed", "werkterm-tool-tunnel-prompt"].map(event =>
+      listen(event, () => { void sync().catch(reason => setStatus(errorText(reason))); }, {
+        target: { kind: "WebviewWindow", label: "main" },
+      }));
+    void Promise.all(subscriptions).then(sync).catch(reason => setStatus(errorText(reason)));
+    return () => {
+      disposed = true;
+      for (const subscription of subscriptions) void subscription.then(unlisten => unlisten()).catch(() => undefined);
+    };
+  }, [queuePrompt]);
   const currentPrompt = prompts[0];
   const activeTab = tabs.find(tab => tab.id === activeId) ?? null;
   const activeEditor = activeId === null ? undefined : editors[activeId];
-  const browserTab = (activeTab?.kind === "diff" || activeTab?.kind === "folderDiff") ? null : activeEditor && activeTab ? browserForEditor(activeTab, activeEditor.source, tabs) : activeTab;
+  const lastBrowserId = useRef<number | null>(null);
+  const browserOwner = activeTab?.kind === "tool"
+    ? browserTabs.find(tab => tab.id === lastBrowserId.current)
+    : activeTab;
+  const browserEditor = browserOwner && editors[browserOwner.id];
+  const browserTab = !browserOwner || browserOwner.kind === "diff" || browserOwner.kind === "folderDiff" ? null
+    : browserEditor
+      ? activeTab?.kind === "tool" && !browserTabs.some(tab => tab.id === browserEditor.source.id)
+        ? null : browserForEditor(browserOwner, browserEditor.source, browserTabs)
+      : browserOwner;
+  useLayoutEffect(() => {
+    if (activeTab?.kind !== "tool" && browserTab) lastBrowserId.current = browserTab.id;
+  }, [activeTab, browserTab]);
   const quickTarget = activeTab?.kind === "ssh" && activeTab.sessionId !== undefined && !activeTab.exited && !activeTab.savedSessionId && !activeTab.saveDismissed ? parseQuickConnect(activeTab.target ?? "") : null;
   const offerSave = quickTarget && sessionsLoaded && !savedSessions.some(session => session.host.toLowerCase() === quickTarget.host.toLowerCase() && session.port === quickTarget.port && session.user === quickTarget.user);
   const dismissSave = (tabId: number) => setTabs(current => current.map(tab => tab.id === tabId ? { ...tab, saveDismissed: true } : tab));
@@ -833,8 +1121,8 @@ export default function App() {
     }
   };
   const toggleSessionLog = (id: number) => {
-    const tab = tabs.find(t => t.id === id);
-    if (!tab || tab.exited || tab.kind === "editor" || tab.sessionId === undefined || logBusy.current.has(id)) return;
+    const tab = browserTabs.find(t => t.id === id);
+    if (!tab || tab.exited || !isTerminalTab(tab) || tab.sessionId === undefined || logBusy.current.has(id)) return;
     logBusy.current.add(id);
     const operation = logPaths[id] ? stopLog(id).then(() => onLog(id, null)) : startLog(id, tab.title, settings).then(path => {
       if (tabsRef.current.some(t => t.id === id && !t.exited)) onLog(id, path);
@@ -850,7 +1138,7 @@ export default function App() {
       const mode = name.slice(6) as SplitMode;
       if (!["columns", "rows", "quad"].includes(mode)) return;
       changeSettings({ ...settings, splitMode: mode });
-      const initialPanes = seedPanes(tabs.filter(tab => tab.kind !== "editor" && tab.kind !== "diff" && tab.kind !== "folderDiff").map(tab => tab.id), activeId, paneCount(mode));
+      const initialPanes = seedPanes(tabs.filter(isTerminalTab).map(tab => tab.id), activeId, paneCount(mode));
       setPanes(initialPanes);
       if (activeId === null) setActiveId(initialPanes[0]);
       setFocusedPane(0); setRatios({ x: 50, y: 50 }); return;
@@ -872,14 +1160,12 @@ export default function App() {
       case "tabNumbers": changeSettings({ ...settings, tabNumbers: !settings.tabNumbers }); break;
       case "tabClose": changeSettings({ ...settings, tabClose: !settings.tabClose }); break;
       case "single": if (!multiExec) changeSettings({ ...settings, splitMode: "single" }); break;
-      case "ascii": case "ports": case "keygen": setTool(name); break;
-      case "certificates": openCertificate(null); break;
+      case "ascii": case "ports": case "keygen": case "certificates": case "tunnels": openTool(name); break;
       case "tux": setTimeout(() => window.dispatchEvent(new Event(tuxTestEvent)), 100); break;
       case "local": openTab("local"); break;
       case "wsl": if (hasWsl) openTab("wsl"); break;
       case "quick": setSidebarVisible(true); requestAnimationFrame(() => document.querySelector<HTMLInputElement>("input[data-quick-connect]")?.focus()); break;
       case "close": if (activeId !== null) closeTab(activeId); break;
-      case "tunnels": setTunnelsOpen(true); void reloadTunnels().catch(reason => setStatus(errorText(reason))); break;
       case "quit": void closeRequest.current(); break;
       case "newSession": setSessionDialog({}); break;
       case "sessions": showPanel(0); break;
@@ -906,8 +1192,8 @@ export default function App() {
       case "updates": setUpdateOpen(true); break;
     }
   };
-  const terminals = tabs.filter(tab => tab.kind !== "editor" && tab.kind !== "diff" && tab.kind !== "folderDiff");
-  const splitVisible = !multiExec && settings.splitMode !== "single" && activeId !== 0 && activeTab?.kind !== "editor" && activeTab?.kind !== "diff" && activeTab?.kind !== "folderDiff";
+  const terminals = browserTabs.filter(isTerminalTab);
+  const splitVisible = !multiExec && settings.splitMode !== "single" && activeId !== 0 && (!activeTab || isTerminalTab(activeTab));
   const terminalIds = terminals.map(tab => tab.id).join(",");
   useEffect(() => {
     if (settings.splitMode === "single") return;
@@ -924,7 +1210,7 @@ export default function App() {
     setPanes(current => assignPane(current, index, id));
     setActiveId(id);
   };
-  const gridVisible = multiExec && activeId !== 0 && activeTab?.kind !== "editor" && activeTab?.kind !== "diff" && activeTab?.kind !== "folderDiff";
+  const gridVisible = multiExec && activeId !== 0 && (!activeTab || isTerminalTab(activeTab));
   const macroRecipients = terminals.map(tab => ({ id: tab.id, exited: tab.exited || !terminalWriters.has(tab.id), checked: !unchecked.has(tab.id) }));
   const macros = useMacros({ activeId, recipients: macroRecipients, multiExec: gridVisible, report: setStatus, enabled: dataReady, showPanel: () => { showPanel(2); collapseSidebar(false); } });
   // Changes made outside (another device via the cloud folder): compare file fingerprints when the window gets focus.
@@ -1024,14 +1310,15 @@ export default function App() {
     const targets = distribute ? inputTargets(focused, recipients) : recipients.filter(t => t.id === focused && !t.exited).map(t => t.id);
     if (!targets.length) return;
     if (pasted && shouldConfirmPaste(data, settings.pasteConfirm)) {
-      const remembered = resolveRemembered({ text: data, multiExec: distribute, tabChoice: tabPasteChoices.current.get(focused), sessionId: tabs.find(t => t.id === focused)?.savedSessionId, remember: settings.pasteRemember });
+      const remembered = resolveRemembered({ text: data, multiExec: distribute, tabChoice: tabPasteChoices.current.get(focused), sessionId: browserTabs.find(t => t.id === focused)?.savedSessionId, remember: settings.pasteRemember });
       if (remembered) data = applyPasteChoice(data, remembered);
       else { setPasteRequest(current => current ?? { targets, data, multiExec: distribute, source: focused }); return; }
     }
     macros.capture(focused, pasted ? data.replace(/\r\n|\n/g, "\r") : data);
     targets.forEach(id => terminalWriters.get(id)?.(data, pasted));
   };
-  const menus = createMenus({ macros: macros.items, recording: macros.recording, savedSessions, settings, hasWsl, profiles: shellProfiles, adminHint, activeId, multiExec, updateVersion, logging: !!(activeId && logPaths[activeId]), canLog: !!activeTab && activeTab.kind !== "editor" && activeTab.kind !== "diff" && activeTab.kind !== "folderDiff" && !activeTab.exited && activeTab.sessionId !== undefined, canPaste: !!activeTab && activeTab.kind !== "editor" && activeTab.kind !== "diff" && activeTab.kind !== "folderDiff" && !activeTab.exited && activeTab.sessionId !== undefined, isLinux: /Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent) });
+  const connectedTerminal = !!activeTab && activeTab.kind !== "tool" && isTerminalTab(activeTab) && !activeTab.exited && activeTab.sessionId !== undefined;
+  const menus = createMenus({ macros: macros.items, recording: macros.recording, savedSessions, settings, hasWsl, profiles: shellProfiles, adminHint, activeId, multiExec, updateVersion, logging: !!(activeId && logPaths[activeId]), canLog: connectedTerminal, canPaste: connectedTerminal, isLinux: isLinuxDesktop() });
   const restoreTabs = () => setRestoreQueue([...lastTabs]);
   /** Switch from the settings dialog: same prompts as "Beenden", then data_dir_set and restart. Rejects with the error shown in the dialog. */
   const restartWithDataDir = async (path: string | null, copy: boolean) => { await closeRequest.current({ kind: "dataDir", path, copy }); };
@@ -1043,7 +1330,7 @@ export default function App() {
     <div hidden={!temporaryMenu && (settings.compact || settings.bars === "toolbar")}><MenuBar menus={menus} onAction={action} onOpen={reloadProfiles} /></div>
     {!settings.compact && settings.bars !== "menu" && <Toolbar hasWsl={hasWsl} menus={menus} shellName={shellName} multiExec={multiExec} onAction={action} />}
     <div className={`workspace ${settings.sidebarRight ? "sidebar-right" : ""}`}>
-      <div className="workspace-header">{sidebarVisible && <div className="quick-connect-slot" style={{ width: `calc(var(--sidebar-icon-width) + ${sidebarWidth}px)` }}><QuickConnect onConnect={connect} onStatus={reportStatus} /></div>}<TabBar onRename={renameTab} onLogToggle={toggleSessionLog} onOpenLogFolder={() => action("logFolder")} showNumbers={settings.tabNumbers} showClose={settings.tabClose} tabs={tabs.map(tab => ({ ...tab, recording: macros.recordingId === tab.id, connected: tab.sessionId !== undefined, shell: shellName, logPath: logPaths[tab.id], dirty: editors[tab.id]?.dirty, tooltip: editors[tab.id]?.document.path ?? (() => { const session = savedSessions.find(s => s.id === tab.savedSessionId); return session ? [tab.title, jumpHostHint(session, savedSessions)].filter(Boolean).join(" – ") : tab.title; })() }))} activeId={activeId} hasWsl={hasWsl} profiles={shellProfiles} adminHint={adminHint} onMenuOpen={reloadProfiles} onOpen={openTab} onClose={closeTab} onSelect={id => { if (panes.includes(id)) setFocusedPane(panes.indexOf(id)); setActiveId(id); }} /></div>
+      <div className="workspace-header">{sidebarVisible && <div className="quick-connect-slot" style={{ width: `calc(var(--sidebar-icon-width) + ${sidebarWidth}px)` }}><QuickConnect onConnect={connect} onStatus={reportStatus} /></div>}<TabBar onRename={renameTab} onLogToggle={toggleSessionLog} onOpenLogFolder={() => action("logFolder")} showNumbers={settings.tabNumbers} showClose={settings.tabClose} tabs={tabs.map(tab => tab.kind === "tool" ? tab : ({ ...tab, recording: macros.recordingId === tab.id, connected: tab.sessionId !== undefined, shell: shellName, logPath: logPaths[tab.id], dirty: editors[tab.id]?.dirty, tooltip: editors[tab.id]?.document.path ?? (() => { const session = savedSessions.find(s => s.id === tab.savedSessionId); return session ? [tab.title, jumpHostHint(session, savedSessions)].filter(Boolean).join(" – ") : tab.title; })() }))} activeId={activeId} hasWsl={hasWsl} profiles={shellProfiles} adminHint={adminHint} onMenuOpen={reloadProfiles} onOpen={openTab} onClose={closeTab} onSelect={id => { if (panes.includes(id)) setFocusedPane(panes.indexOf(id)); setActiveId(id); }} /></div>
       <div className="workspace-body">
       {sidebarVisible && <Sidebar width={sidebarWidth} onWidthChange={resizeSidebar} macrosPanel={macros.panel} markedSource={markedSource} onCompareFile={compareBrowserFile} collapsed={sidebarCollapsed} onCollapsedChange={collapseSidebar} toolItems={menus.find(menu => menu.id === "tools")?.items ?? []} onToolAction={action} onMultiExec={toggleMultiExec} active={sidebarPanel} onActive={setSidebarPanel} onOpenSettings={() => setSettingsOpen(true)} onAccess={setBrowserAccess} onOpenFile={openEditor} onOpenCertificate={openCertificate} savedSessions={savedSessions} onSavedConnect={connectSaved} onEditSession={session => setSessionDialog({ session })} onReloadSessions={reloadSessions} onSessionsDeleted={sessionsDeleted} sessionFolders={sessionFolders} onSessionsWritten={sessionsWritten} onUndoable={(message, undo) => { reportStatus(message); undoSlot.offer(message, undo); }} transferQueue={transferQueue} onStatus={reportStatus} tab={browserTab} settings={settings} onSettings={changeSettings} onPath={setPath} />}
       <main className="terminal-workspace" aria-label={t("app.terminalArea")}>
@@ -1052,7 +1339,7 @@ export default function App() {
         {offerSave && activeTab && quickTarget && <div className="connection-save"><span>{t("app.saveConnection.question")}</span><button title={t("app.saveConnection.title")} onClick={() => setSessionDialog({ tabId: activeTab.id, preferPassword: true, session: { kind: "ssh", id: "", name: `${quickTarget.user}@${quickTarget.host}`, folder: "", host: quickTarget.host, port: quickTarget.port, user: quickTarget.user, auth: { type: "default" }, source: null, ...(quickTarget.sshOptions ? { sshOptions: quickTarget.sshOptions.join("\n") } : {}) } })}>{t("app.saveConnection.save")}</button><button title={t("app.saveConnection.dismissTitle")} onClick={() => dismissSave(activeTab.id)}>{t("app.saveConnection.dismiss")}</button></div>}
         {gridVisible && <div className="multiexec-header"><strong>{t("app.multiExec.active")}</strong><button onClick={() => setUnchecked(new Set())}>{t("app.multiExec.all")}</button><button onClick={() => setUnchecked(new Set(terminals.map(t => t.id)))}>{t("app.multiExec.none")}</button><button onClick={toggleMultiExec}>{t("app.multiExec.end")}</button></div>}
         <div className={`terminal-stack ${gridVisible ? "multiexec-grid" : ""}`} style={gridVisible ? { gridTemplateColumns: `repeat(${gridColumns(terminals.length)}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${Math.ceil(terminals.length / gridColumns(terminals.length))}, minmax(0, 1fr))` } : undefined}>
-          <Suspense fallback={null}>{tabs.filter(tab => tab.kind !== "editor" && tab.kind !== "diff" && tab.kind !== "folderDiff").map(tab => <TerminalView fontResetToken={fontResetToken} logPath={logPaths[tab.id]} connected={tab.sessionId !== undefined} onLogToggle={toggleSessionLog} title={tab.title} logAlways={!!savedSessions.find(s => s.id === tab.savedSessionId)?.log_always} onLog={onLog} key={`${tab.id}:${tab.generation ?? 0}`} id={tab.id} serial={tab.serial} kind={tab.kind as ShellKind | "ssh" | "telnet" | "serial"} target={tab.target} savedSessionId={tab.savedSessionId} startCommand={tab.startCommand} profile={tab.profile} active={tab.id === activeId} visible={splitVisible ? panes.includes(tab.id) : gridVisible || tab.id === activeId} paneStyle={splitVisible && panes.includes(tab.id) ? { ...paneStyle(settings.splitMode, panes.indexOf(tab.id), ratios.x, ratios.y), paddingTop: 38 } : undefined} onFocusPane={splitVisible ? () => { setFocusedPane(panes.indexOf(tab.id)); setActiveId(tab.id); } : gridVisible ? () => { if (tab.id !== activeId) setActiveId(tab.id); } : undefined} exited={tab.exited}
+          <Suspense fallback={null}>{terminals.map(tab => <TerminalView fontResetToken={fontResetToken} logPath={logPaths[tab.id]} connected={tab.sessionId !== undefined} onLogToggle={toggleSessionLog} title={tab.title} logAlways={!!savedSessions.find(s => s.id === tab.savedSessionId)?.log_always} onLog={onLog} key={`${tab.id}:${tab.generation ?? 0}`} id={tab.id} serial={tab.serial} kind={tab.kind as ShellKind | "ssh" | "telnet" | "serial"} target={tab.target} savedSessionId={tab.savedSessionId} startCommand={tab.startCommand} profile={tab.profile} active={tab.id === activeId} visible={splitVisible ? panes.includes(tab.id) : gridVisible || tab.id === activeId} paneStyle={splitVisible && panes.includes(tab.id) ? { ...paneStyle(settings.splitMode, panes.indexOf(tab.id), ratios.x, ratios.y), paddingTop: 38 } : undefined} onFocusPane={splitVisible ? () => { setFocusedPane(panes.indexOf(tab.id)); setActiveId(tab.id); } : gridVisible ? () => { if (tab.id !== activeId) setActiveId(tab.id); } : undefined} exited={tab.exited}
             onInput={receiveInput} monitoringSource={!settings.monitoring || tab.id !== activeId || tab.exited || tab.sessionId === undefined ? undefined : tab.kind === "ssh" ? { type: "ssh", sessionId: tab.sessionId } : tab.kind === "local" || tab.kind === "wsl" ? { type: "local", tabId: tab.id, wsl: tab.kind === "wsl", wslDistro: wslDistroFromProfile(tab.profile) } : undefined}
             gridFooter={gridVisible ? <div className="multiexec-footer"><span>{displayTitle(tab)}</span><label><input type="checkbox" disabled={tab.exited} checked={!unchecked.has(tab.id)} onChange={e => setUnchecked(current => { const next = new Set(current); if (e.target.checked) next.delete(tab.id); else next.add(tab.id); return next; })} />{t("app.multiExec.receive")}</label></div> : undefined}
             preferences={settings} shellIntegration={settings.shellIntegration} sshPromptCommand={settings.sshPromptCommand}
@@ -1060,7 +1347,19 @@ export default function App() {
           {splitVisible && <SplitLayout mode={settings.splitMode} panes={panes} terminals={terminals.map(tab => ({ id: tab.id, title: displayTitle(tab) }))} focusedIndex={activeId !== null && panes.includes(activeId) ? panes.indexOf(activeId) : focusedPane} ratios={ratios} onRatios={setRatios} onAssign={assignSplit}
             onFocus={index => { setFocusedPane(index); setActiveId(panes[index] ?? null); }}
             onNew={index => { setFocusedPane(index); const id = nextId.current; openTab("local"); setPanes(current => assignPane(current, index, id)); }} />}
-          {Object.entries(folderDiffs).map(([key, pair]) => <div key={key} id={`folderDiff-${key}`} role="tabpanel" aria-labelledby={`tab-${key}`} hidden={activeId !== Number(key)} style={{ height: "100%" }}><FolderDiffView initial={pair} onOpen={compareFiles} onTitle={sources => setTabs(current => current.map(tab => tab.id === Number(key) ? { ...tab, ...folderDiffTitle(sources) } : tab))} /></div>)}
+          {tabs.filter(tab => tab.kind === "tool").map(({ id, tool, certificateRequest, draft }) => {
+            const relocate = { destination: "window" as const, run: () => detachTool(tool) };
+            return <div key={id} id={`tool-${id}`} className="tool-tabpanel" role="tabpanel" aria-labelledby={`tab-${id}`} hidden={activeId !== id}>
+              <ToolDraftProvider instance={draft}>
+                <ModalScope.Provider value={activeId === id}>
+                  {tool === "certificates" ? <CertificateTool relocate={relocate} requestKey={certificateRequest?.key} source={certificateRequest?.source} settings={settings} sessions={savedSessions} npmPromptChannel={tunnelPromptChannel} onSettingsChange={update => { const current = settingsRef.current; changeSettings({ ...current, ...update(current) }); }} />
+                    : tool === "tunnels" ? <TunnelDialog relocate={relocate} sessions={savedSessions} tunnels={tunnels} statuses={tunnelStatuses} reload={reloadTunnels} start={startTunnel} />
+                    : <ToolDialog relocate={relocate} kind={tool} />}
+                </ModalScope.Provider>
+              </ToolDraftProvider>
+            </div>;
+          })}
+          {Object.entries(folderDiffs).map(([key, pair]) => <div key={key} id={`folderDiff-${key}`} role="tabpanel" aria-labelledby={`tab-${key}`} hidden={activeId !== Number(key)} style={{ height: "100%" }}><FolderDiffView initial={pair} onOpen={compareFiles} onTitle={sources => setTabs(current => current.map(tab => tab.kind === "folderDiff" && tab.id === Number(key) ? { ...tab, ...folderDiffTitle(sources) } : tab))} /></div>)}
           <Suspense fallback={null}>{Object.entries(diffs).map(([key, pair]) => <div key={key} id={`diff-${key}`} role="tabpanel" aria-labelledby={`tab-${key}`} hidden={activeId !== Number(key)} style={{ height: "100%" }}><DiffView pair={pair} settings={settings} onOpen={source => openEditor(source.tab, source.path)} /></div>)}</Suspense>
           <Suspense fallback={<div className="terminal-empty">{t("app.status.editorLoading")}</div>}>{Object.entries(editors).map(([key, editor]) => {
             const id = Number(key);
@@ -1082,16 +1381,17 @@ export default function App() {
     <footer className="statusbar" role="status" aria-live="polite">
       {transfer && <><button type="button" onClick={() => transferQueue.cancelCurrent()}>{t("common.cancel")}</button><progress aria-label={transfer.text} max={1} {...(transfer.progress === null ? {} : { value: transfer.progress })} /></>}
       {transfer && <span className="statusbar-text" title={statusText}>{statusText}</span>}
-      {macros.playing && <button onClick={macros.cancel}>{t("app.footer.cancelMacro")}</button>}{activeTunnels > 0 && <button onClick={() => setTunnelsOpen(true)}>{t("app.footer.tunnels", { count: activeTunnels })}</button>}{updateVersion && <button type="button" className="update-available" onClick={() => setUpdateOpen(true)}>{t("app.footer.updateAvailable", { version: updateVersion })}</button>}{multiExec && <span>{tp("app.multiExec.status", terminals.length, { active: terminals.filter(tab => !tab.exited && !unchecked.has(tab.id)).length })} · </span>}{activeTab && connectionStatus(activeTab.kind, activeTab.serial) && <span>{connectionStatus(activeTab.kind, activeTab.serial)} · </span>}{!transfer && <span title={statusText}>{statusText}</span>}{undoEntry && !transfer && (activeEditor ? activeEditor.status : status) === undoEntry.message && <button type="button" onClick={undoSlot.take}>{t("app.footer.undo")}</button>}</footer>
+      {macros.playing && <button onClick={macros.cancel}>{t("app.footer.cancelMacro")}</button>}{activeTunnels > 0 && <button onClick={() => openTool("tunnels")}>{t("app.footer.tunnels", { count: activeTunnels })}</button>}{updateVersion && <button type="button" className="update-available" onClick={() => setUpdateOpen(true)}>{t("app.footer.updateAvailable", { version: updateVersion })}</button>}{multiExec && <span>{tp("app.multiExec.status", terminals.length, { active: terminals.filter(tab => !tab.exited && !unchecked.has(tab.id)).length })} · </span>}{activeTab && activeTab.kind !== "tool" && connectionStatus(activeTab.kind, activeTab.serial) && <span>{connectionStatus(activeTab.kind, activeTab.serial)} · </span>}{!transfer && <span title={statusText}>{statusText}</span>}{undoEntry && !transfer && (activeEditor ? activeEditor.status : status) === undoEntry.message && <button type="button" onClick={undoSlot.take}>{t("app.footer.undo")}</button>}</footer>
     {macros.dialogs}
-    {pasteRequest && <PasteDialog text={pasteRequest.data} count={pasteRequest.targets.length} multiExec={pasteRequest.multiExec} hasProfile={!pasteRequest.multiExec && !!tabs.find(t => t.id === pasteRequest.source)?.savedSessionId} onAnswer={(text, remember) => {
+    {pasteRequest && <PasteDialog text={pasteRequest.data} count={pasteRequest.targets.length} multiExec={pasteRequest.multiExec} hasProfile={!pasteRequest.multiExec && !!browserTabs.find(t => t.id === pasteRequest.source)?.savedSessionId} onAnswer={(text, remember) => {
       if (text !== null && remember && (remember.scope === "global" || !pasteRequest.multiExec)) {
         const source = pasteRequest.source;
         if (remember.scope === "tab") {
           if (tabsRef.current.some(t => t.id === source)) { tabPasteChoices.current.set(source, remember.choice); setTabPasteCount(tabPasteChoices.current.size); } else setStatus(t("app.status.choiceNotRemembered"));
         } else {
           const before = settingsRef.current.pasteRemember;
-          const after = rememberChoice(before, remember.scope, tabsRef.current.find(t => t.id === source)?.savedSessionId, remember.choice);
+          const sourceTab = tabsRef.current.find(tab => tab.id === source);
+          const after = rememberChoice(before, remember.scope, sourceTab?.kind === "tool" ? undefined : sourceTab?.savedSessionId, remember.choice);
           if (after === before) setStatus(t("app.status.choiceNotRemembered")); else changeSettings({ ...settingsRef.current, pasteRemember: after });
         }
       }
@@ -1100,11 +1400,8 @@ export default function App() {
       setPasteRequest(null);
       requestAnimationFrame(() => document.querySelector<HTMLElement>(`#terminal-${activeId} .xterm-helper-textarea`)?.focus());
     }} />}
-    {tunnelsOpen && <TunnelDialog sessions={savedSessions} tunnels={tunnels} statuses={tunnelStatuses} reload={reloadTunnels} start={startTunnel} onClose={() => setTunnelsOpen(false)} />}
     {tunnelConfirmation && <TunnelConfirmDialog onAnswer={accepted => { setTunnelConfirmation(null); tunnelConfirmation(accepted); }} />}
     {diffDialog && <DiffDialog onCompare={compareFiles} onClose={() => setDiffDialog(false)} />}
-    {tool === "certificates" ? <CertificateTool key={certificateRequest.key} source={certificateRequest.source} settings={settings} sessions={savedSessions} npmPromptChannel={tunnelPromptChannel} onSettingsChange={changeSettings} onClose={() => setTool(null)} />
-      : tool && <ToolDialog kind={tool} onClose={() => setTool(null)} />}
     {settingsOpen && <SettingsDialog settings={settings} onChange={changeSettings} tabPasteCount={tabPasteCount} onResetTabPaste={() => { tabPasteChoices.current.clear(); setTabPasteCount(0); }} onClearRecents={() => { void invoke("recent_clear").then(() => setRecents([])).catch(reason => setStatus(errorText(reason))); }} onClose={() => setSettingsOpen(false)}
       onChangeDataDir={current => { void pickForChange(current); }} onDefaultDataDir={current => changeDataDirFrom(current, { kind: "default", path: current.defaultPath })} />}
     {dataDirChange && <DataDirDialog mode="change" status={dataDirChange.status} initialChoice={dataDirChange.choice} onApply={restartWithDataDir} onCancel={() => setDataDirChange(null)} />}
@@ -1114,7 +1411,8 @@ export default function App() {
       onRetry={() => void runDataErrorAction(async () => { await bootstrapData(); })} onReset={() => void runDataErrorAction(resetPointer)} />}
     {transfersPrompt && <UpdateTransfersDialog count={transfersPrompt.count} onAnswer={transfersPrompt.answer} />}
     {updateOpen && <UpdateDialog channel={settings.updateChannel} onInstall={installUpdate} onChecked={update => setUpdateVersion(markerVersion(update))} onClose={() => setUpdateOpen(false)} />}
-    {restartRequired && <RestartDialog busy={restartBusy} error={restartError} update={restartForUpdate} notInstalled={restartNotInstalled} onRestart={() => void retryRestart()} />}
+    {restartRequired && <RestartDialog busy={restartBusy} error={restartError} update={restartForUpdate} notInstalled={restartNotInstalled}
+      onRestart={() => void retryRestart()} />}
     {serialPermission && <SerialPermissionDialog key={serialPermission.id} info={serialPermission.info}
       onClose={() => setSerialPermission(null)}
       onRetry={() => { setActiveId(serialPermission.id); restartTab(serialPermission.id); setSerialPermission(null); }}

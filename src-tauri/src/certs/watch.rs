@@ -15,15 +15,35 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
+use tauri::{AppHandle, Emitter, State, WebviewWindow, async_runtime::spawn_blocking};
 
 const INTERVAL: Duration = Duration::from_millis(500);
 /// Project and request folders that get their own (non-recursive) watch besides the base
 /// folder: everything the overview can list, taken from its limits.
 const MAX_WATCHED_FOLDERS: usize = store::LIMITS.projects + store::LIMITS.requests;
 
-#[derive(Clone, Default)]
-pub struct CertState(Arc<Latest<StoreWatcher>>);
+#[derive(Default)]
+pub struct CertState {
+    main: Arc<Latest<StoreWatcher>>,
+    window: Mutex<Option<Arc<Latest<StoreWatcher>>>>,
+}
+
+impl CertState {
+    fn watcher(&self, window: &WebviewWindow) -> Result<Arc<Latest<StoreWatcher>>, String> {
+        if window.label() == "main" {
+            return Ok(Arc::clone(&self.main));
+        }
+        let mut slot = self.window.lock().map_err(|_| FAILED)?;
+        Ok(Arc::clone(slot.get_or_insert_with(Default::default)))
+    }
+
+    pub(crate) fn close_tool_window(&self) {
+        if let Ok(mut slot) = self.window.lock() {
+            let removed = slot.take();
+            spawn_blocking(move || drop(removed));
+        }
+    }
+}
 
 /// Holds the value of the most recent request. Each request takes a generation first;
 /// a slow request that finishes after a newer one has started is discarded.
@@ -162,6 +182,16 @@ struct Base {
     projects: Projects,
 }
 
+fn archive_relative(path: &Path) -> Option<&Path> {
+    let mut parts = path.components();
+    match parts.next() {
+        Some(Component::Normal(name)) if super::archive::is_archive_name(name) => {
+            Some(parts.as_path())
+        }
+        _ => None,
+    }
+}
+
 impl Base {
     fn new(path: &Path, projects: Projects) -> Self {
         let mut paths = vec![path.to_path_buf()];
@@ -185,8 +215,9 @@ impl Base {
     fn relevant(&self, event: &Event) -> bool {
         event.need_rescan()
             || event.paths.iter().any(|path| {
-                self.relative(path)
-                    .is_some_and(|rest| rest.components().count() <= 3)
+                self.relative(path).is_some_and(|rest| {
+                    archive_relative(rest).unwrap_or(rest).components().count() <= 3
+                })
             })
     }
 
@@ -202,6 +233,13 @@ impl Base {
     /// in a request folder, folders in a project): the classification may flip. Files in
     /// request folders of a project: the project may turn into a request folder.
     fn changes_folders(&self, rest: &Path) -> Option<bool> {
+        if let Some(archived) = archive_relative(rest) {
+            return match archived.components().count() {
+                0..=2 => Some(true),
+                3 => Some(false),
+                _ => None,
+            };
+        }
         let parts: Vec<_> = rest.components().collect();
         match parts.as_slice() {
             [Component::Normal(_)] => Some(true),
@@ -281,11 +319,19 @@ impl Folders {
             .iter()
             .filter_map(|(_, path)| path.file_name().map(OsString::from))
             .collect();
+        let archive = super::archive::archive_root(base).ok().flatten();
+        let archived = archive
+            .as_ref()
+            .and_then(|root| store::layout(root, store::LIMITS).ok())
+            .unwrap_or_default();
         let wanted: BTreeSet<_> = layout
             .projects
             .into_iter()
             .map(|(_, path)| path)
             .chain(layout.requests.into_iter().map(|(path, _)| path))
+            .chain(archive)
+            .chain(archived.projects.into_iter().map(|(_, path)| path))
+            .chain(archived.requests.into_iter().map(|(path, _)| path))
             .take(MAX_WATCHED_FOLDERS)
             .collect();
         let (keep, stale): (BTreeSet<_>, BTreeSet<_>) = std::mem::take(&mut self.0)
@@ -377,7 +423,7 @@ struct StoreWatcher {
 }
 
 impl StoreWatcher {
-    fn start(app: AppHandle, path: PathBuf, base_dir: String) -> Result<Self, String> {
+    fn start(app: AppHandle, path: PathBuf, label: String) -> Result<Self, String> {
         let wake = Arc::new(Wake::default());
         let mut watch = StoreWatch::start(path, Arc::clone(&wake))?;
         let worker_wake = Arc::clone(&wake);
@@ -387,7 +433,7 @@ impl StoreWatcher {
             .spawn(move || {
                 worker_wake.run(|resync| {
                     watch.resync(&resync);
-                    let _ = app.emit("cert-store-changed", &base_dir);
+                    let _ = app.emit_to(&label, "cert-store-changed", ());
                 });
             })
             .map_err(super::file_error)?;
@@ -417,20 +463,22 @@ fn watch_error(error: notify::Error) -> String {
 pub async fn cert_store_watch(
     app: AppHandle,
     state: State<'_, CertState>,
+    window: WebviewWindow,
     base_dir: String,
 ) -> Result<(), String> {
-    let state = state.inner().clone();
-    let generation = state.0.begin();
+    let state = state.watcher(&window)?;
+    let generation = state.begin();
+    let label = window.label().to_owned();
     spawn_blocking(move || {
         let started =
-            base_directory(&base_dir).and_then(|path| StoreWatcher::start(app, path, base_dir));
+            base_directory(&base_dir).and_then(|path| StoreWatcher::start(app, path, label));
         let (watcher, result) = match started {
             Ok(watcher) => (Some(watcher), Ok(())),
             // A failed newest request still ends the previous watch.
             Err(error) => (None, Err(error)),
         };
         // The previous or rejected watcher stops and joins here, outside the state lock.
-        let finished = state.0.finish(generation, watcher, |current| {
+        let finished = state.finish(generation, watcher, |current| {
             current.wake.update(|signal| signal.active = true);
         })?;
         drop(finished);
@@ -441,11 +489,14 @@ pub async fn cert_store_watch(
 }
 
 #[tauri::command]
-pub async fn cert_store_unwatch(state: State<'_, CertState>) -> Result<(), String> {
-    let state = state.inner().clone();
-    let generation = state.0.begin();
+pub async fn cert_store_unwatch(
+    state: State<'_, CertState>,
+    window: WebviewWindow,
+) -> Result<(), String> {
+    let state = state.watcher(&window)?;
+    let generation = state.begin();
     // Drop and join outside the state mutex and off the async runtime.
-    spawn_blocking(move || state.0.finish(generation, None, |_| {}).map(drop))
+    spawn_blocking(move || state.finish(generation, None, |_| {}).map(drop))
         .await
         .map_err(|_| FAILED)?
 }
@@ -582,6 +633,80 @@ mod tests {
                 .sync(&mut recorder, &base.join("missing"), &BTreeSet::new())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn watches_archived_requests_at_the_extra_level() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let request = base.join("_archive/project/request");
+        let file = request.join("cert.crt");
+        std::fs::create_dir_all(&request).unwrap();
+        std::fs::write(&file, b"").unwrap();
+        let mut recorder = Recorder::default();
+        let projects = Folders::default()
+            .sync(&mut recorder, base, &BTreeSet::new())
+            .unwrap();
+        assert!(projects.is_empty());
+        assert_eq!(
+            recorder.added,
+            [
+                base.join("_archive"),
+                base.join("_archive/project"),
+                request.clone()
+            ]
+        );
+        let base = Base::new(base, Projects::default());
+        let kind = EventKind::Create(notify::event::CreateKind::File);
+        let event = Event::new(kind).add_path(file);
+        assert!(base.relevant(&event));
+        let mut resync = Resync::default();
+        base.note(&event, &mut resync);
+        assert!(resync.folders);
+        assert!(!base.relevant(&Event::new(kind).add_path(request.join("more/deep.crt"))));
+    }
+
+    #[test]
+    fn matches_archive_events_case_insensitively_by_component() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = Base::new(temp.path(), Projects::default());
+        let kind = EventKind::Create(notify::event::CreateKind::File);
+        for name in ["_archive", "_ARCHIVE", "_Archive"] {
+            let path = PathBuf::from(name).join("project/request/cert.crt");
+            assert_eq!(base.changes_folders(&path), Some(false));
+            assert!(base.relevant(&Event::new(kind).add_path(temp.path().join(path))));
+        }
+        assert!(!base.relevant(
+            &Event::new(kind).add_path(temp.path().join("_archive-other/project/request/cert.crt"))
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prioritizes_live_requests_over_archived_folders_at_the_watch_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        for index in 0..store::LIMITS.projects {
+            std::fs::create_dir(base.join(format!("project-{index:03}"))).unwrap();
+        }
+        for index in 0..(store::LIMITS.requests - 2) {
+            let request = base.join(format!("request-{index:03}"));
+            std::fs::create_dir(&request).unwrap();
+            std::fs::write(request.join("test.csr"), b"").unwrap();
+        }
+        let root = base.join("_ARCHIVE");
+        let project = root.join("project");
+        let archived = project.join("request");
+        std::fs::create_dir_all(&archived).unwrap();
+        let mut folders = Folders::default();
+        folders
+            .sync(&mut Recorder::default(), base, &BTreeSet::new())
+            .unwrap();
+        assert_eq!(folders.0.len(), MAX_WATCHED_FOLDERS);
+        assert!(folders.0.contains(&base.join("request-497")));
+        assert!(folders.0.contains(&root));
+        assert!(folders.0.contains(&project));
+        assert!(!folders.0.contains(&archived));
     }
 
     #[test]

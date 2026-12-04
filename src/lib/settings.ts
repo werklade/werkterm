@@ -8,7 +8,9 @@ export type UpdateChannelSetting = "stable" | "test";
 /** Allowed overall interface sizes in percent (webview zoom). */
 export const uiScales = [90, 100, 110, 125, 150] as const;
 export type UiScale = typeof uiScales[number];
+export type ToolOpening = "tab" | "window";
 export interface Settings {
+  toolOpening: ToolOpening;
   design: string;
   iconSet: string;
   tuxEnabled: boolean; tuxIdleMinutes: number; tuxCount: number;
@@ -67,6 +69,7 @@ export function normalizeCertOrgProfiles(input: unknown): CertOrgProfile[] {
   return result;
 }
 export const defaultSettings: Settings = {
+  toolOpening: "tab",
   design: "Werklade Dunkel",
   iconSet: "Werklade",
   tuxEnabled: true, tuxIdleMinutes: 10, tuxCount: 4,
@@ -101,6 +104,7 @@ export function normalizeSettings(input: unknown): Settings {
   for (const [key, min, max] of [["tuxIdleMinutes", 1, 120], ["tuxCount", 1, 8], ["fontSize", 8, 32], ["editorFontSize", 8, 32], ["lineHeight", 1, 2], ["scrollback", 1000, 100000]] as const) {
     const value = v[key]; if (typeof value === "number" && Number.isFinite(value)) result[key] = Math.max(min, Math.min(max, key === "lineHeight" ? value : Math.round(value)));
   }
+  if (v.toolOpening === "window") result.toolOpening = v.toolOpening;
   if (v.rightClick === "menu" || v.rightClick === "paste") result.rightClick = v.rightClick;
   if (typeof v.logFolder === "string") result.logFolder = v.logFolder;
   if (typeof v.certStoreFolder === "string") result.certStoreFolder = v.certStoreFolder.slice(0, 1024);

@@ -13,7 +13,7 @@ use tauri::async_runtime::spawn_blocking;
 use time::{Date, Month};
 use zeroize::Zeroizing;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoreList {
     entries: Vec<StoreEntry>,
@@ -54,7 +54,6 @@ struct StoreKey {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StoreCertificate {
-    #[serde(skip)]
     sha256: String,
     file: String,
     subject: String,
@@ -299,7 +298,7 @@ fn inspect_folder(path: &Path, project: Option<&str>, now: i64) -> StoreEntry {
         });
     let mut entry = StoreEntry {
         folder_name: escape_ui(&raw_name),
-        path: escape_ui(&path.to_string_lossy()),
+        path: path.to_string_lossy().into_owned(),
         project: project.map(escape_ui),
         domain: escape_ui(domain),
         created,
@@ -565,9 +564,16 @@ fn read_folder(
     limit: usize,
     budget: &mut Budget,
     stop_at_request_file: bool,
+    skip_archive: bool,
 ) -> io::Result<Listing> {
     let mut listing = Listing::default();
-    for (index, entry) in fs::read_dir(dir)?.enumerate() {
+    let entries = fs::read_dir(dir)?.filter(|entry| {
+        !skip_archive
+            || !entry
+                .as_ref()
+                .is_ok_and(|entry| super::archive::is_archive_name(&entry.file_name()))
+    });
+    for (index, entry) in entries.enumerate() {
         if index == limit {
             listing.unread = true;
             break;
@@ -586,7 +592,7 @@ fn read_folder(
             if stop_at_request_file {
                 break;
             }
-        } else if metadata.is_dir() {
+        } else if super::archive::real_dir(&path, &metadata).unwrap_or(false) {
             listing.folders.push(path);
         }
     }
@@ -606,7 +612,7 @@ enum Kind {
 /// An unreadable folder counts as a request folder, so the overview shows its error.
 /// None: the listing budget ran out.
 fn classify(path: &Path, limits: Limits, budget: &mut Budget) -> Option<Kind> {
-    let Ok(listing) = read_folder(path, limits.project_entries, budget, false) else {
+    let Ok(listing) = read_folder(path, limits.project_entries, budget, false, false) else {
         return Some(Kind::Request);
     };
     if listing.exhausted {
@@ -614,7 +620,7 @@ fn classify(path: &Path, limits: Limits, budget: &mut Budget) -> Option<Kind> {
     }
     if listing.request_files {
         for folder in &listing.folders {
-            match read_folder(folder, limits.project_entries, budget, true) {
+            match read_folder(folder, limits.project_entries, budget, true, false) {
                 Ok(sub) if sub.exhausted => return None,
                 Ok(sub) if sub.request_files => {
                     return Some(Kind::Project(listing.folders, listing.unread));
@@ -642,6 +648,7 @@ pub(super) fn has_request_files(path: &Path) -> bool {
         LIMITS.project_entries,
         &mut Budget(LIMITS.total_entries),
         true,
+        false,
     )
     .is_ok_and(|listing| listing.request_files)
 }
@@ -662,7 +669,7 @@ pub(super) struct Layout {
 /// certificate files.
 pub(super) fn layout(base_dir: &Path, limits: Limits) -> io::Result<Layout> {
     let mut budget = Budget(limits.total_entries);
-    let base = read_folder(base_dir, limits.base_entries, &mut budget, false)?;
+    let base = read_folder(base_dir, limits.base_entries, &mut budget, false, true)?;
     let mut layout = Layout {
         truncated: base.unread || base.exhausted,
         ..Layout::default()
@@ -712,7 +719,11 @@ pub(super) fn layout(base_dir: &Path, limits: Limits) -> io::Result<Layout> {
 
 fn list(base_dir: &str, limits: Limits) -> Result<StoreList, String> {
     let base_dir = base_directory(base_dir)?;
-    let layout = layout(&base_dir, limits).map_err(file_error)?;
+    list_root(&base_dir, limits)
+}
+
+pub(super) fn list_root(base_dir: &Path, limits: Limits) -> Result<StoreList, String> {
+    let layout = layout(base_dir, limits).map_err(file_error)?;
     let now = view::now_unix();
     let entries = layout
         .requests
@@ -730,6 +741,82 @@ fn list(base_dir: &str, limits: Limits) -> Result<StoreList, String> {
             .filter(|name| project::is_listable_project_name(name))
             .collect(),
     })
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveInfo {
+    requests: u32,
+    keys: u32,
+    certificates: u32,
+    unknown: u32,
+    valid_certificates: Vec<ValidCertificate>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ValidCertificate {
+    folder: String,
+    not_after: i64,
+    sha256: String,
+}
+
+impl RemoveInfo {
+    pub(super) fn inspect(&mut self, path: &Path, folder: &str, now: i64) {
+        let extension = extension(path);
+        if !matches!(extension.as_str(), "csr" | "key" | "pem" | "crt" | "cer") {
+            self.unknown += 1;
+            return;
+        }
+        let Ok(data) = read_file(path) else {
+            self.unknown += 1;
+            return;
+        };
+        if extension == "csr" {
+            self.requests += 1;
+        }
+        let labels = pem_labels(&data);
+        let key = extension == "key" || (extension == "pem" && labels.key);
+        let mut unknown = false;
+        if key {
+            self.keys += 1;
+            unknown = super::keys::decode(&data, None)
+                .is_err_and(|error| code_of(&error) != Some("CERT_KEY_PASSPHRASE_REQUIRED"));
+            if extension == "key" || !labels.public {
+                self.unknown += u32::from(unknown);
+                return;
+            }
+        }
+        let Ok(parsed) = view::view_store_bytes(&data, now) else {
+            self.unknown += 1;
+            return;
+        };
+        if extension == "csr" {
+            self.unknown +=
+                u32::from(parsed.csr.is_none() || parsed.skipped_blocks > 0 || labels.key);
+            return;
+        }
+        self.unknown += u32::from(
+            unknown
+                || parsed.certificates.is_empty()
+                || parsed.skipped_blocks > 0
+                || (!key && labels.key),
+        );
+        for cert in parsed.certificates.into_iter().filter(|cert| !cert.is_ca) {
+            self.certificates += 1;
+            if cert.not_before <= now && cert.not_after > now {
+                self.valid_certificates.push(ValidCertificate {
+                    folder: escape_ui(folder),
+                    not_after: cert.not_after,
+                    sha256: cert.sha256,
+                });
+            }
+        }
+    }
+
+    pub(super) fn unclassified(&mut self) {
+        self.unknown += 1;
+    }
 }
 
 pub(crate) fn listed_fingerprints(

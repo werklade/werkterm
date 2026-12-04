@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "tool-clipboard",
+  "description": "Clipboard writes for certificates, ASCII and key generation",
+  "windows": [
+    "tool-ascii",
+    "tool-keygen",
+    "tool-certificates"
+  ],
+  "permissions": [
+    "clipboard-manager:allow-write-text"
+  ]
+}

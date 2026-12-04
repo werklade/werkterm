@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
+import { setLanguage } from "../i18n";
+import type { NpmSnapshot, NpmConnection } from "../lib/npm";
+import { CertificateRemoveDialog } from "./CertificateRemoveDialog";
 import type { CertInfo, CertView, FetchResult, StoreEntry } from "../lib/certs";
 import type { DirEntry } from "../lib/fs";
 import { defaultSettings, type CertOrgProfile } from "../lib/settings";
@@ -8,7 +11,7 @@ import { BrowserContextMenu } from "./BrowserContextMenu";
 import { CertificateCard, CertViewResult, FetchResultView, StatusBadge } from "./CertificateCard";
 import { CertificateTool } from "./CertificateTool";
 import { actOnEnter, RequestSection } from "./CertificateRequest";
-import { EntryCard, ExportDialog, NoMatches, OverviewResults, OverviewSummary, OverviewToolbar } from "./CertificateOverview";
+import { certificateUsages, EntryCard, ExportDialog, NoMatches, OverviewArchive, OverviewResults, OverviewStoreSections, OverviewSummary, OverviewToolbar } from "./CertificateOverview";
 import { MoveDialog } from "./CertificateProjects";
 import { defaultOverviewView } from "../lib/certProject";
 import { groupEntries } from "../lib/certs";
@@ -126,7 +129,7 @@ describe("server check result", () => {
 
 describe("first setup", () => {
   it("shows the setup panel with the guide in the overview and the request tab while no folder is set", () => {
-    const html = render(<CertificateTool settings={defaultSettings} onSettingsChange={noop} onClose={noop} />);
+    const html = render(<CertificateTool settings={defaultSettings} onSettingsChange={noop} />);
     expect(html.match(/Hauptordner für Zertifikate festlegen/g)).toHaveLength(2);
     expect(html.match(/role="note"/g)).toHaveLength(2);
     expect(html).toContain("&lt;domain&gt;-&lt;Datum&gt;");
@@ -135,7 +138,7 @@ describe("first setup", () => {
     expect(html).not.toContain("cert-req-domain");
   });
   it("lists the tabs in order with the overview selected first", () => {
-    const html = render(<CertificateTool settings={defaultSettings} onSettingsChange={noop} onClose={noop} />);
+    const html = render(<CertificateTool settings={defaultSettings} onSettingsChange={noop} />);
     const positions = ["Übersicht", "Antrag", "Ansehen", "Server prüfen"].map(label => html.indexOf(`>${label}</button>`));
     expect(positions.every(position => position > 0)).toBe(true);
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);
@@ -143,7 +146,7 @@ describe("first setup", () => {
     expect(html).toMatch(/id="cert-tab-view"[^>]*aria-selected="false"/);
   });
   it("opens the view tab when a file is passed in", () => {
-    const html = render(<CertificateTool source={{ kind: "file", path: "/a.pem" }} settings={defaultSettings} onSettingsChange={noop} onClose={noop} />);
+    const html = render(<CertificateTool requestKey={1} source={{ kind: "file", path: "/a.pem" }} settings={defaultSettings} onSettingsChange={noop} />);
     expect(html).toMatch(/id="cert-tab-view"[^>]*aria-selected="true"/);
   });
 });
@@ -420,7 +423,110 @@ describe("browser context menu", () => {
 });
 
 it("shows the file picker label with an ellipsis and identifies the remote session", () => {
-  const html = render(<CertificateTool source={{ kind: "remote", id: 7, sessionTitle: "Production", path: "/etc/a.pem" }} settings={defaultSettings} onSettingsChange={noop} onClose={noop} />);
+  const html = render(<CertificateTool requestKey={1} source={{ kind: "remote", id: 7, sessionTitle: "Production", path: "/etc/a.pem" }} settings={defaultSettings} onSettingsChange={noop} />);
   expect(html).toContain("Datei öffnen…");
   expect(html).toContain("Production: /etc/a.pem");
+});
+
+describe("archive overview and confirmations", () => {
+  const now = 1_800_000_000;
+  const notAfter = now + 5 * 86400;
+  const pending: StoreEntry = {
+    folderName: "pending", path: "/certs/pending", project: null, domain: "pending.test", created: null,
+    csr: { file: "a.csr", names: [], keyDescription: "ECDSA" }, key: { file: "a.key", encrypted: true },
+    certificate: null, errors: [],
+  };
+  const valid: StoreEntry = {
+    ...pending, folderName: "active", path: "/certs/_archive/client/active", project: "client", domain: "active.test",
+    certificate: { file: "a.crt", names: [], issuer: "CA", subject: "active.test", notBefore: now - 60,
+      notAfter, sha256: "AA:BB", selfSigned: "no", matchesRequest: true },
+  };
+  const props: React.ComponentProps<typeof CertificateRemoveDialog> = {
+    mode: "archive", name: "pending", project: false, info: { requests: 1, keys: 1, certificates: 0, unknown: 0, validCertificates: [] },
+    entries: [pending], usages: [], uncheckedConnections: [], now, busy: false, error: "", onClose: noop, onConfirm: noop, onExport: noop,
+  };
+  const validInfo = { requests: 1, keys: 1, certificates: 1, unknown: 0, validCertificates: [{ folder: "active", notAfter, sha256: "AA:BB" }] };
+
+  afterEach(() => setLanguage("de"));
+
+  it("summarizes a pending request and allows single confirmation for deletion", () => {
+    const archive = render(<CertificateRemoveDialog {...props} />);
+    expect(archive).toContain("Anträge: 1 · Schlüssel: 1 · Zertifikate: 0");
+    expect(archive).toContain(">Archivieren</button>");
+    const deletion = render(<CertificateRemoveDialog {...props} mode="delete" />);
+    expect(deletion).toContain("Anträge: 1 · Schlüssel: 1 · Zertifikate: 0");
+    expect(deletion).toContain("Schlüsseldateien werden nicht sicher überschrieben.");
+    expect(deletion).not.toContain('type="checkbox"');
+    expect(deletion).toMatch(/<button(?![^>]*disabled)[^>]*>Endgültig löschen<\/button>/);
+  });
+
+  it("requires acknowledgment and offers export for a valid certificate in both languages", () => {
+    for (const language of ["de", "en"] as const) {
+      setLanguage(language);
+      const html = render(<CertificateRemoveDialog {...props} mode="delete" info={validInfo} entries={[valid]} />);
+      expect(html).toMatch(/<input(?=[^>]*type="checkbox")(?=[^>]*required="")[^>]*>/);
+      expect(html).toMatch(/<button(?=[^>]*disabled="")(?=[^>]*class="cert-danger")[^>]*>/);
+      expect(html).toContain(language === "de" ? "Anträge: 1 · Schlüssel: 1 · Zertifikate: 1" : "Requests: 1 · Keys: 1 · Certificates: 1");
+      expect(html).toContain(language === "de" ? "Vorher exportieren…" : "Export first…");
+      expect(html).toContain(language === "de" ? "(noch 5 Tage)" : "(5 days left)");
+      expect(html).not.toMatch(/cert\.archive\.|\{\w+\}/);
+    }
+  });
+
+  it("uses the loaded NPM local match and warns even when a certificate has expired", () => {
+    const connection = { id: "local", name: "Gateway" } as NpmConnection;
+    const snapshot: NpmSnapshot = {
+      version: { major: 2, minor: 0, revision: 0 }, fetchedAt: now, truncated: false,
+      permissions: { admin: true, certificates: "manage", proxyHosts: "manage", visibility: "all", proxyHostIds: [] },
+      proxyHosts: [],
+      certificates: [{
+        id: 1, niceName: "active", provider: "other", domainNames: [], expiresOn: now - 60, keyType: null,
+        dnsProvider: null, proxyHosts: [{ id: 1, domainNames: [], enabled: true, sslForced: true }],
+        pem: null, pemError: null, localMatch: { folder: "active", project: "client" },
+      }],
+    };
+    const usages = certificateUsages([valid], props.info, [connection], new Map([[connection.id, snapshot]]));
+    const archive = render(<CertificateRemoveDialog {...props} usages={usages} />);
+    expect(archive).toContain("In NPM Gateway von 1 Proxy-Host verwendet");
+    expect(archive).toContain("Archivieren betrifft nur die lokale Kopie. NPM läuft unverändert weiter.");
+    const deletion = render(<CertificateRemoveDialog {...props} mode="delete" usages={usages} entries={[valid]} />);
+    expect(deletion).toContain("Schlüssel und Zertifikat werden nicht mehr gebraucht");
+    expect(deletion).toMatch(/<button(?=[^>]*disabled="")(?=[^>]*class="cert-danger")[^>]*>/);
+  });
+
+  it("requires acknowledgment for opaque files and unchecked NPM connections", () => {
+    const archive = render(<CertificateRemoveDialog {...props} info={{ ...props.info, unknown: 2 }} />);
+    expect(archive).toContain("2 weitere Dateien (z. B. PFX) mit möglicherweise privaten Schlüsseln");
+    expect(archive).toMatch(/<button[^>]*disabled=""[^>]*>Archivieren/);
+    const deletion = render(<CertificateRemoveDialog {...props} mode="delete" uncheckedConnections={["Gateway"]} />);
+    expect(deletion).toContain("NPM-Nutzung für Gateway nicht geprüft");
+    expect(deletion).toMatch(/<button[^>]*disabled=""[^>]*>Endgültig löschen/);
+  });
+
+  it("shows all project summary counts", () => {
+    const html = render(<CertificateRemoveDialog {...props} project name="client" info={{ ...validInfo, requests: 4, keys: 3, certificates: 2 }} />);
+    expect(html).toContain("Projekt client archivieren?");
+    expect(html).toContain("Anträge: 4 · Schlüssel: 3 · Zertifikate: 2");
+    expect(html).toContain("<strong>active </strong>");
+  });
+
+  it("exposes the expanded archive separately from the active overview summary", () => {
+    const archive = <OverviewArchive archive={{ archived: true, root: null, entries: [valid], projects: ["client"], truncated: false }}
+      renderProjectActions={noop} renderEntry={entry =>
+        <EntryCard entry={entry} now={now} onView={noop} onReveal={noop} onExport={noop} onRestore={noop} onDelete={noop} />} />;
+    const html = render(<>
+      <OverviewToolbar view={defaultOverviewView} query="" copied={false} projectFormOpen={false}
+        archiveOpen onToggleArchive={noop} onQuery={noop} onView={noop} onNewProject={noop} onCopyList={noop} />
+      <OverviewStoreSections entries={[pending]} now={now} archive={archive}><span>{pending.domain}</span></OverviewStoreSections>
+    </>);
+    expect(html).toContain('aria-expanded="true" aria-controls="cert-store-archive">Archiv ausblenden');
+    const [active, archived] = html.split('<section id="cert-store-archive"');
+    expect(active).toContain('role="status">1 Antrag offen</p>');
+    expect(active).not.toContain("active.test");
+    expect(archived).toContain(">Archiv</h3>");
+    expect(archived).toContain("active.test");
+    expect(archived).toContain("client");
+    expect(archived).toContain("Wiederherstellen");
+    expect(archived).toContain("Endgültig löschen");
+  });
 });

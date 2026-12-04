@@ -1,4 +1,5 @@
 //! Certificate request creation and directory overview. IPC returns public data only.
+pub mod archive;
 mod csr;
 pub mod export;
 pub mod fetch;
@@ -9,6 +10,9 @@ mod secure;
 pub mod store;
 pub mod view;
 pub mod watch;
+
+pub(crate) use csr::dns_valid;
+pub(crate) use request::deserialize_passphrase;
 
 use crate::ui_error::{UiError, ui_code, ui_err};
 use std::{
