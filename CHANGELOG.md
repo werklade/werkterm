@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Session import (MobaXterm, WindTerm): the import dialog lists the key files the sessions reference and shows whether each exists on this computer; missing ones are highlighted. Choose a replacement once for all sessions using the same path, or for a single session in the table (the single choice wins). Unchanged sessions keep the original path. Network and device paths (e.g. `\\server\share`) are not checked, so an import file cannot make Werkterm contact other hosts (issue #68).
+
 ## [1.7.0] – 2026-12-04
 
 ### Added
