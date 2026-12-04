@@ -1,28 +1,19 @@
-use super::{ChannelMsg, PHASE_TIMEOUT, SftpSession, SshManager, quote, reply};
-use crate::ui_error::{ui_code, ui_err};
-use std::sync::Arc;
-
-// A timed-out exec setup must close its channel even before into_stream().
-struct PendingChannel(Option<russh::Channel<russh::client::Msg>>);
-impl PendingChannel {
-    fn channel(&mut self) -> Result<&mut russh::Channel<russh::client::Msg>, &'static str> {
-        self.0.as_mut().ok_or(FAILED)
-    }
-    fn into_stream(mut self) -> Result<russh::ChannelStream<russh::client::Msg>, &'static str> {
-        self.0.take().map(russh::Channel::into_stream).ok_or(FAILED)
-    }
-}
-impl Drop for PendingChannel {
-    fn drop(&mut self) {
-        if let Some(channel) = self.0.take() {
-            tokio::spawn(async move {
-                let _ = tokio::time::timeout(PHASE_TIMEOUT, channel.close()).await;
-            });
-        }
-    }
-}
+use super::{PHASE_TIMEOUT, SftpSession, SshManager, quote};
+use crate::{
+    certs::server::{
+        ExecChannel, ExecOutput, PasswordSource, SUDO_READY, SessionChannel, SudoStatus,
+        negotiate_sudo, sudo_command,
+    },
+    ui_error::{ui_code, ui_err},
+};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use zeroize::Zeroizing;
 
 const FAILED: &str = ui_code("SUDO_FAILED");
+const NEGOTIATION_MARGIN: Duration = Duration::from_secs(2);
 pub(crate) const SEARCH: &str = "for p in /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/sftp-server /usr/lib/sftp-server /usr/sbin/sftp-server; do if [ -x \"$p\" ]; then printf '%s\\n' \"$p\"; exit 0; fi; done; exit 1";
 
 // Only accept fixed candidates before using the path in a shell command.
@@ -38,14 +29,6 @@ pub(crate) fn allowed_server(path: &str) -> bool {
     .contains(&path)
 }
 
-// No Debug implementation: this buffer must never enter diagnostics.
-struct Secret(Vec<u8>);
-impl Drop for Secret {
-    fn drop(&mut self) {
-        self.0.fill(0);
-        std::hint::black_box(&mut self.0);
-    }
-}
 pub(crate) fn denied(output: &[u8]) -> bool {
     let text = String::from_utf8_lossy(output).to_ascii_lowercase();
     [
@@ -57,15 +40,55 @@ pub(crate) fn denied(output: &[u8]) -> bool {
     .iter()
     .any(|s| text.contains(s))
 }
+// Without a password sudo must never prompt: an empty answer on EOF could count as a failed
+// attempt (pam_faillock). With one, the prompt marker decides when the password is written.
+fn sftp_command(path: &str, has_password: bool) -> String {
+    let action = format!("exec {}", quote(path));
+    if has_password {
+        sudo_command(&action)
+    } else {
+        let script = format!("printf '%s\\n' '{SUDO_READY}' >&2; {action}");
+        format!("LC_ALL=C command -p sudo -n sh -c {}", quote(&script))
+    }
+}
+
+async fn negotiate_sftp(
+    channel: &mut impl ExecChannel,
+    path: &str,
+    password: Option<Zeroizing<String>>,
+    budget: Duration,
+) -> Result<(), &'static str> {
+    let has_password = password.is_some();
+    let password = Mutex::new(password);
+    let source: &PasswordSource<'_> = &|| {
+        let password = password.lock().expect("password source mutex").take();
+        Box::pin(async move { Ok(password) })
+    };
+    let command = sftp_command(path, has_password);
+    let result = match negotiate_sudo(channel, &command, source, budget).await {
+        Ok((_, ExecOutput { stdout, .. })) if stdout.is_empty() => Ok(()),
+        Err(SudoStatus::PasswordMissing) => Err(ui_code("SUDO_PASSWORD")),
+        // Without a password sudo runs with -n: any other failure means a password is needed.
+        Err(SudoStatus::Failed) if !has_password => Err(ui_code("SUDO_PASSWORD")),
+        Err(SudoStatus::WrongPassword) => Err(ui_code("SUDO_WRONG_PASSWORD")),
+        Err(SudoStatus::Denied) => Err(ui_code("SUDO_DENIED")),
+        _ => Err(FAILED),
+    };
+    if result.is_err() {
+        channel.close().await;
+    }
+    result
+}
+
 impl SshManager {
     pub(crate) async fn sudo_active(&self, id: u32) -> Result<bool, String> {
         Ok(self.session(id).await?.sudo_sftp.lock().await.is_some())
     }
     pub async fn sudo_enable(&self, id: u32, password: Option<String>) -> Result<(), String> {
-        let mut password = password.map(|value| Secret(value.into_bytes()));
+        let password = password.map(Zeroizing::new);
         if password
             .as_ref()
-            .is_some_and(|s| s.0.contains(&b'\n') || s.0.contains(&b'\r') || s.0.contains(&0))
+            .is_some_and(|s| s.is_empty() || s.contains(['\n', '\r', '\0']))
         {
             return Err(FAILED.into());
         }
@@ -78,45 +101,9 @@ impl SshManager {
         if active.is_some() {
             return Ok(());
         }
-        let result = tokio::time::timeout(PHASE_TIMEOUT, async {
-            if password.is_none() {
-                let channel = session
-                    .handle
-                    .channel_open_session()
-                    .await
-                    .map_err(|_| FAILED)?;
-                let mut guard = PendingChannel(Some(channel));
-                let channel = guard.channel()?;
-                let check = async {
-                    channel
-                        .exec(true, "LC_ALL=C sudo -n true")
-                        .await
-                        .map_err(|_| FAILED)?;
-                    let mut output = Vec::new();
-                    let mut code = None;
-                    while let Some(msg) = channel.wait().await {
-                        match msg {
-                            ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                                let remaining = 8192_usize.saturating_sub(output.len());
-                                output.extend_from_slice(&data[..data.len().min(remaining)]);
-                            }
-                            ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
-                            ChannelMsg::Close | ChannelMsg::Failure => break,
-                            _ => {}
-                        }
-                    }
-                    if code == Some(0) {
-                        Ok(())
-                    } else if denied(&output) {
-                        Err(ui_code("SUDO_DENIED"))
-                    } else {
-                        Err(ui_code("SUDO_PASSWORD"))
-                    }
-                }
-                .await;
-                let _ = channel.close().await;
-                check?;
-            }
+        let deadline = tokio::time::Instant::now() + PHASE_TIMEOUT;
+        let has_password = password.is_some();
+        let result = tokio::time::timeout_at(deadline, async {
             let path = super::exec(&session.handle, SEARCH.into())
                 .await
                 .map_err(|_| ui_code("SUDO_NO_SFTP"))?;
@@ -129,41 +116,37 @@ impl SshManager {
                 .channel_open_session()
                 .await
                 .map_err(|_| FAILED)?;
-            let mut guard = PendingChannel(Some(channel));
-            let channel = guard.channel()?;
-            let command = format!(
-                "sudo {} {}",
-                // -k makes sudo always read the password line, even with cached
-                // credentials; otherwise the line would reach sftp-server.
-                if password.is_some() {
-                    "-k -S -p ''"
-                } else {
-                    "-n"
-                },
-                quote(path)
-            );
-            let setup = async {
-                channel.exec(true, command).await.map_err(|_| FAILED)?;
-                reply(channel).await.map_err(|_| FAILED)?;
-                if let Some(secret) = password.take() {
-                    // Do not realloc a password-bearing Vec: wipe the original
-                    // allocation before releasing it.
-                    let mut line = Secret(Vec::with_capacity(secret.0.len() + 1));
-                    line.0.extend_from_slice(&secret.0);
-                    line.0.push(b'\n');
-                    drop(secret);
-                    let sent = channel.data(line.0.as_slice()).await;
-                    drop(line);
-                    sent.map_err(|_| FAILED)?;
+            let mut channel = SessionChannel::new(channel);
+            // Leave a margin so a hang after the password ends inside the negotiation and is
+            // reported as a wrong password, not as a generic outer timeout.
+            let budget = deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .saturating_sub(NEGOTIATION_MARGIN);
+            let negotiated = negotiate_sftp(&mut channel, path, password, budget).await;
+            let channel = match negotiated {
+                Ok(()) => channel,
+                // sudoers rules often name sftp-server itself, which the sh wrapper does not
+                // match. sudo -n never reads stdin, so a direct start without a password is
+                // safe; the SFTP handshake decides whether it ran.
+                Err(code) if !has_password && code != FAILED => {
+                    let channel = session
+                        .handle
+                        .channel_open_session()
+                        .await
+                        .map_err(|_| code)?;
+                    let mut channel = SessionChannel::new(channel);
+                    channel
+                        .start(&format!("LC_ALL=C command -p sudo -n {}", quote(path)))
+                        .await
+                        .map_err(|_| code)?;
+                    return SftpSession::new(channel.into_channel().into_stream())
+                        .await
+                        .map(Arc::new)
+                        .map_err(|_| code);
                 }
-                Ok::<_, &str>(())
-            }
-            .await;
-            if let Err(error) = setup {
-                let _ = channel.close().await;
-                return Err(error);
-            }
-            SftpSession::new(guard.into_stream()?)
+                Err(code) => return Err(code),
+            };
+            SftpSession::new(channel.into_channel().into_stream())
                 .await
                 .map(Arc::new)
                 .map_err(|_| FAILED)
@@ -201,6 +184,243 @@ impl SshManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use russh::ChannelMsg;
+    use std::collections::VecDeque;
+
+    const PROMPT: &str = "[werkterm-sudo-prompt]";
+    const READY: &str = "[werkterm-sudo-ready]\n";
+
+    #[derive(Default)]
+    struct FakeExec {
+        messages: VecDeque<ChannelMsg>,
+        command: String,
+        written: Vec<u8>,
+        closed: bool,
+        stall: bool,
+    }
+
+    impl ExecChannel for FakeExec {
+        async fn start(&mut self, command: &str) -> Result<(), String> {
+            self.command = command.to_owned();
+            Ok(())
+        }
+
+        async fn write(&mut self, stdin: &[u8]) -> Result<(), String> {
+            self.written.extend_from_slice(stdin);
+            Ok(())
+        }
+
+        async fn eof(&mut self) -> Result<(), String> {
+            panic!("SFTP needs an open channel")
+        }
+
+        async fn receive(&mut self) -> Option<ChannelMsg> {
+            match self.messages.pop_front() {
+                None if self.stall => std::future::pending().await,
+                message => message,
+            }
+        }
+
+        async fn close(&mut self) {
+            self.closed = true;
+        }
+    }
+
+    fn stderr(text: &str) -> ChannelMsg {
+        ChannelMsg::ExtendedData {
+            data: text.as_bytes().to_vec().into(),
+            ext: 1,
+        }
+    }
+
+    async fn assert_negotiation(
+        messages: impl Into<VecDeque<ChannelMsg>>,
+        password: Option<&str>,
+        expected: Result<(), &'static str>,
+        written: &[u8],
+    ) {
+        let mut channel = FakeExec {
+            messages: messages.into(),
+            ..Default::default()
+        };
+        let secret = password.map(|value| Zeroizing::new(value.to_owned()));
+        let result = negotiate_sftp(
+            &mut channel,
+            "/usr/lib/openssh/sftp-server",
+            secret,
+            PHASE_TIMEOUT,
+        )
+        .await;
+        assert_eq!(result, expected);
+        assert_eq!(channel.written, written);
+        assert_eq!(channel.closed, expected.is_err());
+        assert_eq!(
+            channel.command.contains(" sudo -k -S -p "),
+            password.is_some()
+        );
+        assert_eq!(channel.command.contains(" sudo -n "), password.is_none());
+    }
+
+    #[tokio::test]
+    async fn hang_after_password_counts_as_wrong_password() {
+        let mut channel = FakeExec {
+            messages: [stderr(PROMPT)].into(),
+            stall: true,
+            ..Default::default()
+        };
+        let secret = Some(Zeroizing::new("secret".to_owned()));
+        let result = negotiate_sftp(
+            &mut channel,
+            "/usr/lib/openssh/sftp-server",
+            secret,
+            Duration::from_millis(50),
+        )
+        .await;
+        assert_eq!(result, Err(ui_code("SUDO_WRONG_PASSWORD")));
+        assert_eq!(
+            channel.written,
+            b"secret
+"
+        );
+        assert!(channel.closed);
+    }
+
+    #[tokio::test]
+    async fn failure_without_prompt_with_password_is_not_a_password_request() {
+        assert_negotiation(
+            [
+                stderr(
+                    "sh: 1: sudo: not found
+",
+                ),
+                ChannelMsg::ExitStatus { exit_status: 127 },
+            ],
+            Some("secret"),
+            Err(FAILED),
+            b"",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn without_password_sudo_never_prompts() {
+        assert_negotiation(
+            [
+                stderr(
+                    "sudo: a password is required
+",
+                ),
+                ChannelMsg::ExitStatus { exit_status: 1 },
+            ],
+            None,
+            Err(ui_code("SUDO_PASSWORD")),
+            b"",
+        )
+        .await;
+        assert_negotiation([stderr(READY)], None, Ok(()), b"").await;
+        assert_negotiation(
+            [stderr(
+                "sudo: user is not allowed to execute '/bin/sh'
+",
+            )],
+            None,
+            Err(ui_code("SUDO_DENIED")),
+            b"",
+        )
+        .await;
+    }
+
+    #[test]
+    fn sftp_command_quotes_path_and_marks_ready() {
+        let script =
+            r"printf '%s\n' '[werkterm-sudo-ready]' >&2; exec '/usr/lib/openssh/sftp-server'";
+        assert_eq!(
+            sftp_command("/usr/lib/openssh/sftp-server", false),
+            format!("LC_ALL=C command -p sudo -n sh -c {}", quote(script))
+        );
+        assert_eq!(
+            sftp_command("/usr/lib/openssh/sftp-server", true),
+            sudo_command("exec '/usr/lib/openssh/sftp-server'")
+        );
+    }
+
+    #[tokio::test]
+    async fn nopasswd_leaves_stdin_empty() {
+        assert_negotiation([stderr(READY)], Some("secret"), Ok(()), b"").await;
+    }
+
+    #[tokio::test]
+    async fn sends_password_once_after_prompt() {
+        assert_negotiation(
+            [stderr(PROMPT), stderr(READY)],
+            Some("secret"),
+            Ok(()),
+            b"secret\n",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn wrong_password_is_not_resent() {
+        assert_negotiation(
+            [
+                stderr(PROMPT),
+                stderr("Sorry, try again.\n[werkterm-sudo-prompt]"),
+            ],
+            Some("secret"),
+            Err(ui_code("SUDO_WRONG_PASSWORD")),
+            b"secret\n",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn wrong_password_with_one_attempt() {
+        assert_negotiation(
+            [
+                stderr(PROMPT),
+                stderr("sudo: 1 incorrect password attempt\n"),
+                ChannelMsg::ExitStatus { exit_status: 1 },
+            ],
+            Some("secret"),
+            Err(ui_code("SUDO_WRONG_PASSWORD")),
+            b"secret\n",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn denied_without_prompt_leaves_stdin_empty() {
+        assert_negotiation(
+            [stderr("user is not in the sudoers file")],
+            Some("secret"),
+            Err(ui_code("SUDO_DENIED")),
+            b"",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn prompt_without_password_requests_one() {
+        assert_negotiation([stderr(PROMPT)], None, Err(ui_code("SUDO_PASSWORD")), b"").await;
+    }
+
+    #[tokio::test]
+    async fn stdout_before_ready_fails() {
+        assert_negotiation(
+            [
+                ChannelMsg::Data {
+                    data: b"stray".to_vec().into(),
+                },
+                stderr(READY),
+            ],
+            None,
+            Err(ui_code("SUDO_FAILED")),
+            b"",
+        )
+        .await;
+    }
+
     #[test]
     fn search_is_posix_and_candidates_are_in_order() {
         assert_eq!(

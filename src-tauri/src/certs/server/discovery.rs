@@ -72,7 +72,7 @@ pub(super) trait Remote {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) enum SudoStatus {
+pub(crate) enum SudoStatus {
     Off,
     NotNeeded,
     Nopasswd,
