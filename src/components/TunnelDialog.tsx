@@ -1,3 +1,4 @@
+import { useToolDraft } from "../lib/toolDraft";
 import { useState } from "react";
 import { isLinuxDesktop } from "../lib/platform";
 import { errorText } from "../lib/backendError";
@@ -14,7 +15,8 @@ const columns = ["tunnel.col.name", "tunnel.col.type", "tunnel.col.listen", "tun
 export function TunnelDialog({ sessions, tunnels, statuses, reload, start, ...presentation }: { sessions: SavedSession[]; tunnels: Tunnel[]; statuses: TunnelStatus[]; reload(): Promise<void>; start(tunnel: Tunnel): Promise<void> } & ToolPresentation) {
   const t = useT();
   const [deleting, setDeleting] = useState<Tunnel | null>(null);
-  const [editing, setEditing] = useState<Tunnel | null>(null); const [error, setError] = useState(""); const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useToolDraft<Tunnel | null>("editing", null, value => value !== null && typeof value === "object");
+  const [error, setError] = useState(""); const [busy, setBusy] = useState(false);
   const perform = async (operation: () => Promise<unknown>) => { setBusy(true); setError(""); try { await operation(); await reload(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
   const patch = (values: Partial<Tunnel>) => setEditing(current => current ? { ...current, ...values } : current);
   return <ToolFrame className="tunnel-tool" title={t("tunnel.title")} {...presentation}>

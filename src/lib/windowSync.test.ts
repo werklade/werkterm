@@ -36,8 +36,8 @@ it("delivers main messages through the subscribing window's IPC channel", async 
 });
 
 it("pulls queued tool messages on payload-free notifications and serializes overlapping pulls", async () => {
-  await sendToolMessage({ kind: "dock" });
-  expect(invoke).toHaveBeenLastCalledWith("tool_window_message", { message: { kind: "dock" } });
+  await sendToolMessage({ kind: "dock", draft: null });
+  expect(invoke).toHaveBeenLastCalledWith("tool_window_message", { message: { kind: "dock", draft: null } });
   const unlisten = vi.fn();
   const receive = vi.fn();
   const reportError = vi.fn();
@@ -45,7 +45,7 @@ it("pulls queued tool messages on payload-free notifications and serializes over
   let resolveFirst!: (batch: unknown) => void;
   const first = new Promise<unknown>(resolve => { resolveFirst = resolve; });
   const ready = { kind: "ready" };
-  const dock = { kind: "dock" };
+  const dock = { kind: "dock", draft: null };
   vi.mocked(invoke)
     .mockReturnValueOnce(first)
     .mockResolvedValueOnce([{ source: "tool-certificates", message: dock }]);

@@ -427,12 +427,17 @@ pub async fn open_tool_window(
     tool: String,
     create: bool,
     source: Option<Value>,
+    relocating: Option<bool>,
 ) -> Result<bool, String> {
     let (label, url) = tool_location(&tool)?;
     let main = app
         .get_webview_window("main")
         .ok_or("Main window is closed")?;
     let window = if let Some(window) = app.get_webview_window(&label) {
+        if relocating == Some(true) {
+            let _ = focus(&window);
+            return Ok(false);
+        }
         window
     } else if create {
         let window = WebviewWindowBuilder::new(&app, &label, url)
@@ -483,6 +488,9 @@ pub async fn open_tool_window(
 #[tauri::command]
 pub async fn dock_tool_window(app: AppHandle, tool: String) -> Result<Option<Value>, String> {
     let (label, _) = tool_location(&tool)?;
+    if app.state::<ToolWindows>().closing.load(Ordering::Acquire) {
+        return Err("Windows are closing".into());
+    }
     let main = app
         .get_webview_window("main")
         .ok_or("Main window is closed")?;
@@ -609,6 +617,18 @@ mod tests {
         let reload = serde_json::json!({ "kind": "reload-tunnels" });
         assert!(validate_tool_message("tool-tunnels", &reload, false).is_ok());
         assert!(validate_tool_message("tool-certificates", &reload, false).is_err());
+    }
+
+    #[test]
+    fn validates_dock_with_draft() {
+        let mut dock = serde_json::json!({
+            "kind": "dock",
+            "draft": { "version": 1, "tool": "ascii", "fields": { "query": "space" } }
+        });
+        assert!(validate_tool_message("tool-ascii", &dock, false).is_ok());
+        assert!(validate_tool_message("tool-ascii", &dock, true).is_err());
+        dock["draft"]["fields"]["query"] = Value::String("x".repeat(256 * 1024));
+        assert!(validate_tool_message("tool-ascii", &dock, false).is_err());
     }
 
     #[test]

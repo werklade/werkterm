@@ -24,6 +24,7 @@ vi.mock("react", async importOriginal => ({
     }];
   },
   useRef: (initial: unknown) => hooks.slots[hooks.index++] ??= { current: initial },
+  useLayoutEffect: () => undefined,
   useEffect: (effect: () => unknown) => { hooks.effects.push(effect); },
   useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
 }));

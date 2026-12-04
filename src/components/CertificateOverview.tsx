@@ -1,3 +1,4 @@
+import { useToolDraft } from "../lib/toolDraft";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -363,8 +364,8 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   const mounted = useRef(true);
   const statusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [query, setQuery] = useState("");
-  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [query, setQuery] = useToolDraft("overview.query", "");
+  const [archiveOpen, setArchiveOpen] = useToolDraft("overview.archiveOpen", false);
   const [archived, setArchived] = useState<StoreArchiveList | null>(null);
   const archiveRequested = useRef(false);
   const [archiveError, setArchiveError] = useState("");
@@ -391,7 +392,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       ? current.map(item => item.id === connection.id ? connection : item)
       : [...current, connection]);
 
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const [collapsed, setCollapsed] = useToolDraft<string[]>("overview.collapsed", []);
   const [copied, setCopied] = useState(false);
   const [status, setStatus] = useState("");
   const [newProject, setNewProject] = useState(false);
@@ -402,7 +403,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
   // null: follow the default (open while the overview is empty); a click overrides it.
-  const [guide, setGuide] = useState<boolean | null>(null);
+  const [guide, setGuide] = useToolDraft<boolean | null>("overview.guide", null, value => value === null || typeof value === "boolean");
   const [exporting, setExporting] = useState<StoreEntry | null>(null);
 
   const load = async (includeArchive = archiveOpen || archiveRequested.current) => {
@@ -432,7 +433,11 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
     return () => { mounted.current = false; clearTimeout(statusTimer.current); clearTimeout(copyTimer.current); };
   }, []);
   // A new folder drops everything of the old one; answers of requests still in flight are ignored from now on.
-  useEffect(() => { guard.invalidate(); setList(null); setLoading(false); setError(""); setMoving(null); setNewProject(false); setCollapsed(new Set());
+  const lastFolder = useRef(folder);
+  useEffect(() => {
+    if (lastFolder.current !== folder) setCollapsed([]);
+    lastFolder.current = folder;
+    guard.invalidate(); setList(null); setLoading(false); setError(""); setMoving(null); setNewProject(false);
     archiveRequested.current = false;
     setArchived(null); setArchiveError(""); setRemoving(null); setActionError(""); setStatus("");
     setExporting(null); setNpmSnapshots(new Map()); setNpmAction(null); setNpmStatus(null); setNpmWriteError(null); setNpmWriteNotice(null);
@@ -475,7 +480,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
     setCopied(true);
     copyTimer.current = setTimeout(() => setCopied(false), 3000);
   };
-  const toggleGroup = (key: string) => setCollapsed(current => { const next = new Set(current); if (!next.delete(key)) next.add(key); return next; });
+  const toggleGroup = (key: string) => setCollapsed(current => current.includes(key) ? current.filter(item => item !== key) : [...current, key]);
   const resetFilter = () => {
     setQuery("");
     if (view.onlyProblems) onViewChange({ ...view, onlyProblems: false });
@@ -642,7 +647,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
             </div>;
           }} />
       </>}>
-        <OverviewResults groups={model.groups} grouped={view.group !== "none"} total={entries.length} collapsed={collapsed} onToggle={toggleGroup} onReset={resetFilter}
+        <OverviewResults groups={model.groups} grouped={view.group !== "none"} total={entries.length} collapsed={new Set(collapsed)} onToggle={toggleGroup} onReset={resetFilter}
           renderEntry={entry => renderEntry(entry, false)}
           renderGroupActions={group => view.group === "project" && group.key.startsWith("project:") &&
             <button type="button" disabled={actionBusy} onClick={() => void prepareRemoval("archive", {

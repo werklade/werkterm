@@ -1,3 +1,4 @@
+import { useToolDraft } from "../lib/toolDraft";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { errorText } from "../lib/backendError";
@@ -109,20 +110,21 @@ export function RequestSection({ folder, active = true, initialProjects = [], pr
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const resultBox = useRef<HTMLElement>(null);
   const profileInput = useRef<HTMLInputElement>(null);
-  const [kind, setKind] = useState<RequestKind>("single");
-  const [domain, setDomain] = useState("");
-  const [includeWww, setIncludeWww] = useState(true);
-  const [extraNames, setExtraNames] = useState<string[]>([]);
-  const [extraInput, setExtraInput] = useState("");
+  const [kind, setKind] = useToolDraft<RequestKind>("request.kind", "single");
+  const [domain, setDomain] = useToolDraft("request.domain", "");
+  const [includeWww, setIncludeWww] = useToolDraft("request.includeWww", true);
+  const [extraNames, setExtraNames] = useToolDraft<string[]>("request.extraNames", []);
+  const [extraInput, setExtraInput] = useToolDraft("request.extraInput", "");
   const [extraInvalid, setExtraInvalid] = useState<number | null>(null);
   // The default profile is preselected when the form opens.
-  const [org, setOrg] = useState<OrgForm>(() => { const preset = defaultProfile(profiles); return preset ? profileOrg(preset) : emptyOrg(); });
-  const [profile, setProfile] = useState(() => defaultProfile(profiles)?.name ?? "");
+  const preset = defaultProfile(profiles);
+  const [org, setOrg] = useToolDraft<OrgForm>("request.org", preset ? profileOrg(preset) : emptyOrg());
+  const [profile, setProfile] = useToolDraft("request.profile", preset?.name ?? "");
   const [projectsGuard] = useState(createLatestGuard);
   const [projects, setProjects] = useState<string[]>(initialProjects);
   // False until a list of the current folder has arrived: a missing project is only reported against a known list.
   const [projectsKnown, setProjectsKnown] = useState(false);
-  const [project, setProject] = useState("");
+  const [project, setProject] = useToolDraft("request.project", "");
   const [creatingProject, setCreatingProject] = useState(false);
   const [projectStatus, setProjectStatus] = useState("");
   const [editingProfile, setEditingProfile] = useState(false);
@@ -130,7 +132,7 @@ export function RequestSection({ folder, active = true, initialProjects = [], pr
   const [profileName, setProfileName] = useState("");
   const [profileError, setProfileError] = useState("");
   const [profileStatus, setProfileStatus] = useState("");
-  const [keyId, setKeyId] = useState(DEFAULT_KEY_CHOICE);
+  const [keyId, setKeyId] = useToolDraft("request.keyId", DEFAULT_KEY_CHOICE);
   const [passphrase, setPassphrase] = useState("");
   const [repeat, setRepeat] = useState("");
   const [passVisible, setPassVisible] = useState(false);

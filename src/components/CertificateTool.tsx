@@ -1,3 +1,4 @@
+import { useToolDraft } from "../lib/toolDraft";
 import { useContext, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -39,7 +40,7 @@ export function CertificateTool({ source, settings, sessions = [], npmPromptChan
   const t = useT();
   const toolActive = useContext(ModalScope);
   const initialTab: Tab = source ? "view" : "overview";
-  const [tab, setTab] = useState<Tab>(initialTab);
+  const [tab, setTab] = useToolDraft<Tab>("tab", initialTab);
   const [viewRequest, setViewRequest] = useState<{ source: CertSource; nonce: number } | null>(null);
   const [status, setStatus] = useState("");
   const changeSettings = (patch: Partial<CertificateSettings>) => onSettingsChange(() => patch);
@@ -116,7 +117,7 @@ function ViewSection({ initial, request: external, onCopy }: { initial: CertSour
   const mounted = useRef(true);
   const request = useRef(0);
   const passwordInput = useRef<HTMLInputElement>(null);
-  const [source, setSource] = useState<CertSource | null>(initial);
+  const [source, setSource] = useToolDraft<CertSource | null>("view.source", initial, value => value !== null && typeof value === "object");
   const [view, setView] = useState<CertView | null>(null);
   const [error, setError] = useState("");
   const [prompt, setPrompt] = useState<{ wrong: boolean } | null>(null);
@@ -136,7 +137,7 @@ function ViewSection({ initial, request: external, onCopy }: { initial: CertSour
   };
   useEffect(() => {
     mounted.current = true;
-    if (initial) void run(initial);
+    if (!external && source) void run(source);
     return () => { mounted.current = false; };
   }, []);
   useEffect(() => { if (prompt) passwordInput.current?.focus(); }, [prompt]);
@@ -174,9 +175,9 @@ function ServerSection({ onCopy }: { onCopy(value: string): void }) {
   const t = useT();
   const mounted = useRef(true);
   const request = useRef(0);
-  const [host, setHost] = useState("");
-  const [port, setPort] = useState("443");
-  const [sni, setSni] = useState("");
+  const [host, setHost] = useToolDraft("server.host", "");
+  const [port, setPort] = useToolDraft("server.port", "443");
+  const [sni, setSni] = useToolDraft("server.sni", "");
   const [hostError, setHostError] = useState("");
   const [portError, setPortError] = useState("");
   const [busy, setBusy] = useState(false);

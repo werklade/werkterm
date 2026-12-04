@@ -25,6 +25,8 @@ vi.mock("react", async importOriginal => ({
     return hooks.slots[index] ??= { current: initial };
   },
   useEffect: () => undefined,
+  useContext: () => null,
+  useLayoutEffect: () => undefined,
   useId: () => "npm-write-test",
   useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
 }));

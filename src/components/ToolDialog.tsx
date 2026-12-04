@@ -1,3 +1,4 @@
+import { useToolDraft } from "../lib/toolDraft";
 import { writeClipboardText } from "../lib/clipboard";
 import { errorCode } from "../lib/backendError";
 import { useEffect, useRef, useState } from "react";
@@ -28,8 +29,8 @@ export function ToolDialog({ kind, ...presentation }: { kind: "ascii" | "ports" 
 const asciiColumns = ["ascii.col.decimal", "ascii.col.hex", "ascii.col.octal", "ascii.col.character", "ascii.col.name"] as const;
 function AsciiTool({ onCopy }: { onCopy(value: string): void }) {
   const t = useT();
-  const [extended, setExtended] = useState(false);
-  const [query, setQuery] = useState("");
+  const [extended, setExtended] = useToolDraft("extended", false);
+  const [query, setQuery] = useToolDraft("query", "");
   return <>
     <div className="tool-controls"><input aria-label={t("ascii.search.label")} placeholder={t("ascii.search.placeholder")} value={query} onChange={event => setQuery(event.target.value)} />
       <label><input type="checkbox" checked={extended} onChange={event => setExtended(event.target.checked)} />{t("ascii.extended")}</label></div>
@@ -42,8 +43,8 @@ const portColumns: [keyof LocalPort, TextKey][] = [["protocol", "ports.col.proto
 function PortsTool() {
   const t = useT();
   const [ports, setPorts] = useState<LocalPort[]>([]);
-  const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<{ key: keyof LocalPort; ascending: boolean }>({ key: "port", ascending: true });
+  const [query, setQuery] = useToolDraft("query", "");
+  const [sort, setSort] = useToolDraft<{ key: keyof LocalPort; ascending: boolean }>("sort", { key: "port", ascending: true });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const mounted = useRef(true);
@@ -71,9 +72,9 @@ function KeygenTool({ onCopy }: { onCopy(value: string): void }) {
   const [platform, setPlatform] = useState<string | null>(null);
   const [encrypted, setEncrypted] = useState(false);
   const [start, setStart] = useState<KeyStart | null>(null);
-  const [kind, setKind] = useState("ed25519");
-  const [bits, setBits] = useState(3072);
-  const [comment, setComment] = useState("");
+  const [kind, setKind] = useToolDraft("kind", "ed25519");
+  const [bits, setBits] = useToolDraft("bits", 3072);
+  const [comment, setComment] = useToolDraft<string | null>("comment", null, value => typeof value === "string");
   const [password, setPassword] = useState("");
   const [repeat, setRepeat] = useState("");
   const [visible, setVisible] = useState(false);
@@ -95,7 +96,7 @@ function KeygenTool({ onCopy }: { onCopy(value: string): void }) {
     void invoke<KeyStart>("keygen_begin").then(value => {
       id = value.id;
       if (disposed) { void invoke("keygen_close", { id }).catch(() => undefined); return; }
-      setStart(value); setComment(value.comment);
+      setStart(value); setComment(current => current ?? value.comment);
     }).catch(() => { if (!disposed) setMessage(t("keygen.prepareError")); });
     return () => { disposed = true; mounted.current = false; overwriteAnswer.current?.(false); overwriteAnswer.current = null; unsafeSaveAnswer.current?.(false); unsafeSaveAnswer.current = null; if (id !== undefined) void invoke("keygen_close", { id }).catch(() => undefined); };
   }, []);
@@ -103,7 +104,7 @@ function KeygenTool({ onCopy }: { onCopy(value: string): void }) {
     if (!start || busy || password !== repeat) return;
     setBusy(true); setMessage(""); setResult(null);
     try {
-      const value = await invoke<PublicKey>("keygen_generate", { id: start.id, kind, bits, comment, passphrase: password });
+      const value = await invoke<PublicKey>("keygen_generate", { id: start.id, kind, bits, comment: comment ?? "", passphrase: password });
       if (mounted.current) { setResult(value); setGeneratedKind(kind); setEncrypted(password.length > 0); }
     } catch { if (mounted.current) setMessage(t("keygen.generateError")); }
     finally { if (mounted.current) { setPassword(""); setRepeat(""); setBusy(false); } }
@@ -136,7 +137,7 @@ function KeygenTool({ onCopy }: { onCopy(value: string): void }) {
     {platform === "windows" && <p role="alert"><strong>{t("keygen.windowsWarning")}</strong></p>}
     <label>{t("keygen.type")}<select disabled={busy} value={kind} onChange={event => setKind(event.target.value)}><option value="ed25519">Ed25519</option><option value="rsa">RSA</option></select></label>
     {kind === "rsa" && <label>{t("keygen.length")}<select disabled={busy} value={bits} onChange={event => setBits(Number(event.target.value))}><option value={3072}>{t("keygen.bits", { bits: 3072 })}</option><option value={4096}>{t("keygen.bits", { bits: 4096 })}</option></select></label>}
-    <label>{t("keygen.comment")}<input disabled={busy} value={comment} maxLength={1024} onChange={event => setComment(event.target.value)} /></label>
+    <label>{t("keygen.comment")}<input disabled={busy} value={comment ?? ""} maxLength={1024} onChange={event => setComment(event.target.value)} /></label>
     <label>{t("keygen.passphrase")}<PasswordField disabled={busy} autoComplete="new-password" value={password} visible={visible} onToggle={() => setVisible(value => !value)} onChange={event => setPassword(event.target.value)} /></label>
     <label>{t("keygen.repeat")}<PasswordField disabled={busy} autoComplete="new-password" value={repeat} visible={repeatVisible} onToggle={() => setRepeatVisible(value => !value)} onChange={event => setRepeat(event.target.value)} /></label>
     {password !== repeat && <p role="alert">{t("keygen.mismatch")}</p>}

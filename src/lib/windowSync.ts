@@ -1,3 +1,4 @@
+import type { ToolDraft } from "./toolDraft";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { CertSource } from "./certs";
@@ -57,7 +58,7 @@ type ToolMessage =
   | { kind: "ready" }
   | { kind: "settings"; patch: ToolSettingsPatch }
   | { kind: "reload-tunnels" }
-  | { kind: "dock" };
+  | { kind: "dock"; draft: ToolDraft | null };
 export type ToolNotification = ToolMessage | { kind: "closed" };
 
 export function rollbackToolSettings(
@@ -74,6 +75,7 @@ export function rollbackToolSettings(
 }
 
 type MainMessage =
+  | { kind: "draft"; draft: ToolDraft | null }
   | { kind: "snapshot"; revision: number; snapshot: ToolSnapshot }
   | { kind: "certificate-source"; request: CertificateRequest }
   | { kind: "closing" }

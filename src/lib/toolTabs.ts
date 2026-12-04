@@ -1,3 +1,4 @@
+import { createToolDraft, type DraftFields } from "./toolDraft";
 import type { CertSource } from "./certs";
 
 export const toolIcons = {
@@ -17,6 +18,7 @@ export interface ToolTab {
   title: string;
   titleKey: `menu.tools.${ToolName}`;
   exited: boolean;
+  draft: ReturnType<typeof createToolDraft>;
   certificateRequest?: { key: number; source: CertSource };
 }
 
@@ -25,11 +27,12 @@ export function getOrOpenToolTab(
   tool: ToolName,
   allocateId: () => number,
   source: CertSource | null,
+  initialDraft?: DraftFields,
 ): ToolTab {
   const existing = openTabs.get(tool);
   if (existing && !source) return existing;
   const titleKey = `menu.tools.${tool}` as const;
-  const tab: ToolTab = existing ?? { id: allocateId(), kind: "tool", tool, title: "", titleKey, exited: false };
+  const tab: ToolTab = existing ?? { id: allocateId(), kind: "tool", tool, title: "", titleKey, exited: false, draft: createToolDraft(initialDraft) };
   const next = tool === "certificates" && source
     ? { ...tab, certificateRequest: { key: (tab.certificateRequest?.key ?? 0) + 1, source } }
     : tab;

@@ -1,3 +1,4 @@
+import { collectToolDraft, normalizeToolDraft, ToolDraftProvider, type ToolDraft } from "./lib/toolDraft";
 import { forgetToolTab, getOrOpenToolTab, isToolName, openToolInPreferredLocation, type ToolName, type ToolTab } from "./lib/toolTabs";
 import { listenToolMessages, sendToTool, toolLabel, toolSettingsPatch, toolSnapshotFor, type ToolLabel, type ToolNotification } from "./lib/windowSync";
 import { activateIconSet, reloadIconSet } from "./lib/iconSets";
@@ -529,9 +530,10 @@ export default function App() {
     setPrompts([...promptQueue.current]);
     for (const item of removed) void declinePrompt(item.prompt).catch(() => undefined);
   }, []);
-  const showToolTab = (tool: ToolName, source: CertSource | null) => {
+  const pendingDrafts = useRef(new Map<ToolName, { draft: ToolDraft | null; opening: Promise<boolean> }>());
+  const showToolTab = (tool: ToolName, source: CertSource | null, draft?: ToolDraft | null) => {
     const existing = openTools.current.get(tool);
-    const tab = getOrOpenToolTab(openTools.current, tool, () => nextId.current++, source);
+    const tab = getOrOpenToolTab(openTools.current, tool, () => nextId.current++, source, draft?.fields);
     if (!existing) setTabs(current => [...current, tab]);
     else if (existing !== tab) setTabs(current => current.map(item => item.id === tab.id ? tab : item));
     setActiveId(tab.id);
@@ -562,17 +564,26 @@ export default function App() {
     if (windowClosing.current) return;
     const tab = openTools.current.get(tool);
     if (!tab) return;
-    removeTab(tab.id);
+    const draft = collectToolDraft(tool, tab.draft);
     const source = tab.certificateRequest?.source ?? null;
+    // Ready can arrive before open_tool_window resolves, including from a window being focused.
+    const opening = Promise.resolve().then(() => invoke<boolean>("open_tool_window", {
+      tool, create: true, source: draft?.fields["view.source"] ? null : source, relocating: true,
+    }));
+    const transfer = { draft, opening };
+    pendingDrafts.current.set(tool, transfer);
+    removeTab(tab.id);
     try {
-      await showToolWindow(tool, true, source);
+      if (!await opening && pendingDrafts.current.get(tool) === transfer) pendingDrafts.current.delete(tool);
     } catch (reason) {
-      if (!windowClosing.current) showToolTab(tool, source);
+      if (pendingDrafts.current.get(tool) === transfer) pendingDrafts.current.delete(tool);
+      if (!windowClosing.current) showToolTab(tool, source, transfer.draft);
       throw reason;
     }
   });
   const toolsClosing = useRef(false);
   const syncedTools = useRef(new Set<ToolLabel>());
+  const preparingTools = useRef(new Map<ToolLabel, symbol>());
   const snapshotRevision = useRef(0);
   const publishToolSnapshot = useRef<(tool: ToolName) => void>(() => {});
   publishToolSnapshot.current = tool => {
@@ -594,13 +605,31 @@ export default function App() {
     const tool = source.slice(5);
     if (!isToolName(tool)) return;
     switch (message.kind) {
-      case "ready":
-        syncedTools.current.add(source);
-        if (toolsClosing.current) void sendToTool(source, { kind: "closing" }).catch(reason => setStatus(errorText(reason)));
-        publishToolSnapshot.current(tool);
-        break;
-      case "closed":
+      case "ready": {
+        const ready = Symbol();
+        preparingTools.current.set(source, ready);
         syncedTools.current.delete(source);
+        const transfer = pendingDrafts.current.get(tool);
+        void (async () => {
+          const created = await transfer?.opening.catch(() => false);
+          if (preparingTools.current.get(source) !== ready) return;
+          const draft = !windowClosing.current && created && pendingDrafts.current.get(tool) === transfer ? transfer?.draft : null;
+          const delivery = sendToTool(source, { kind: "draft", draft: draft ?? null });
+          if (pendingDrafts.current.get(tool) === transfer) pendingDrafts.current.delete(tool);
+          await delivery;
+          if (preparingTools.current.get(source) !== ready) return;
+          syncedTools.current.add(source);
+          if (toolsClosing.current) void sendToTool(source, { kind: "closing" }).catch(reason => setStatus(errorText(reason)));
+          publishToolSnapshot.current(tool);
+        })().catch(reason => setStatus(errorText(reason))).finally(() => {
+          if (preparingTools.current.get(source) === ready) preparingTools.current.delete(source);
+        });
+        break;
+      }
+      case "closed":
+        preparingTools.current.delete(source);
+        syncedTools.current.delete(source);
+        pendingDrafts.current.delete(tool);
         break;
       case "settings": {
         if (toolsClosing.current || tool !== "certificates") break;
@@ -616,9 +645,10 @@ export default function App() {
         runToolOperation(tool, async () => {
           try {
             if (windowClosing.current) throw new Error(t("app.error.windowClosing"));
+            const draft = normalizeToolDraft(tool, message.draft);
             const request = await invoke<CertSource | null>("dock_tool_window", { tool });
             syncedTools.current.delete(source);
-            if (!windowClosing.current) showToolTab(tool, request);
+            if (!windowClosing.current) showToolTab(tool, request, draft);
           } catch (reason) {
             void sendToTool(source, { kind: "dock-failed", error: errorText(reason) }).catch(() => undefined);
             throw reason;
@@ -775,6 +805,8 @@ export default function App() {
   closeRequest.current = async (restart?: RestartPlan) => {
     if (windowClosing.current || closing.current.size) return false;
     windowClosing.current = true;
+    for (const transfer of pendingDrafts.current.values()) transfer.draft = null;
+    pendingDrafts.current.clear();
     const locked: EditorHandle[] = [];
     let done = false;
     let exiting = false;
@@ -1260,14 +1292,16 @@ export default function App() {
           {splitVisible && <SplitLayout mode={settings.splitMode} panes={panes} terminals={terminals.map(tab => ({ id: tab.id, title: displayTitle(tab) }))} focusedIndex={activeId !== null && panes.includes(activeId) ? panes.indexOf(activeId) : focusedPane} ratios={ratios} onRatios={setRatios} onAssign={assignSplit}
             onFocus={index => { setFocusedPane(index); setActiveId(panes[index] ?? null); }}
             onNew={index => { setFocusedPane(index); const id = nextId.current; openTab("local"); setPanes(current => assignPane(current, index, id)); }} />}
-          {tabs.filter(tab => tab.kind === "tool").map(({ id, tool, certificateRequest }) => {
+          {tabs.filter(tab => tab.kind === "tool").map(({ id, tool, certificateRequest, draft }) => {
             const relocate = { destination: "window" as const, run: () => detachTool(tool) };
             return <div key={id} id={`tool-${id}`} className="tool-tabpanel" role="tabpanel" aria-labelledby={`tab-${id}`} hidden={activeId !== id}>
-              <ModalScope.Provider value={activeId === id}>
-                {tool === "certificates" ? <CertificateTool relocate={relocate} requestKey={certificateRequest?.key} source={certificateRequest?.source} settings={settings} sessions={savedSessions} npmPromptChannel={tunnelPromptChannel} onSettingsChange={update => { const current = settingsRef.current; changeSettings({ ...current, ...update(current) }); }} />
-                  : tool === "tunnels" ? <TunnelDialog relocate={relocate} sessions={savedSessions} tunnels={tunnels} statuses={tunnelStatuses} reload={reloadTunnels} start={startTunnel} />
-                  : <ToolDialog relocate={relocate} kind={tool} />}
-              </ModalScope.Provider>
+              <ToolDraftProvider instance={draft}>
+                <ModalScope.Provider value={activeId === id}>
+                  {tool === "certificates" ? <CertificateTool relocate={relocate} requestKey={certificateRequest?.key} source={certificateRequest?.source} settings={settings} sessions={savedSessions} npmPromptChannel={tunnelPromptChannel} onSettingsChange={update => { const current = settingsRef.current; changeSettings({ ...current, ...update(current) }); }} />
+                    : tool === "tunnels" ? <TunnelDialog relocate={relocate} sessions={savedSessions} tunnels={tunnels} statuses={tunnelStatuses} reload={reloadTunnels} start={startTunnel} />
+                    : <ToolDialog relocate={relocate} kind={tool} />}
+                </ModalScope.Provider>
+              </ToolDraftProvider>
             </div>;
           })}
           {Object.entries(folderDiffs).map(([key, pair]) => <div key={key} id={`folderDiff-${key}`} role="tabpanel" aria-labelledby={`tab-${key}`} hidden={activeId !== Number(key)} style={{ height: "100%" }}><FolderDiffView initial={pair} onOpen={compareFiles} onTitle={sources => setTabs(current => current.map(tab => tab.kind === "folderDiff" && tab.id === Number(key) ? { ...tab, ...folderDiffTitle(sources) } : tab))} /></div>)}

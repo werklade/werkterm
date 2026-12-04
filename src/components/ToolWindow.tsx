@@ -1,3 +1,4 @@
+import { collectToolDraft, createToolDraft, normalizeToolDraft, ToolDraftProvider } from "../lib/toolDraft";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -21,7 +22,7 @@ import { ModalScope } from "./useModal";
 
 export function ToolWindow({ tool }: { tool: string }) {
   const t = useT();
-  return isToolName(tool) ? <StandaloneTool tool={tool} /> : <p role="alert">{t("tool.unknown")}</p>;
+  return isToolName(tool) ? <StandaloneTool key={tool} tool={tool} /> : <p role="alert">{t("tool.unknown")}</p>;
 }
 
 function StandaloneTool({ tool }: { tool: ToolName }) {
@@ -47,6 +48,8 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
   };
   const [confirmation, setConfirmation] = useState<((accepted: boolean) => void) | null>(null);
   const pendingDock = useRef(false);
+  const [docking, setDocking] = useState(false);
+  const [draft, setDraft] = useState<ReturnType<typeof createToolDraft>>();
   const settings = snapshot?.settings ?? cached;
   const certificateSettings = { ...(snapshot?.tool === "certificates" ? snapshot.settings : cached), ...pending };
   const title = `Werkterm – ${t(`menu.tools.${tool}`)}`;
@@ -69,8 +72,12 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
           const { request } = message;
           setRequest(previous => !previous || request.key > previous.key ? request : previous);
         }
+        if (message.kind === "draft") {
+          setDraft(current => current ?? createToolDraft(normalizeToolDraft(tool, message.draft)?.fields));
+        }
         if (message.kind === "dock-failed") {
           pendingDock.current = false;
+          setDocking(false);
           reportError(message.error);
         }
         if (message.kind === "closing" || message.kind === "reopen") {
@@ -113,8 +120,10 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
     run: () => {
       if (closingRef.current || pendingDock.current) return;
       pendingDock.current = true;
-      void sendToolMessage({ kind: "dock" }).catch(reason => {
+      setDocking(true);
+      void sendToolMessage({ kind: "dock", draft: collectToolDraft(tool, draft) }).catch(reason => {
         pendingDock.current = false;
+        setDocking(false);
         reportError(reason);
       });
     },
@@ -154,14 +163,16 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
     await invoke("tool_tunnel_start", { id: tunnel.id, allowPublic: publicBinding });
   };
 
-  return <main className="tool-window" inert={closing}>
-    <ModalScope.Provider value={!closing}>
-      {tool === "certificates" ? <CertificateTool relocate={relocate} requestKey={request?.key} source={request?.source}
-        settings={certificateSettings} sessions={snapshot?.tool === "certificates" ? snapshot.sessions : undefined} npmPromptChannel={promptChannel} onSettingsChange={changeSettings} />
-        : tool === "tunnels" ? <TunnelDialog relocate={relocate} sessions={snapshot?.tool === "tunnels" ? snapshot.sessions : []}
-          tunnels={snapshot?.tool === "tunnels" ? snapshot.tunnels : []} statuses={snapshot?.tool === "tunnels" ? snapshot.tunnelStatuses : []} start={start}
-          reload={() => sendToolMessage({ kind: "reload-tunnels" })} />
-        : <ToolDialog relocate={relocate} kind={tool} />}
+  return <main className="tool-window" inert={closing || docking}>
+    <ModalScope.Provider value={!closing && !docking}>
+      {draft && snapshot ? <ToolDraftProvider instance={draft}>
+        {tool === "certificates" ? <CertificateTool relocate={relocate} requestKey={request?.key} source={request?.source}
+          settings={certificateSettings} sessions={snapshot?.tool === "certificates" ? snapshot.sessions : undefined} npmPromptChannel={promptChannel} onSettingsChange={changeSettings} />
+          : tool === "tunnels" ? <TunnelDialog relocate={relocate} sessions={snapshot?.tool === "tunnels" ? snapshot.sessions : []}
+            tunnels={snapshot?.tool === "tunnels" ? snapshot.tunnels : []} statuses={snapshot?.tool === "tunnels" ? snapshot.tunnelStatuses : []} start={start}
+            reload={() => sendToolMessage({ kind: "reload-tunnels" })} />
+          : <ToolDialog relocate={relocate} kind={tool} />}
+      </ToolDraftProvider> : <p role="status">{t("app.loading")}</p>}
       {error && <p className="tool-window-error" role="alert">{error}</p>}
       {confirmation && <TunnelConfirmDialog onAnswer={accepted => { setConfirmation(null); confirmation(accepted); }} />}
       {prompt?.type === "hostKey" && <HostKeyDialog key={prompt.requestId} prompt={prompt} onAnswer={answer} />}
