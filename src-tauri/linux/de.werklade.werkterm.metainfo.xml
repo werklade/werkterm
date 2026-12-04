@@ -30,6 +30,8 @@
       <li xml:lang="de">Gespeicherte Sitzungen mit Passwörtern im System-Schlüsselbund</li>
       <li>Jump hosts and SSH tunnels</li>
       <li xml:lang="de">Jump hosts und SSH-Tunnel</li>
+      <li>Certificate management: create keys and certificate requests, view, check and organize certificates</li>
+      <li xml:lang="de">Zertifikatsverwaltung: Schlüssel und Zertifikatsanträge erstellen, Zertifikate ansehen, prüfen und verwalten</li>
       <li>MultiExec and macros</li>
       <li xml:lang="de">MultiExec und Makros</li>
       <li>File and folder comparison</li>

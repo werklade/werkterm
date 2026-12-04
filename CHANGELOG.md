@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Only one Werkterm instance runs; starting it again brings the open window to the front (issue #65).
 - Tools (ASCII table, SSH key generation, certificates, local ports, SSH tunnels) open as a tab next to the terminals or in their own window instead of a dialog that blocks the main window. Settings > General > "Open tools as" chooses the default (Tab); each tool can move between tab and window. Opening a tool again shows the existing one; tool windows remember size and position and close with the main window (issue #63).
+- Software centers (AppStream/DEP-11) list the certificate management among the features (issue #66).
 - SSH tunnels: the editor groups the listening side (this computer or the SSH server) and the target side with hints such as "localhost = the SSH server itself", shows the route as a preview line (e.g. `127.0.0.1:8181 → via "server" → localhost:81`) and the list column is now "Listens on"; IPv6 addresses are shown in brackets (issue #59).
 - SSH tunnels: a local tunnel on a port below 1024 on Linux reports that the port usually needs root privileges and suggests a port from 1024 up; the editor warns about such ports on Linux, and the tunnel list uses the dialog width with shortened status texts (issue #61).
 
