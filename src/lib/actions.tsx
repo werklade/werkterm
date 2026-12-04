@@ -22,7 +22,7 @@ export const menuMnemonics: Record<Language, Record<MenuId, number>> = {
 
 export function createMenus({ macros = [], recording = false, savedSessions, settings, hasWsl, profiles = [], adminHint = false, activeId, multiExec, logging = false, canLog = !!activeId, canPaste = !!activeId, isLinux, updateVersion = null }: {
   macros?: Macro[]; recording?: boolean; savedSessions: SavedSession[]; settings: Settings; hasWsl: boolean; /** Installed shells; listed in the Terminal menu when there is more than one. */ profiles?: ShellProfile[]; /** Explain missing administrator entries (per-user install). */ adminHint?: boolean; activeId: number | null; multiExec: boolean; logging?: boolean; canLog?: boolean; canPaste?: boolean; isLinux: boolean;
-  /** Version found by the opt-in start check; marks the update entry in the Help menu. */
+  /** Version found by the start check; marks the update entry in the Help menu. */
   updateVersion?: string | null;
 }): AppMenu[] {
   const sidebarVisible = settings.sidebarVisible;

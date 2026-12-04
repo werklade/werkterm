@@ -25,7 +25,7 @@ export interface Settings {
   fontFamily: string; fontSize: number; lineHeight: number; cursorStyle: "block" | "bar" | "underline";
   cursorBlink: boolean; scrollback: number; theme: string; importedTheme?: TerminalTheme;
   editorFontSize: number; editorWrap: boolean; editorTabSize: 2 | 4 | 8; confirmRemoteSave: boolean;
-  /** Opt-in: one update check at program start. Off by default; Werkterm opens no connection the user did not allow. */
+  /** One update check at program start (only pkg.werklade.de, no data sent). On by default since #69; a stored false stays off. */
   updateCheckOnStart: boolean;
   /** Update channel of this device; WERKTERM_UPDATE_CHANNEL overrides it. Per device (see localOnlyKeys). */
   updateChannel: UpdateChannelSetting;
@@ -82,7 +82,7 @@ export const defaultSettings: Settings = {
   fontFamily: '"Cascadia Mono", "DejaVu Sans Mono", monospace', fontSize: 14, lineHeight: 1,
   cursorStyle: "block", cursorBlink: true, scrollback: 1000, theme: "design",
   editorFontSize: 14, editorWrap: false, editorTabSize: 4, confirmRemoteSave: true,
-  updateCheckOnStart: false,
+  updateCheckOnStart: true,
   updateChannel: "stable",
   language: "system",
   uiScale: 100,
@@ -155,6 +155,13 @@ const localValues = (cacheText: string | null): Pick<Settings, typeof localOnlyK
 };
 
 const isPlainObject = (value: unknown): boolean => !!value && typeof value === "object" && !Array.isArray(value);
+/** A start check the user turned off stays off even when settings.json is missing and the cache is not migrated (#69). */
+const cachedStartCheckOff = (cacheText: string | null): Partial<Settings> => {
+  try {
+    const parsed: unknown = JSON.parse(cacheText ?? "null");
+    return isPlainObject(parsed) && (parsed as Record<string, unknown>).updateCheckOnStart === false ? { updateCheckOnStart: false } : {};
+  } catch { return {}; }
+};
 export type LoadOutcome = { ok: true; settings: Settings; migrated: boolean } | { ok: false; error: string };
 /**
  * Merges the settings file with the localStorage cache.
@@ -171,7 +178,7 @@ export function interpretLoaded(fileText: string | null, cacheText: string | nul
     if (!isPlainObject(parsed)) return { ok: false, error: t("settings.error.notObject") };
     return { ok: true, settings: { ...normalizeSettings(parsed), ...local }, migrated: false };
   }
-  if (cacheText === null || !allowMigrate) return { ok: true, settings: { ...normalizeSettings(null), ...local }, migrated: false };
+  if (cacheText === null || !allowMigrate) return { ok: true, settings: { ...normalizeSettings(null), ...local, ...cachedStartCheckOff(cacheText) }, migrated: false };
   try {
     const parsed: unknown = JSON.parse(cacheText);
     return { ok: true, settings: normalizeSettings(parsed), migrated: isPlainObject(parsed) };

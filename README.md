@@ -160,7 +160,7 @@ GST_PLUGIN_PATH_1_0=/usr/lib/x86_64-linux-gnu/gstreamer-1.0 ./Werkterm_0.1.8_amd
 
 ## Updates
 
-Werkterm checks for updates only when you ask for it: **Hilfe > Nach Updates suchen…**. A check at startup is optional (Settings > Updates, off by default). The only host contacted is `pkg.werklade.de`; no data is transmitted.
+Werkterm checks for updates on request: **Hilfe > Nach Updates suchen…**. A check at startup is on by default and can be turned off (Settings > Updates); a setting that was already saved as off stays off. The only host contacted is `pkg.werklade.de`; no data is transmitted.
 
 - AppImage and the Windows installers (NSIS, MSI) download the signed update and install it; Werkterm restarts afterwards. The signature is verified against a key built into Werkterm.
 - A `.deb` installation is updated through the Werklade APT repository (`sudo apt update && sudo apt upgrade`).

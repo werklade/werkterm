@@ -4,7 +4,7 @@ import { normalizeProgress, type InstallRequest, type UpdateCheck, type UpdateIn
 
 /** Local only, no network. `channel` is the per-device setting; WERKTERM_UPDATE_CHANNEL overrides it in the backend. */
 export const updateInfo = (channel: UpdateChannelSetting) => invoke<UpdateInfo>("update_info", { channel });
-/** One of the two commands that touch the network (with update_install); only called on user action or the opt-in start check. */
+/** One of the two commands that touch the network (with update_install); only called on user action or the start check (Settings > Updates). */
 export const updateCheck = (channel: UpdateChannelSetting) => invoke<UpdateCheck>("update_check", { channel });
 /**
  * Downloads and installs; the caller restarts afterwards (app_restart). There is no cancel command.
