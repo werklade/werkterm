@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useContext, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { writeClipboardText } from "../lib/clipboard";
@@ -12,6 +12,7 @@ import { npmDisconnectAll, type NpmPromptChannel } from "../lib/npm";
 import type { SavedSession } from "../lib/sessions";
 import type { SshPrompt } from "../lib/ssh";
 import { PasswordField } from "./PasswordField";
+import { ModalScope } from "./useModal";
 import { ToolFrame, type ToolPresentation } from "./ToolFrame";
 import type { CertOrgProfile, Settings } from "../lib/settings";
 import "./CertificateTool.css";
@@ -35,6 +36,7 @@ export function CertificateTool({ source, settings, sessions = [], npmPromptChan
   requestKey?: number;
 } & ToolPresentation) {
   const t = useT();
+  const toolActive = useContext(ModalScope);
   const initialTab: Tab = source ? "view" : "overview";
   const [tab, setTab] = useState<Tab>(initialTab);
   const [viewRequest, setViewRequest] = useState<{ source: CertSource; nonce: number } | null>(null);
@@ -92,16 +94,19 @@ export function CertificateTool({ source, settings, sessions = [], npmPromptChan
     choose(tabs[index].id);
     document.getElementById(`cert-tab-${tabs[index].id}`)?.focus();
   };
-  return <ToolFrame className="tool-dialog cert-dialog" titleId="cert-title" title={t("menu.tools.certificates")} {...presentation}>
+  return <ToolFrame className="cert-tool" title={t("menu.tools.certificates")} {...presentation}>
     <div className="cert-tabs" role="tablist" aria-label={t("cert.tabs.label")} onKeyDown={onKeyDown}>
-      {tabs.map(item => <button key={item.id} id={`cert-tab-${item.id}`} type="button" role="tab" aria-selected={tab === item.id} aria-controls={`cert-panel-${item.id}`} tabIndex={tab === item.id ? 0 : -1} data-autofocus={item.id === initialTab ? "" : undefined} onClick={() => choose(item.id)}>{t(item.label)}</button>)}
+      {tabs.map(item => <button key={item.id} id={`cert-tab-${item.id}`} type="button" role="tab" aria-selected={tab === item.id} aria-controls={`cert-panel-${item.id}`} tabIndex={tab === item.id ? 0 : -1} onClick={() => choose(item.id)}>{t(item.label)}</button>)}
     </div>
     <div className="cert-body">
       <div id="cert-panel-overview" role="tabpanel" aria-labelledby="cert-tab-overview" hidden={tab !== "overview"}>
-        <CertificateOverview folder={folder} active={tab === "overview"} onChooseFolder={setFolder} onView={showInView} view={settings.certOverviewView}
-          onViewChange={certOverviewView => changeSettings({ certOverviewView })} onCopy={copy}
-          npmConnections={settings.npmConnections} sessions={sessions} npmPromptChannel={npmPromptChannel}
-          onNpmChange={update => changeSettings({ npmConnections: update(settingsRef.current.npmConnections) })} /></div>
+        <ModalScope.Provider value={toolActive && tab === "overview"}>
+          <CertificateOverview folder={folder} active={tab === "overview"} onChooseFolder={setFolder} onView={showInView} view={settings.certOverviewView}
+            onViewChange={certOverviewView => changeSettings({ certOverviewView })} onCopy={copy}
+            npmConnections={settings.npmConnections} sessions={sessions} npmPromptChannel={npmPromptChannel}
+            onNpmChange={update => changeSettings({ npmConnections: update(settingsRef.current.npmConnections) })} />
+        </ModalScope.Provider>
+      </div>
       <div id="cert-panel-request" role="tabpanel" aria-labelledby="cert-tab-request" hidden={tab !== "request"}>
         <RequestSection folder={folder} active={tab === "request"} profiles={settings.certOrgProfiles} onProfilesChange={setProfiles} onChooseFolder={setFolder} onCopy={copy} onOverview={() => setTab("overview")} /></div>
       <div id="cert-panel-view" role="tabpanel" aria-labelledby="cert-tab-view" hidden={tab !== "view"}><ViewSection initial={source ?? null} request={viewRequest} onCopy={copy} /></div>

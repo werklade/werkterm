@@ -1,4 +1,4 @@
-import { getOrOpenToolTab, isToolName, openToolInPreferredLocation, type ToolName, type ToolTab } from "./lib/toolTabs";
+import { forgetToolTab, getOrOpenToolTab, isToolName, openToolInPreferredLocation, type ToolName, type ToolTab } from "./lib/toolTabs";
 import { listenWindowMessages, sendWindowMessage, toolLabel, toolSettingsPatch, type SyncMessage, type ToolLabel, type ToolSnapshot, type WindowLabel } from "./lib/windowSync";
 import { activateIconSet, reloadIconSet } from "./lib/iconSets";
 import { errorCode, errorText } from "./lib/backendError";
@@ -79,7 +79,7 @@ import type { EditorDocument } from "./lib/editorTypes";
 import type { EditorHandle } from "./components/EditorView";
 import { parentPath } from "./lib/paths";
 import { browserForEditor, editorFileKey, sourceForEditorOpen } from "./lib/tabSources";
-import { useModal } from "./components/useModal";
+import { ModalScope, useModal } from "./components/useModal";
 import "./styles/theme.css";
 import "./App.css";
 import { PasteDialog } from "./components/PasteDialog";
@@ -91,6 +91,8 @@ const TerminalView = lazy(() => import("./components/TerminalView").then(module 
 
 const DiffView = lazy(() => import("./components/DiffView"));
 const EditorView = lazy(() => import("./components/EditorView"));
+type AppTab = BrowserTab | ToolTab;
+
 interface EditorTabState { document: EditorDocument; source: BrowserTab; sourceKey: string; dirty: boolean; status: string }
 function EditorCloseDialog({ name, busy, onAnswer }: { name: string; busy: boolean; onAnswer: (answer: "save" | "discard" | "cancel") => void }) {
   const t = useT();
@@ -162,14 +164,15 @@ export default function App() {
   // useLanguage subscribes App, so the menus and tab titles built in this render pass follow a language switch.
   const language = useLanguage();
   // Stored tabs keep `titleKey` for built-in titles; `tabs` resolves them for the current language.
-  const [storedTabs, setTabs] = useState<BrowserTab[]>([]);
-  const tabs = useMemo(() => storedTabs.map(tab => tab.titleKey ? { ...tab, title: t(tab.titleKey, tab.titleParams) } : tab), [storedTabs, language]);
+  const [storedTabs, setTabs] = useState<AppTab[]>([]);
+  const tabs = useMemo(() => storedTabs.map(tab => tab.titleKey ? { ...tab, title: t(tab.titleKey, tab.kind === "tool" ? undefined : tab.titleParams) } : tab), [storedTabs, language]);
+  const browserTabs = useMemo(() => tabs.filter(tab => tab.kind !== "tool"), [tabs]);
   const [folderDiffs, setFolderDiffs] = useState<Record<number, FolderPair>>({});
   const [diffs, setDiffs] = useState<Record<number, DiffPair>>({});
   const [diffDialog, setDiffDialog] = useState(false);
   const [marked, setMarked] = useState<DiffSource | null>(null);
-  const markedSource = rememberedSource(marked, tabs);
-  useEffect(() => { if (marked && !rememberedSource(marked, tabs)) setMarked(null); }, [marked, tabs]);
+  const markedSource = rememberedSource(marked, browserTabs);
+  useEffect(() => { if (marked && !rememberedSource(marked, browserTabs)) setMarked(null); }, [marked, browserTabs]);
   const [editors, setEditors] = useState<Record<number, EditorTabState>>({});
   const editorsRef = useRef(editors);
   editorsRef.current = editors;
@@ -197,6 +200,17 @@ export default function App() {
   const [activeId, setActiveId] = useState<number | null>(0);
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
+  const [toolFocus, setToolFocus] = useState<{ id: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!toolFocus) return;
+    if (toolFocus.id === activeId) {
+      const panel = document.getElementById(`tool-${activeId}`);
+      const autofocus = Array.from(panel?.querySelectorAll<HTMLElement>("[data-autofocus]") ?? [])
+        .find(element => !element.closest("dialog, [hidden]"));
+      (autofocus ?? panel?.querySelector<HTMLElement>(".tool-page-header h2"))?.focus();
+    }
+    setToolFocus(null);
+  }, [activeId, toolFocus]);
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
   const [hasWsl, setHasWsl] = useState(false);
@@ -518,6 +532,7 @@ export default function App() {
     if (!existing) setTabs(current => [...current, tab]);
     else if (existing !== tab) setTabs(current => current.map(item => item.id === tab.id ? tab : item));
     setActiveId(tab.id);
+    setToolFocus({ id: tab.id });
     if (tool === "tunnels") void reloadTunnels().catch(reason => setStatus(errorText(reason)));
   };
   const toolOperations = useRef(new Map<ToolName, Promise<void>>());
@@ -529,14 +544,17 @@ export default function App() {
   };
   const showToolWindow = (tool: ToolName, create: boolean, source: CertSource | null) =>
     invoke<boolean>("open_tool_window", { tool, create, source });
-  const openTool = (tool: ToolName, source: CertSource | null = null) => runToolOperation(tool, async () => {
+  const openTool = (tool: ToolName, source: CertSource | null = null) => {
     if (windowClosing.current) return;
-    await openToolInPreferredLocation({
-      hasTab: name => openTools.current.has(name),
-      showTab: (name, request) => { if (!windowClosing.current) showToolTab(name, request); },
-      showWindow: showToolWindow,
-    }, tool, settingsRef.current.toolOpening, source);
-  });
+    runToolOperation(tool, async () => {
+      if (windowClosing.current) return;
+      await openToolInPreferredLocation({
+        hasTab: name => openTools.current.has(name),
+        showTab: (name, request) => { if (!windowClosing.current) showToolTab(name, request); },
+        showWindow: showToolWindow,
+      }, tool, settingsRef.current.toolOpening, source);
+    });
+  };
   const detachTool = (tool: ToolName) => runToolOperation(tool, async () => {
     if (windowClosing.current) return;
     const tab = openTools.current.get(tool);
@@ -656,9 +674,9 @@ export default function App() {
     removePrompts(id);
     const currentTabs = tabsRef.current;
     const index = currentTabs.findIndex(tab => tab.id === id);
-    const tool = currentTabs[index]?.tool;
-    if (tool) openTools.current.delete(tool);
-    if (currentTabs[index]?.kind === "ssh" && currentTabs[index]?.sessionId === undefined && !currentTabs[index]?.exited) setStatus(t("app.status.connectAborted"));
+    forgetToolTab(openTools.current, id);
+    const tab = currentTabs[index];
+    if (tab?.kind === "ssh" && tab.sessionId === undefined && !tab.exited) setStatus(t("app.status.connectAborted"));
     if (activeIdRef.current === id) setActiveId(currentTabs[index + 1]?.id ?? currentTabs[index - 1]?.id ?? 0);
     setTabs(current => current.filter(tab => tab.id !== id));
   };
@@ -699,7 +717,7 @@ export default function App() {
     return true;
   };
   const askSshClose = async (ids?: number[]): Promise<boolean> => {
-    const candidates = tabsRef.current.filter(tab => !ids || ids.includes(tab.id));
+    const candidates = tabsRef.current.filter(tab => tab.kind !== "tool").filter(tab => !ids || ids.includes(tab.id));
     const tunnelCount = ids ? 0 : (await invoke<TunnelStatus[]>("tunnel_list_status").catch(() => tunnelStatuses)).filter(s => ["running", "connecting", "reconnecting"].includes(s.state)).length;
     if (!shouldConfirmSsh(candidates, settingsRef.current.confirmCloseSsh) && !(tunnelCount && settingsRef.current.confirmCloseSsh)) return true;
     const active = activeSshTabs(candidates);
@@ -711,7 +729,7 @@ export default function App() {
       setSshClose(null); resolve(accepted);
     } }));
   };
-  const renameTab = (id: number, customTitle: string | undefined) => setTabs(current => current.map(tab => tab.id === id && isTerminalTab(tab) && tab.customTitle !== customTitle ? { ...tab, customTitle } : tab));
+  const renameTab = (id: number, customTitle: string | undefined) => setTabs(current => current.map(tab => tab.id === id && tab.kind !== "tool" && isTerminalTab(tab) && tab.customTitle !== customTitle ? { ...tab, customTitle } : tab));
   const closeTab = (id: number) => {
     if (id === 0 || windowClosing.current || closing.current.size) return;
     closing.current.add(id);
@@ -745,7 +763,7 @@ export default function App() {
         // Without a usable data folder (setup, unreachable) there is nowhere to store the last tabs; closing must still work.
         const saveLastTabs = async () => { if (dataReadyRef.current) await invoke("last_tabs_save", { tabs: terminalDescriptors(tabsRef.current) }); };
         const stopLogs = async () => {
-          const terminalTabs = tabsRef.current.filter(isTerminalTab);
+          const terminalTabs = tabsRef.current.filter(tab => tab.kind !== "tool").filter(isTerminalTab);
           if (terminalTabs.some(tab => logPaths[tab.id])) logsStopped = true;
           await Promise.all(terminalTabs.map(tab => stopLog(tab.id)));
         };
@@ -829,7 +847,8 @@ export default function App() {
       }
       if (kinds[0] !== "file") throw new Error(t("app.error.unsupportedCompare"));
       const pair = await loadDiffPair(sources);
-      for (const source of sources) if (!rememberedSource(source, tabsRef.current)) throw "SESSION_CLOSED:";
+      const liveBrowserTabs = tabsRef.current.filter(tab => tab.kind !== "tool");
+      for (const source of sources) if (!rememberedSource(source, liveBrowserTabs)) throw "SESSION_CLOSED:";
       if (windowClosing.current) return;
       const id = nextId.current++;
       setDiffs(current => ({ ...current, [id]: pair }));
@@ -848,7 +867,7 @@ export default function App() {
   const restartTab = useCallback((id: number) => {
     if (windowClosing.current) return;
     setTabs(current => current.map(tab => {
-      if (tab.id !== id || !tab.exited) return tab;
+      if (tab.kind === "tool" || tab.id !== id || !tab.exited) return tab;
       liveTabs.current.add(id);
       if (tab.kind === "ssh" || tab.kind === "telnet" || tab.kind === "serial") sshTabs.current.add(id);
       return { ...tab, exited: false, sessionId: undefined, generation: (tab.generation ?? 0) + 1 };
@@ -859,35 +878,35 @@ export default function App() {
     cancelTabTransfers(id);
     liveTabs.current.delete(id);
     removePrompts(id);
-    setTabs(current => current.map(tab => tab.id === id ? { ...tab, exited: true, sessionId: undefined } : tab));
+    setTabs(current => current.map(tab => tab.kind !== "tool" && tab.id === id ? { ...tab, exited: true, sessionId: undefined } : tab));
   }, [removePrompts, cancelTabTransfers]);
   const setSession = useCallback((id: number, sessionId: number | null) => {
     if (sessionId === null) cancelTabTransfers(id);
     else if (liveTabs.current.has(id) && sshTabs.current.has(id)) {
       const tab = tabsRef.current.find(t => t.id === id);
       if (tab?.kind === "ssh") sessions.current.set(id, sessionId);
-      if (tab) {
+      if (tab && tab.kind !== "tool") {
         const at = Date.now();
         const item: Recent = tab.savedSessionId ? { kind: "saved", sessionId: tab.savedSessionId, name: tab.title, at } : { kind: "quick", target: tab.target ?? "", at };
         void invoke("recent_add", { item }).then(recentList).then(setRecents).catch(reason => setStatus(errorText(reason)));
       }
     }
-    setTabs(current => current.map(tab => tab.id === id && !tab.exited ? { ...tab, sessionId: sessionId ?? undefined } : tab));
+    setTabs(current => current.map(tab => tab.kind !== "tool" && tab.id === id && !tab.exited ? { ...tab, sessionId: sessionId ?? undefined } : tab));
   }, [cancelTabTransfers]);
   const setCwd = useCallback((id: number, cwd: { host: string; path: string }) => {
     setTabs(current => current.map(tab => {
-      if (tab.id !== id) return tab;
+      if (tab.kind === "tool" || tab.id !== id) return tab;
       const changed = tab.cwd?.path !== cwd.path || tab.cwd.host !== cwd.host;
       const follow = changed && (settingsRef.current.followTerminalFolder || (!tab.cwd && tab.browserPath === "" && tab.kind !== "ssh"));
       return { ...tab, cwd, browserPath: follow ? cwd.path : tab.browserPath };
     }));
   }, []);
   const setBrowserAccess = useCallback((id: number, sessionId: number, mode: "sftp" | "exec" | "local", sudo: boolean) => {
-    setTabs(current => current.map(tab => tab.id === id && tab.sessionId === sessionId && !tab.exited
+    setTabs(current => current.map(tab => tab.kind !== "tool" && tab.id === id && tab.sessionId === sessionId && !tab.exited
       ? { ...tab, browserAccess: { sessionId, mode, sudo } } : tab));
   }, []);
   const setPath = useCallback((id: number, browserPath: string) => {
-    setTabs(current => current.map(tab => tab.id === id ? { ...tab, browserPath } : tab));
+    setTabs(current => current.map(tab => tab.kind !== "tool" && tab.id === id ? { ...tab, browserPath } : tab));
   }, []);
   const changeSettings = (input: Settings) => {
     const next = normalizeSettings(input);
@@ -895,7 +914,7 @@ export default function App() {
     setSettings(next);
     settingsSync.schedule(next);
     if (next.followTerminalFolder && !settings.followTerminalFolder) {
-      setTabs(current => current.map(tab => tab.cwd ? { ...tab, browserPath: tab.cwd.path } : tab));
+      setTabs(current => current.map(tab => tab.kind !== "tool" && tab.cwd ? { ...tab, browserPath: tab.cwd.path } : tab));
     }
   };
   const queuePrompt = useCallback((tabId: number, prompt: SshPrompt) => {
@@ -933,7 +952,19 @@ export default function App() {
   const currentPrompt = prompts[0];
   const activeTab = tabs.find(tab => tab.id === activeId) ?? null;
   const activeEditor = activeId === null ? undefined : editors[activeId];
-  const browserTab = (activeTab?.kind === "diff" || activeTab?.kind === "folderDiff" || activeTab?.kind === "tool") ? null : activeEditor && activeTab ? browserForEditor(activeTab, activeEditor.source, tabs) : activeTab;
+  const lastBrowserId = useRef<number | null>(null);
+  const browserOwner = activeTab?.kind === "tool"
+    ? browserTabs.find(tab => tab.id === lastBrowserId.current)
+    : activeTab;
+  const browserEditor = browserOwner && editors[browserOwner.id];
+  const browserTab = !browserOwner || browserOwner.kind === "diff" || browserOwner.kind === "folderDiff" ? null
+    : browserEditor
+      ? activeTab?.kind === "tool" && !browserTabs.some(tab => tab.id === browserEditor.source.id)
+        ? null : browserForEditor(browserOwner, browserEditor.source, browserTabs)
+      : browserOwner;
+  useLayoutEffect(() => {
+    if (activeTab?.kind !== "tool" && browserTab) lastBrowserId.current = browserTab.id;
+  }, [activeTab, browserTab]);
   const quickTarget = activeTab?.kind === "ssh" && activeTab.sessionId !== undefined && !activeTab.exited && !activeTab.savedSessionId && !activeTab.saveDismissed ? parseQuickConnect(activeTab.target ?? "") : null;
   const offerSave = quickTarget && sessionsLoaded && !savedSessions.some(session => session.host.toLowerCase() === quickTarget.host.toLowerCase() && session.port === quickTarget.port && session.user === quickTarget.user);
   const dismissSave = (tabId: number) => setTabs(current => current.map(tab => tab.id === tabId ? { ...tab, saveDismissed: true } : tab));
@@ -950,7 +981,7 @@ export default function App() {
     }
   };
   const toggleSessionLog = (id: number) => {
-    const tab = tabs.find(t => t.id === id);
+    const tab = browserTabs.find(t => t.id === id);
     if (!tab || tab.exited || !isTerminalTab(tab) || tab.sessionId === undefined || logBusy.current.has(id)) return;
     logBusy.current.add(id);
     const operation = logPaths[id] ? stopLog(id).then(() => onLog(id, null)) : startLog(id, tab.title, settings).then(path => {
@@ -1021,7 +1052,7 @@ export default function App() {
       case "updates": setUpdateOpen(true); break;
     }
   };
-  const terminals = tabs.filter(isTerminalTab);
+  const terminals = browserTabs.filter(isTerminalTab);
   const splitVisible = !multiExec && settings.splitMode !== "single" && activeId !== 0 && (!activeTab || isTerminalTab(activeTab));
   const terminalIds = terminals.map(tab => tab.id).join(",");
   useEffect(() => {
@@ -1139,14 +1170,15 @@ export default function App() {
     const targets = distribute ? inputTargets(focused, recipients) : recipients.filter(t => t.id === focused && !t.exited).map(t => t.id);
     if (!targets.length) return;
     if (pasted && shouldConfirmPaste(data, settings.pasteConfirm)) {
-      const remembered = resolveRemembered({ text: data, multiExec: distribute, tabChoice: tabPasteChoices.current.get(focused), sessionId: tabs.find(t => t.id === focused)?.savedSessionId, remember: settings.pasteRemember });
+      const remembered = resolveRemembered({ text: data, multiExec: distribute, tabChoice: tabPasteChoices.current.get(focused), sessionId: browserTabs.find(t => t.id === focused)?.savedSessionId, remember: settings.pasteRemember });
       if (remembered) data = applyPasteChoice(data, remembered);
       else { setPasteRequest(current => current ?? { targets, data, multiExec: distribute, source: focused }); return; }
     }
     macros.capture(focused, pasted ? data.replace(/\r\n|\n/g, "\r") : data);
     targets.forEach(id => terminalWriters.get(id)?.(data, pasted));
   };
-  const menus = createMenus({ macros: macros.items, recording: macros.recording, savedSessions, settings, hasWsl, profiles: shellProfiles, adminHint, activeId, multiExec, updateVersion, logging: !!(activeId && logPaths[activeId]), canLog: !!activeTab && isTerminalTab(activeTab) && !activeTab.exited && activeTab.sessionId !== undefined, canPaste: !!activeTab && isTerminalTab(activeTab) && !activeTab.exited && activeTab.sessionId !== undefined, isLinux: isLinuxDesktop() });
+  const connectedTerminal = !!activeTab && activeTab.kind !== "tool" && isTerminalTab(activeTab) && !activeTab.exited && activeTab.sessionId !== undefined;
+  const menus = createMenus({ macros: macros.items, recording: macros.recording, savedSessions, settings, hasWsl, profiles: shellProfiles, adminHint, activeId, multiExec, updateVersion, logging: !!(activeId && logPaths[activeId]), canLog: connectedTerminal, canPaste: connectedTerminal, isLinux: isLinuxDesktop() });
   const restoreTabs = () => setRestoreQueue([...lastTabs]);
   /** Switch from the settings dialog: same prompts as "Beenden", then data_dir_set and restart. Rejects with the error shown in the dialog. */
   const restartWithDataDir = async (path: string | null, copy: boolean) => { await closeRequest.current({ kind: "dataDir", path, copy }); };
@@ -1158,7 +1190,7 @@ export default function App() {
     <div hidden={!temporaryMenu && (settings.compact || settings.bars === "toolbar")}><MenuBar menus={menus} onAction={action} onOpen={reloadProfiles} /></div>
     {!settings.compact && settings.bars !== "menu" && <Toolbar hasWsl={hasWsl} menus={menus} shellName={shellName} multiExec={multiExec} onAction={action} />}
     <div className={`workspace ${settings.sidebarRight ? "sidebar-right" : ""}`}>
-      <div className="workspace-header">{sidebarVisible && <div className="quick-connect-slot" style={{ width: `calc(var(--sidebar-icon-width) + ${sidebarWidth}px)` }}><QuickConnect onConnect={connect} onStatus={reportStatus} /></div>}<TabBar onRename={renameTab} onLogToggle={toggleSessionLog} onOpenLogFolder={() => action("logFolder")} showNumbers={settings.tabNumbers} showClose={settings.tabClose} tabs={tabs.map(tab => ({ ...tab, recording: macros.recordingId === tab.id, connected: tab.sessionId !== undefined, shell: shellName, logPath: logPaths[tab.id], dirty: editors[tab.id]?.dirty, tooltip: editors[tab.id]?.document.path ?? (() => { const session = savedSessions.find(s => s.id === tab.savedSessionId); return session ? [tab.title, jumpHostHint(session, savedSessions)].filter(Boolean).join(" – ") : tab.title; })() }))} activeId={activeId} hasWsl={hasWsl} profiles={shellProfiles} adminHint={adminHint} onMenuOpen={reloadProfiles} onOpen={openTab} onClose={closeTab} onSelect={id => { if (panes.includes(id)) setFocusedPane(panes.indexOf(id)); setActiveId(id); }} /></div>
+      <div className="workspace-header">{sidebarVisible && <div className="quick-connect-slot" style={{ width: `calc(var(--sidebar-icon-width) + ${sidebarWidth}px)` }}><QuickConnect onConnect={connect} onStatus={reportStatus} /></div>}<TabBar onRename={renameTab} onLogToggle={toggleSessionLog} onOpenLogFolder={() => action("logFolder")} showNumbers={settings.tabNumbers} showClose={settings.tabClose} tabs={tabs.map(tab => tab.kind === "tool" ? tab : ({ ...tab, recording: macros.recordingId === tab.id, connected: tab.sessionId !== undefined, shell: shellName, logPath: logPaths[tab.id], dirty: editors[tab.id]?.dirty, tooltip: editors[tab.id]?.document.path ?? (() => { const session = savedSessions.find(s => s.id === tab.savedSessionId); return session ? [tab.title, jumpHostHint(session, savedSessions)].filter(Boolean).join(" – ") : tab.title; })() }))} activeId={activeId} hasWsl={hasWsl} profiles={shellProfiles} adminHint={adminHint} onMenuOpen={reloadProfiles} onOpen={openTab} onClose={closeTab} onSelect={id => { if (panes.includes(id)) setFocusedPane(panes.indexOf(id)); setActiveId(id); }} /></div>
       <div className="workspace-body">
       {sidebarVisible && <Sidebar width={sidebarWidth} onWidthChange={resizeSidebar} macrosPanel={macros.panel} markedSource={markedSource} onCompareFile={compareBrowserFile} collapsed={sidebarCollapsed} onCollapsedChange={collapseSidebar} toolItems={menus.find(menu => menu.id === "tools")?.items ?? []} onToolAction={action} onMultiExec={toggleMultiExec} active={sidebarPanel} onActive={setSidebarPanel} onOpenSettings={() => setSettingsOpen(true)} onAccess={setBrowserAccess} onOpenFile={openEditor} onOpenCertificate={openCertificate} savedSessions={savedSessions} onSavedConnect={connectSaved} onEditSession={session => setSessionDialog({ session })} onReloadSessions={reloadSessions} onSessionsDeleted={sessionsDeleted} sessionFolders={sessionFolders} onSessionsWritten={sessionsWritten} onUndoable={(message, undo) => { reportStatus(message); undoSlot.offer(message, undo); }} transferQueue={transferQueue} onStatus={reportStatus} tab={browserTab} settings={settings} onSettings={changeSettings} onPath={setPath} />}
       <main className="terminal-workspace" aria-label={t("app.terminalArea")}>
@@ -1175,16 +1207,17 @@ export default function App() {
           {splitVisible && <SplitLayout mode={settings.splitMode} panes={panes} terminals={terminals.map(tab => ({ id: tab.id, title: displayTitle(tab) }))} focusedIndex={activeId !== null && panes.includes(activeId) ? panes.indexOf(activeId) : focusedPane} ratios={ratios} onRatios={setRatios} onAssign={assignSplit}
             onFocus={index => { setFocusedPane(index); setActiveId(panes[index] ?? null); }}
             onNew={index => { setFocusedPane(index); const id = nextId.current; openTab("local"); setPanes(current => assignPane(current, index, id)); }} />}
-          {tabs.map(({ id, tool, certificateRequest }) => {
-            if (!tool) return null;
+          {tabs.filter(tab => tab.kind === "tool").map(({ id, tool, certificateRequest }) => {
             const relocate = { destination: "window" as const, run: () => detachTool(tool) };
             return <div key={id} id={`tool-${id}`} className="tool-tabpanel" role="tabpanel" aria-labelledby={`tab-${id}`} hidden={activeId !== id}>
-              {tool === "certificates" ? <CertificateTool variant="page" relocate={relocate} requestKey={certificateRequest?.key} source={certificateRequest?.source} settings={settings} sessions={savedSessions} npmPromptChannel={tunnelPromptChannel} onSettingsChange={changeSettings} />
-                : tool === "tunnels" ? <TunnelDialog variant="page" relocate={relocate} sessions={savedSessions} tunnels={tunnels} statuses={tunnelStatuses} reload={reloadTunnels} start={startTunnel} />
-                : <ToolDialog variant="page" relocate={relocate} kind={tool} />}
+              <ModalScope.Provider value={activeId === id}>
+                {tool === "certificates" ? <CertificateTool relocate={relocate} requestKey={certificateRequest?.key} source={certificateRequest?.source} settings={settings} sessions={savedSessions} npmPromptChannel={tunnelPromptChannel} onSettingsChange={changeSettings} />
+                  : tool === "tunnels" ? <TunnelDialog relocate={relocate} sessions={savedSessions} tunnels={tunnels} statuses={tunnelStatuses} reload={reloadTunnels} start={startTunnel} />
+                  : <ToolDialog relocate={relocate} kind={tool} />}
+              </ModalScope.Provider>
             </div>;
           })}
-          {Object.entries(folderDiffs).map(([key, pair]) => <div key={key} id={`folderDiff-${key}`} role="tabpanel" aria-labelledby={`tab-${key}`} hidden={activeId !== Number(key)} style={{ height: "100%" }}><FolderDiffView initial={pair} onOpen={compareFiles} onTitle={sources => setTabs(current => current.map(tab => tab.id === Number(key) ? { ...tab, ...folderDiffTitle(sources) } : tab))} /></div>)}
+          {Object.entries(folderDiffs).map(([key, pair]) => <div key={key} id={`folderDiff-${key}`} role="tabpanel" aria-labelledby={`tab-${key}`} hidden={activeId !== Number(key)} style={{ height: "100%" }}><FolderDiffView initial={pair} onOpen={compareFiles} onTitle={sources => setTabs(current => current.map(tab => tab.kind === "folderDiff" && tab.id === Number(key) ? { ...tab, ...folderDiffTitle(sources) } : tab))} /></div>)}
           <Suspense fallback={null}>{Object.entries(diffs).map(([key, pair]) => <div key={key} id={`diff-${key}`} role="tabpanel" aria-labelledby={`tab-${key}`} hidden={activeId !== Number(key)} style={{ height: "100%" }}><DiffView pair={pair} settings={settings} onOpen={source => openEditor(source.tab, source.path)} /></div>)}</Suspense>
           <Suspense fallback={<div className="terminal-empty">{t("app.status.editorLoading")}</div>}>{Object.entries(editors).map(([key, editor]) => {
             const id = Number(key);
@@ -1206,16 +1239,17 @@ export default function App() {
     <footer className="statusbar" role="status" aria-live="polite">
       {transfer && <><button type="button" onClick={() => transferQueue.cancelCurrent()}>{t("common.cancel")}</button><progress aria-label={transfer.text} max={1} {...(transfer.progress === null ? {} : { value: transfer.progress })} /></>}
       {transfer && <span className="statusbar-text" title={statusText}>{statusText}</span>}
-      {macros.playing && <button onClick={macros.cancel}>{t("app.footer.cancelMacro")}</button>}{activeTunnels > 0 && <button onClick={() => openTool("tunnels")}>{t("app.footer.tunnels", { count: activeTunnels })}</button>}{updateVersion && <button type="button" className="update-available" onClick={() => setUpdateOpen(true)}>{t("app.footer.updateAvailable", { version: updateVersion })}</button>}{multiExec && <span>{tp("app.multiExec.status", terminals.length, { active: terminals.filter(tab => !tab.exited && !unchecked.has(tab.id)).length })} · </span>}{activeTab && connectionStatus(activeTab.kind, activeTab.serial) && <span>{connectionStatus(activeTab.kind, activeTab.serial)} · </span>}{!transfer && <span title={statusText}>{statusText}</span>}{undoEntry && !transfer && (activeEditor ? activeEditor.status : status) === undoEntry.message && <button type="button" onClick={undoSlot.take}>{t("app.footer.undo")}</button>}</footer>
+      {macros.playing && <button onClick={macros.cancel}>{t("app.footer.cancelMacro")}</button>}{activeTunnels > 0 && <button onClick={() => openTool("tunnels")}>{t("app.footer.tunnels", { count: activeTunnels })}</button>}{updateVersion && <button type="button" className="update-available" onClick={() => setUpdateOpen(true)}>{t("app.footer.updateAvailable", { version: updateVersion })}</button>}{multiExec && <span>{tp("app.multiExec.status", terminals.length, { active: terminals.filter(tab => !tab.exited && !unchecked.has(tab.id)).length })} · </span>}{activeTab && activeTab.kind !== "tool" && connectionStatus(activeTab.kind, activeTab.serial) && <span>{connectionStatus(activeTab.kind, activeTab.serial)} · </span>}{!transfer && <span title={statusText}>{statusText}</span>}{undoEntry && !transfer && (activeEditor ? activeEditor.status : status) === undoEntry.message && <button type="button" onClick={undoSlot.take}>{t("app.footer.undo")}</button>}</footer>
     {macros.dialogs}
-    {pasteRequest && <PasteDialog text={pasteRequest.data} count={pasteRequest.targets.length} multiExec={pasteRequest.multiExec} hasProfile={!pasteRequest.multiExec && !!tabs.find(t => t.id === pasteRequest.source)?.savedSessionId} onAnswer={(text, remember) => {
+    {pasteRequest && <PasteDialog text={pasteRequest.data} count={pasteRequest.targets.length} multiExec={pasteRequest.multiExec} hasProfile={!pasteRequest.multiExec && !!browserTabs.find(t => t.id === pasteRequest.source)?.savedSessionId} onAnswer={(text, remember) => {
       if (text !== null && remember && (remember.scope === "global" || !pasteRequest.multiExec)) {
         const source = pasteRequest.source;
         if (remember.scope === "tab") {
           if (tabsRef.current.some(t => t.id === source)) { tabPasteChoices.current.set(source, remember.choice); setTabPasteCount(tabPasteChoices.current.size); } else setStatus(t("app.status.choiceNotRemembered"));
         } else {
           const before = settingsRef.current.pasteRemember;
-          const after = rememberChoice(before, remember.scope, tabsRef.current.find(t => t.id === source)?.savedSessionId, remember.choice);
+          const sourceTab = tabsRef.current.find(tab => tab.id === source);
+          const after = rememberChoice(before, remember.scope, sourceTab?.kind === "tool" ? undefined : sourceTab?.savedSessionId, remember.choice);
           if (after === before) setStatus(t("app.status.choiceNotRemembered")); else changeSettings({ ...settingsRef.current, pasteRemember: after });
         }
       }

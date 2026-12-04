@@ -14,7 +14,9 @@ it.each([
   const html = renderToStaticMarkup(<ToolWindow tool={tool} />);
   expect(html).toContain('class="tool-window"');
   expect(html).toContain("Als Tab öffnen");
-  expect(html).toMatch(new RegExp(`<h2 id="(tool|cert|tunnels)-title">${title}</h2>`));
+  const titleId = html.match(/<section class="tool-page[^"]*" aria-labelledby="([^"]+)"/)?.[1];
+  expect(titleId).toBeTruthy();
+  expect(html).toContain(`<h2 id="${titleId}" tabindex="-1">${title}</h2>`);
   expect(html).not.toContain('role="menubar"');
 });
 

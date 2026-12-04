@@ -16,7 +16,6 @@ export interface ToolTab {
   tool: ToolName;
   title: string;
   titleKey: `menu.tools.${ToolName}`;
-  browserPath: string;
   exited: boolean;
   certificateRequest?: { key: number; source: CertSource };
 }
@@ -30,12 +29,18 @@ export function getOrOpenToolTab(
   const existing = openTabs.get(tool);
   if (existing && !source) return existing;
   const titleKey = `menu.tools.${tool}` as const;
-  const tab: ToolTab = existing ?? { id: allocateId(), kind: "tool", tool, title: "", titleKey, browserPath: "", exited: false };
+  const tab: ToolTab = existing ?? { id: allocateId(), kind: "tool", tool, title: "", titleKey, exited: false };
   const next = tool === "certificates" && source
     ? { ...tab, certificateRequest: { key: (tab.certificateRequest?.key ?? 0) + 1, source } }
     : tab;
   openTabs.set(tool, next);
   return next;
+}
+
+export function forgetToolTab(openTabs: Map<ToolName, ToolTab>, id: number) {
+  for (const [tool, tab] of openTabs) {
+    if (tab.id === id) { openTabs.delete(tool); return; }
+  }
 }
 
 export function isToolName(value: unknown): value is ToolName {

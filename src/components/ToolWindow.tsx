@@ -119,12 +119,12 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
   };
 
   return <main className="tool-window">
-    {tool === "certificates" ? <CertificateTool variant="page" relocate={relocate} requestKey={request?.key} source={request?.source}
+    {tool === "certificates" ? <CertificateTool relocate={relocate} requestKey={request?.key} source={request?.source}
       settings={settings} sessions={snapshot?.sessions} npmPromptChannel={promptChannel} onSettingsChange={changeSettings} />
-      : tool === "tunnels" ? <TunnelDialog variant="page" relocate={relocate} sessions={snapshot?.sessions ?? []}
+      : tool === "tunnels" ? <TunnelDialog relocate={relocate} sessions={snapshot?.sessions ?? []}
         tunnels={snapshot?.tunnels ?? []} statuses={snapshot?.tunnelStatuses ?? []} start={start}
         reload={() => sendWindowMessage(label, "main", { kind: "reload-tunnels" })} />
-      : <ToolDialog variant="page" relocate={relocate} kind={tool} />}
+      : <ToolDialog relocate={relocate} kind={tool} />}
     {error && <p className="tool-window-error" role="alert">{error}</p>}
     {confirmation && <TunnelConfirmDialog onAnswer={accepted => { setConfirmation(null); confirmation(accepted); }} />}
     {prompt?.type === "hostKey" && <HostKeyDialog key={prompt.requestId} prompt={prompt} onAnswer={answer} />}

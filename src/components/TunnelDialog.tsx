@@ -17,7 +17,7 @@ export function TunnelDialog({ sessions, tunnels, statuses, reload, start, ...pr
   const [editing, setEditing] = useState<Tunnel | null>(null); const [error, setError] = useState(""); const [busy, setBusy] = useState(false);
   const perform = async (operation: () => Promise<unknown>) => { setBusy(true); setError(""); try { await operation(); await reload(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
   const patch = (values: Partial<Tunnel>) => setEditing(current => current ? { ...current, ...values } : current);
-  return <ToolFrame className="tunnel-dialog" titleId="tunnels-title" title={t("tunnel.title")} {...presentation}>
+  return <ToolFrame className="tunnel-tool" title={t("tunnel.title")} {...presentation}>
     <div className="tool-table-scroll"><table className="tool-table"><thead><tr>{columns.map(key => <th key={key}>{t(key)}</th>)}</tr></thead><tbody>
       {tunnels.map(tunnel => { const status = statuses.find(s => s.id === tunnel.id); const active = status && ["connecting", "running", "reconnecting"].includes(status.state);
         const address = formatTunnelEndpoint(tunnel.bind_address, status?.bound_port ?? tunnel.bind_port);

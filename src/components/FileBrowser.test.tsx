@@ -20,6 +20,7 @@ const LISTING = 3, SELECTED = 8, RENAMING = 9, CONTEXT = 10, BUSY = 13, DRAG_OUT
 const host = vi.hoisted(() => ({ index: 0, refIndex: 0, state: {} as Record<number, unknown>, setters: {} as Record<number, ReturnType<typeof vi.fn>>, refs: {} as Record<number, { current: unknown }> }));
 vi.mock("react", async importOriginal => ({
   ...await importOriginal<typeof import("react")>(),
+  useContext: () => true,
   useEffect: vi.fn(),
   useId: () => "properties-test",
   useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),

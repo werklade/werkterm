@@ -104,7 +104,7 @@ it("shows the list column and remote listeners in English", () => {
   setLanguage("en");
   const html = renderToStaticMarkup(
     <TunnelDialog sessions={[session]} tunnels={[{ ...tunnels.remote, bind_address: "::1" }]} statuses={[]}
-      reload={async () => {}} start={async () => {}} onClose={noop} />,
+      reload={async () => {}} start={async () => {}} />,
   );
   expect(html).toContain("<th>Listens on</th>");
   expect(html).toContain('<td class="tunnel-ellipsis" title="Server [::1]:0">Server [::1]:0</td>');
@@ -117,7 +117,7 @@ it("shows bound listen ports and marks remote listeners in the list", () => {
     bytes_in: 0, bytes_out: 0, bound_port: 12345,
   };
   const html = renderToStaticMarkup(
-    <TunnelDialog variant="page" sessions={[session]} tunnels={[local, remote]} statuses={[status]}
+    <TunnelDialog sessions={[session]} tunnels={[local, remote]} statuses={[status]}
       reload={async () => {}} start={async () => {}} />,
   );
   expect(html).toContain("<th>Lauscht auf</th>");
@@ -150,7 +150,7 @@ it("keeps the full status text in the title", () => {
   };
   const html = renderToStaticMarkup(
     <TunnelDialog sessions={[session]} tunnels={[local]} statuses={[status]}
-      reload={async () => {}} start={async () => {}} onClose={noop} />,
+      reload={async () => {}} start={async () => {}} />,
   );
   expect(html).toContain(`class="tunnel-status-text" title="Fehler: ${error}"`);
 });

@@ -129,7 +129,7 @@ describe("server check result", () => {
 
 describe("first setup", () => {
   it("shows the setup panel with the guide in the overview and the request tab while no folder is set", () => {
-    const html = render(<CertificateTool settings={defaultSettings} onSettingsChange={noop} onClose={noop} />);
+    const html = render(<CertificateTool settings={defaultSettings} onSettingsChange={noop} />);
     expect(html.match(/Hauptordner für Zertifikate festlegen/g)).toHaveLength(2);
     expect(html.match(/role="note"/g)).toHaveLength(2);
     expect(html).toContain("&lt;domain&gt;-&lt;Datum&gt;");
@@ -138,7 +138,7 @@ describe("first setup", () => {
     expect(html).not.toContain("cert-req-domain");
   });
   it("lists the tabs in order with the overview selected first", () => {
-    const html = render(<CertificateTool settings={defaultSettings} onSettingsChange={noop} onClose={noop} />);
+    const html = render(<CertificateTool settings={defaultSettings} onSettingsChange={noop} />);
     const positions = ["Übersicht", "Antrag", "Ansehen", "Server prüfen"].map(label => html.indexOf(`>${label}</button>`));
     expect(positions.every(position => position > 0)).toBe(true);
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);
@@ -146,7 +146,7 @@ describe("first setup", () => {
     expect(html).toMatch(/id="cert-tab-view"[^>]*aria-selected="false"/);
   });
   it("opens the view tab when a file is passed in", () => {
-    const html = render(<CertificateTool variant="page" requestKey={1} source={{ kind: "file", path: "/a.pem" }} settings={defaultSettings} onSettingsChange={noop} />);
+    const html = render(<CertificateTool requestKey={1} source={{ kind: "file", path: "/a.pem" }} settings={defaultSettings} onSettingsChange={noop} />);
     expect(html).toMatch(/id="cert-tab-view"[^>]*aria-selected="true"/);
   });
 });
@@ -423,7 +423,7 @@ describe("browser context menu", () => {
 });
 
 it("shows the file picker label with an ellipsis and identifies the remote session", () => {
-  const html = render(<CertificateTool variant="page" requestKey={1} source={{ kind: "remote", id: 7, sessionTitle: "Production", path: "/etc/a.pem" }} settings={defaultSettings} onSettingsChange={noop} />);
+  const html = render(<CertificateTool requestKey={1} source={{ kind: "remote", id: 7, sessionTitle: "Production", path: "/etc/a.pem" }} settings={defaultSettings} onSettingsChange={noop} />);
   expect(html).toContain("Datei öffnen…");
   expect(html).toContain("Production: /etc/a.pem");
 });

@@ -5,7 +5,7 @@ import type { CertSource } from "../lib/certs";
 import { terminalDescriptors } from "../lib/history";
 import { defaultSettings } from "../lib/settings";
 import { isTerminalTab } from "../lib/tabTitle";
-import { getOrOpenToolTab, toolIcons, type ToolName, type ToolTab } from "../lib/toolTabs";
+import { forgetToolTab, getOrOpenToolTab, toolIcons, type ToolName, type ToolTab } from "../lib/toolTabs";
 import { CertificateTool } from "./CertificateTool";
 import { TabBar } from "./TabBar";
 import { ToolDialog } from "./ToolDialog";
@@ -35,6 +35,19 @@ describe("tool tabs", () => {
     expect(html).toContain(t(first.titleKey));
   });
 
+  it("reopens a removed tool with a new ID and a fresh certificate request", () => {
+    const openTabs = new Map<ToolName, ToolTab>();
+    let nextId = 1;
+    const allocateId = () => nextId++;
+    const first = getOrOpenToolTab(openTabs, "certificates", allocateId, { kind: "file", path: "/old.pem" });
+    const ascii = getOrOpenToolTab(openTabs, "ascii", allocateId, null);
+    forgetToolTab(openTabs, first.id);
+    const reopened = getOrOpenToolTab(openTabs, "certificates", allocateId, null);
+    expect(reopened.id).not.toBe(first.id);
+    expect(reopened.certificateRequest).toBeUndefined();
+    expect(openTabs.get("ascii")).toBe(ascii);
+  });
+
   it("reuses the certificate tab for file, remote and WSL requests, including repeated sources", () => {
     const openTabs = new Map<ToolName, ToolTab>();
     const allocateId = vi.fn(() => 1);
@@ -55,13 +68,27 @@ describe("tool tabs", () => {
   });
 
   it.each(tools)("renders %s as a page without modal chrome", tool => {
-    const page = tool === "certificates" ? <CertificateTool variant="page" settings={defaultSettings} onSettingsChange={noop} />
-      : tool === "tunnels" ? <TunnelDialog variant="page" sessions={[]} tunnels={[]} statuses={[]} reload={asyncNoop} start={asyncNoop} />
-      : <ToolDialog variant="page" kind={tool} />;
+    const page = tool === "certificates" ? <CertificateTool settings={defaultSettings} onSettingsChange={noop} />
+      : tool === "tunnels" ? <TunnelDialog sessions={[]} tunnels={[]} statuses={[]} reload={asyncNoop} start={asyncNoop} />
+      : <ToolDialog kind={tool} />;
     const html = renderToStaticMarkup(page);
-    expect(html).toContain('<section class="tool-page ');
+    expect(html).toMatch(/<section class="tool-page[ "]/);
     expect(html).toContain("<h2");
     expect(html).not.toMatch(/<dialog|role="dialog"|aria-modal|backdrop/);
     expect(html).not.toContain(`>${t("common.close")}</button>`);
+  });
+
+  it("gives every mounted tool a unique heading and labels its section with it", () => {
+    const html = renderToStaticMarkup(<>
+      <ToolDialog kind="ascii" />
+      <ToolDialog kind="keygen" />
+      <ToolDialog kind="ports" />
+      <CertificateTool settings={defaultSettings} onSettingsChange={noop} />
+      <TunnelDialog sessions={[]} tunnels={[]} statuses={[]} reload={asyncNoop} start={asyncNoop} />
+    </>);
+    const ids = [...html.matchAll(/<section class="tool-page[^"]*" aria-labelledby="([^"]+)"/g)].map(match => match[1]);
+    expect(ids).toHaveLength(5);
+    expect(new Set(ids).size).toBe(5);
+    for (const id of ids) expect(html).toContain(`<h2 id="${id}" tabindex="-1">`);
   });
 });

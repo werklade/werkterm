@@ -19,7 +19,7 @@ export function ToolDialog({ kind, ...presentation }: { kind: "ascii" | "ports" 
   const [error, setError] = useState("");
   const title = kind === "ascii" ? t("menu.tools.ascii") : kind === "ports" ? t("menu.tools.ports") : t("menu.tools.keygen");
   const copy = (value: string) => { void writeClipboardText(value).then(() => setError(t("tool.copied"))).catch(() => setError(t("clipboard.unavailable"))); };
-  return <ToolFrame className="tool-dialog" titleId="tool-title" title={title} {...presentation}>
+  return <ToolFrame title={title} {...presentation}>
     {kind === "ascii" ? <AsciiTool onCopy={copy} /> : kind === "ports" ? <PortsTool /> : <KeygenTool onCopy={copy} />}
     {error && <p role="status">{error}</p>}
   </ToolFrame>;
