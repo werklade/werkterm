@@ -56,10 +56,10 @@ Einzelheiten stehen in der Git-Historie und im CHANGELOG.
   für Fehler und Funktionswünsche auf GitHub.
 
 ## In Arbeit
-- #69 (Update-Prüfung beim Start standardmäßig an, Freigabe Nutzer 2026-12-04): Branch
-  `feature/69-update-check-default`. Neuinstallationen und settings.json ohne den Schlüssel prüfen beim Start; ein
-  gespeichertes `false` bleibt aus (bestehende Installationen behalten ihren Wert). Offen: Merge nach `main`, im
-  nächsten Build mit frischem Datenordner prüfen.
+- #69 (Update-Prüfung beim Start standardmäßig an, Freigabe Nutzer 2026-12-04): auf `main`
+  zusammengeführt (2026-12-04, 6e13da9). Neuinstallationen und settings.json ohne den Schlüssel prüfen beim Start; ein
+  gespeichertes `false` bleibt aus (bestehende Installationen behalten ihren Wert). Offen: im nächsten Build
+  mit frischem Datenordner prüfen; erscheint mit 1.8.0.
 - Auf `main` zusammengeführt (2026-12-04, bdc1630): `feature/63-tool-tabs` (#57 Stufe 2, #60, #61, #62, #63), `feature/65-single-instance` (#65), `fix/64-moba-telnet` (#64) und `docs/66-appstream-certificates` (#66). Konflikte nur in CHANGELOG/STATUS, einzeln gelöst; fmt, clippy, 479 Rust- und 1559 Vitest-Tests, Build grün. Vom Nutzer mit den Testbuilds bis 1.6.10 geprüft; Issues geschlossen. Erschienen mit 1.7.0.
 - #57 Stufe 1 (NPM-Zertifikate ansehen, Ziel 1.7.0): nach `main` zusammengeführt (2026-12-03), erscheint mit 1.7.0. Backend `src-tauri/src/npm/` (SSH-Kanal über die Tunnel-Verbindung, HTTPS mit System-Roots über rustls-native-certs ohne Sperrprüfung oder bestätigtem Fingerabdruck, HTTP nur nach Warnung; Passwort im Keyring, Token im Speicher; 2FA; Grenzen 8 MiB/2000 Zertifikate), Frontend Verbindungsdialog und Abschnitte "NPM: <Name>" in der Übersicht. Umsetzung Codex, Reviews Codex (2 Runden) und code-reviewer eingearbeitet; 432 Rust- (Windows) und 1433 Vitest-Tests grün. Vom Nutzer mit Testbuild 1.6.2 gegen das echte NPM geprüft. Stufe 2 (Rechte anzeigen, hochladen, Let's Encrypt per HTTP, erneuern, löschen, Proxy-Host zuweisen) geplant, siehe #57.
 - Testbuild 1.6.2 (Branch test/1.6.2 = feature/57-npm bis 3fdc7a5 plus Versionscommit, Run 47201222062) am 2026-12-03 im Testkanal, APT `test` und AppStream test; von außen geprüft (latest.json test 1.6.2, stable weiter 1.6.0, SHA256SUMS identisch, MSI gegen Prüfsumme). Pre-release `test-1.6.2` angelegt, #57 auf In review. Löst 1.6.1 ab: Pre-release test-1.6.1 samt Tag und Branch gelöscht; Server-Download 1.6.1 entfernen und sperren (Nutzer). NPM-Test bestanden.
