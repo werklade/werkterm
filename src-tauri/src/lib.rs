@@ -37,6 +37,16 @@ mod updater;
 
 use std::sync::Arc;
 
+#[cfg(desktop)]
+fn focus_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 /// Stops tunnels, terminals and session logs and clears the editor cache. Runs on
 /// RunEvent::Exit and, on Windows, right before the updater starts the installer and exits.
 /// Uses block_on, so it must not be called from an async worker thread.
@@ -67,7 +77,13 @@ fn updater_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        focus_main_window(app);
+    }));
+
+    builder
         .manage(tool_windows::ToolWindows::default())
         .manage(Arc::new(tunnels::TunnelManager::default()))
         .manage(npm::NpmManager::default())
