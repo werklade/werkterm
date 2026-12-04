@@ -727,6 +727,11 @@ mod tests {
             key_type: "ssh-ed25519".into(),
             fingerprint: "test".into(),
         }));
+        assert!(!pending.retain_tunnel_prompt(SshPrompt::Secret {
+            request_id: secret.id,
+            kind: "password",
+            label: "user@host".into(),
+        }));
         let main = pending.for_owner("main").unwrap();
         assert_eq!(main.ids, [host.id]);
         assert_eq!(main.tunnel_prompts.len(), 1);

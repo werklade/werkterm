@@ -10,16 +10,14 @@ import { activateIconSet } from "../lib/iconSets";
 import { answerHostKey, answerSecret, ownedPrompts, type SshPrompt } from "../lib/ssh";
 import { isToolName, type ToolName } from "../lib/toolTabs";
 import { uiScaler } from "../lib/uiScale";
-import { certificateSourceEvent, listenMainMessages, sendToolMessage, toolLabel, toolSettingsPatch, updateToolSettings, type CertificateSettings, type ToolSettingsPatch, type ToolSnapshot } from "../lib/windowSync";
-import type { CertSource } from "../lib/certs";
+import { listenMainMessages, rollbackToolSettings, sendToolMessage, toolLabel, toolSettingsPatch, updateToolSettings, type CertificateRequest, type CertificateSettings, type ToolSettingsPatch, type ToolSnapshot } from "../lib/windowSync";
 import { isLoopback, type Tunnel } from "../lib/tunnels";
 import { CertificateTool } from "./CertificateTool";
 import { ToolDialog } from "./ToolDialog";
 import { TunnelConfirmDialog, TunnelDialog } from "./TunnelDialog";
 import { HostKeyDialog } from "./HostKeyDialog";
 import { SecretDialog } from "./SecretDialog";
-
-interface CertificateRequest { source: CertSource; key: number }
+import { ModalScope } from "./useModal";
 
 export function ToolWindow({ tool }: { tool: string }) {
   const t = useT();
@@ -31,6 +29,7 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
   const label = toolLabel(tool);
   const [cached] = useState(loadSettings);
   const [{ snapshot, pending }, setSync] = useState<{ snapshot: ToolSnapshot | null; pending: ToolSettingsPatch }>({ snapshot: null, pending: {} });
+  const patchVersions = useRef(new Map<keyof ToolSettingsPatch, symbol>());
   const syncRef = useRef({ snapshot, pending });
   const updateSync = (next: typeof syncRef.current) => {
     syncRef.current = next;
@@ -62,43 +61,36 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
   useEffect(() => {
     let disposed = false;
     let revision = 0;
-    const subscription = listenMainMessages(label, message => {
+    void Promise.resolve().then(async () => {
       if (disposed) return;
-      if (message.kind === "dock-failed") {
-        pendingDock.current = false;
-        reportError(message.error);
-      }
-      if (message.kind === "closing" || message.kind === "reopen") {
-        closingRef.current = message.kind === "closing";
-        setClosing(closingRef.current);
-        if (!closingRef.current) updateSync({ ...syncRef.current, pending: {} });
-      }
-      if (message.kind !== "snapshot" || message.revision <= revision || message.snapshot.tool !== tool) return;
-      revision = message.revision;
-      const base = message.snapshot.tool === "certificates" ? message.snapshot.settings : cached;
-      const pending = toolSettingsPatch(base, { ...base, ...syncRef.current.pending });
-      updateSync({ snapshot: message.snapshot, pending });
-    });
-    void subscription.then(() => {
-      if (!disposed) return sendToolMessage({ kind: "ready" });
+      await listenMainMessages(message => {
+        if (disposed) return;
+        if (message.kind === "certificate-source" && tool === "certificates") {
+          const { request } = message;
+          setRequest(previous => !previous || request.key > previous.key ? request : previous);
+        }
+        if (message.kind === "dock-failed") {
+          pendingDock.current = false;
+          reportError(message.error);
+        }
+        if (message.kind === "closing" || message.kind === "reopen") {
+          closingRef.current = message.kind === "closing";
+          setClosing(closingRef.current);
+          if (!closingRef.current) {
+            patchVersions.current.clear();
+            updateSync({ ...syncRef.current, pending: {} });
+          }
+        }
+        if (message.kind !== "snapshot" || message.revision <= revision || message.snapshot.tool !== tool) return;
+        revision = message.revision;
+        const base = message.snapshot.tool === "certificates" ? message.snapshot.settings : cached;
+        const pending = toolSettingsPatch(base, { ...base, ...syncRef.current.pending });
+        updateSync({ snapshot: message.snapshot, pending });
+      });
+      if (!disposed) await sendToolMessage({ kind: "ready" });
     }).catch(reportError);
-    return () => { disposed = true; void subscription.then(unlisten => unlisten()).catch(() => undefined); };
-  }, [cached, label, tool]);
-
-  useEffect(() => {
-    if (tool !== "certificates") return;
-    let disposed = false;
-    const apply = (next: CertificateRequest | null) => {
-      if (!disposed && next) setRequest(previous => !previous || next.key > previous.key ? next : previous);
-    };
-    const subscription = listen<CertificateRequest>(certificateSourceEvent, event => apply(event.payload), {
-      target: { kind: "WebviewWindow", label },
-    });
-    void subscription.then(async () => {
-      if (!disposed) apply(await invoke<CertificateRequest | null>("get_certificate_source"));
-    }).catch(reportError);
-    return () => { disposed = true; void subscription.then(unlisten => unlisten()).catch(() => undefined); };
-  }, [label, tool]);
+    return () => { disposed = true; };
+  }, [cached, tool]);
 
   const changeSettings = (update: (current: CertificateSettings) => ToolSettingsPatch) => {
     if (closingRef.current) return;
@@ -107,8 +99,14 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
     const next = updateToolSettings(base, pending, update);
     const { patch } = next;
     if (!Object.keys(patch).length) return;
+    const version = Symbol();
+    for (const field of Object.keys(patch) as (keyof ToolSettingsPatch)[]) patchVersions.current.set(field, version);
     updateSync({ snapshot, pending: next.pending });
-    void sendToolMessage({ kind: "settings", patch }).catch(reportError);
+    void sendToolMessage({ kind: "settings", patch }).catch(reason => {
+      const current = syncRef.current;
+      updateSync({ ...current, pending: rollbackToolSettings(current.pending, patchVersions.current, patch, version) });
+      reportError(reason);
+    });
   };
   const relocate = {
     destination: "tab" as const,
@@ -157,15 +155,17 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
   };
 
   return <main className="tool-window" inert={closing}>
-    {tool === "certificates" ? <CertificateTool relocate={relocate} requestKey={request?.key} source={request?.source}
-      settings={certificateSettings} sessions={snapshot?.tool === "certificates" ? snapshot.sessions : undefined} npmPromptChannel={promptChannel} onSettingsChange={changeSettings} />
-      : tool === "tunnels" ? <TunnelDialog relocate={relocate} sessions={snapshot?.tool === "tunnels" ? snapshot.sessions : []}
-        tunnels={snapshot?.tool === "tunnels" ? snapshot.tunnels : []} statuses={snapshot?.tool === "tunnels" ? snapshot.tunnelStatuses : []} start={start}
-        reload={() => sendToolMessage({ kind: "reload-tunnels" })} />
-      : <ToolDialog relocate={relocate} kind={tool} />}
-    {error && <p className="tool-window-error" role="alert">{error}</p>}
-    {confirmation && <TunnelConfirmDialog onAnswer={accepted => { setConfirmation(null); confirmation(accepted); }} />}
-    {prompt?.type === "hostKey" && <HostKeyDialog key={prompt.requestId} prompt={prompt} onAnswer={answer} />}
-    {prompt?.type === "secret" && <SecretDialog key={prompt.requestId} prompt={prompt} onAnswer={answer} />}
+    <ModalScope.Provider value={!closing}>
+      {tool === "certificates" ? <CertificateTool relocate={relocate} requestKey={request?.key} source={request?.source}
+        settings={certificateSettings} sessions={snapshot?.tool === "certificates" ? snapshot.sessions : undefined} npmPromptChannel={promptChannel} onSettingsChange={changeSettings} />
+        : tool === "tunnels" ? <TunnelDialog relocate={relocate} sessions={snapshot?.tool === "tunnels" ? snapshot.sessions : []}
+          tunnels={snapshot?.tool === "tunnels" ? snapshot.tunnels : []} statuses={snapshot?.tool === "tunnels" ? snapshot.tunnelStatuses : []} start={start}
+          reload={() => sendToolMessage({ kind: "reload-tunnels" })} />
+        : <ToolDialog relocate={relocate} kind={tool} />}
+      {error && <p className="tool-window-error" role="alert">{error}</p>}
+      {confirmation && <TunnelConfirmDialog onAnswer={accepted => { setConfirmation(null); confirmation(accepted); }} />}
+      {prompt?.type === "hostKey" && <HostKeyDialog key={prompt.requestId} prompt={prompt} onAnswer={answer} />}
+      {prompt?.type === "secret" && <SecretDialog key={prompt.requestId} prompt={prompt} onAnswer={answer} />}
+    </ModalScope.Provider>
   </main>;
 }

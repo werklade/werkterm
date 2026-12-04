@@ -423,7 +423,7 @@ struct StoreWatcher {
 }
 
 impl StoreWatcher {
-    fn start(app: AppHandle, path: PathBuf, base_dir: String) -> Result<Self, String> {
+    fn start(app: AppHandle, path: PathBuf, label: String) -> Result<Self, String> {
         let wake = Arc::new(Wake::default());
         let mut watch = StoreWatch::start(path, Arc::clone(&wake))?;
         let worker_wake = Arc::clone(&wake);
@@ -433,7 +433,7 @@ impl StoreWatcher {
             .spawn(move || {
                 worker_wake.run(|resync| {
                     watch.resync(&resync);
-                    let _ = app.emit("cert-store-changed", &base_dir);
+                    let _ = app.emit_to(&label, "cert-store-changed", ());
                 });
             })
             .map_err(super::file_error)?;
@@ -468,9 +468,10 @@ pub async fn cert_store_watch(
 ) -> Result<(), String> {
     let state = state.watcher(&window)?;
     let generation = state.begin();
+    let label = window.label().to_owned();
     spawn_blocking(move || {
         let started =
-            base_directory(&base_dir).and_then(|path| StoreWatcher::start(app, path, base_dir));
+            base_directory(&base_dir).and_then(|path| StoreWatcher::start(app, path, label));
         let (watcher, result) = match started {
             Ok(watcher) => (Some(watcher), Ok(())),
             // A failed newest request still ends the previous watch.

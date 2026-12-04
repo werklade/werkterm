@@ -11,7 +11,7 @@ use std::{
     },
     time::Duration,
 };
-use tauri::{Emitter, Manager, State};
+use tauri::{Manager, State, ipc::Channel};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -189,8 +189,34 @@ struct Running {
 pub struct TunnelManager {
     operations: tokio::sync::Mutex<()>,
     autostarted: AtomicBool,
+    status_channel: Mutex<Option<Channel<Status>>>,
     running: tokio::sync::Mutex<HashMap<String, Running>>,
 }
+#[tauri::command]
+pub fn tunnel_subscribe_status(
+    window: tauri::WebviewWindow,
+    manager: State<'_, Arc<TunnelManager>>,
+    channel: Channel<Status>,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Expected main window".into());
+    }
+    *manager
+        .status_channel
+        .lock()
+        .map_err(|error| error.to_string())? = Some(channel);
+    Ok(())
+}
+
+fn send_status(app: &tauri::AppHandle, status: &Status) {
+    let manager = app.state::<Arc<TunnelManager>>();
+    if let Ok(channel) = manager.status_channel.lock()
+        && let Some(channel) = channel.as_ref()
+    {
+        let _ = channel.send(status.clone());
+    }
+}
+
 pub(crate) struct Forward {
     pub channel: russh::Channel<russh::client::Msg>,
     pub address: String,
@@ -681,7 +707,7 @@ impl TunnelManager {
             loop {
                 tokio::select! { _=event_cancel.changed()=>break, _=tick.tick()=> {
                     let mut s=state.lock().unwrap(); s.connections=stats.active.load(Ordering::Relaxed); s.bytes_in=stats.incoming.load(Ordering::Relaxed); s.bytes_out=stats.outgoing.load(Ordering::Relaxed);
-                    let _=event_app.emit("tunnel-status",s.clone());
+                    send_status(&event_app, &s);
                 } }
             }
         });
@@ -743,7 +769,7 @@ impl TunnelManager {
             s.connections = 0;
             s.bytes_in = counters.incoming.load(Ordering::Relaxed);
             s.bytes_out = counters.outgoing.load(Ordering::Relaxed);
-            let _ = app.emit("tunnel-status", s.clone());
+            send_status(&app, &s);
         });
         running.insert(
             id,
@@ -766,9 +792,7 @@ impl TunnelManager {
                 r.joined = true;
             }
             set_state(&r.status, "stopped", None);
-            let _ = r
-                .app
-                .emit("tunnel-status", r.status.lock().unwrap().clone());
+            send_status(&r.app, &r.status.lock().unwrap());
         }
     }
     /// Holds the operation lock so no tunnel can start while the caller works.

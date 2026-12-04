@@ -19,7 +19,7 @@ import { TunnelDialog, TunnelConfirmDialog } from "./components/TunnelDialog";
 import { isLoopback, type Tunnel, type TunnelStatus } from "./lib/tunnels";
 import { listen } from "@tauri-apps/api/event";
 import { SshCloseDialog } from "./components/SshCloseDialog";
-import { activeSshTabs, shouldConfirmSsh, closeAfterSsh } from "./lib/sshClose";
+import { activeSshTabs, shouldConfirmSsh, closeAfterSsh, finishWindowClose } from "./lib/sshClose";
 import { shouldFocusMenu } from "./lib/menu";
 import { SplitLayout, paneStyle, useSplitRatios } from "./components/SplitLayout";
 import { assignPane, cleanPanes, paneCount, seedPanes, type SplitMode } from "./lib/split";
@@ -243,17 +243,19 @@ export default function App() {
   useEffect(() => {
     if (!dataReady) return;
     let disposed = false;
-    const subscription = listen<TunnelStatus>("tunnel-status", event => {
+    void Promise.resolve().then(async () => {
       if (disposed) return;
-      tunnelStatusEvents.current.set(event.payload.id, event.payload);
-      setTunnelStatuses(current => [...current.filter(s => s.id !== event.payload.id), event.payload]);
-    });
-    void subscription.then(async () => {
+      const channel = new Channel<TunnelStatus>(status => {
+        if (disposed) return;
+        tunnelStatusEvents.current.set(status.id, status);
+        setTunnelStatuses(current => [...current.filter(s => s.id !== status.id), status]);
+      });
+      await invoke("tunnel_subscribe_status", { channel });
       if (disposed) return;
       await reloadTunnels();
       if (!tunnelAutostart.current) { tunnelAutostart.current = true; await invoke("tunnel_autostart", { onPrompt: tunnelPromptChannel() }); }
     }).catch(reason => setStatus(errorText(reason)));
-    return () => { disposed = true; void subscription.then(unlisten => unlisten()); };
+    return () => { disposed = true; };
   }, [dataReady]);
   // Empty means "ready": the default text is translated at render time, so it follows the language.
   const [status, setStatus] = useState("");
@@ -453,6 +455,7 @@ export default function App() {
   useEffect(() => { void activateIconSet(settings.iconSet).catch(reason => setStatus(errorText(reason))); }, [settings.iconSet]);
   useLayoutEffect(() => { applyDesign(getDesign(settings.design)); }, [settings, designRevision]);
   const [prompts, setPrompts] = useState<QueuedPrompt[]>([]);
+  const answeredTunnelPrompts = useRef(new Set<number>());
   const promptQueue = useRef<QueuedPrompt[]>([]);
   const liveTabs = useRef(new Set<number>());
   const settingsRef = useRef(settings);
@@ -571,7 +574,8 @@ export default function App() {
   const toolsClosing = useRef(false);
   const syncedTools = useRef(new Set<ToolLabel>());
   const snapshotRevision = useRef(0);
-  const publishToolSnapshot = (tool: ToolName) => {
+  const publishToolSnapshot = useRef<(tool: ToolName) => void>(() => {});
+  publishToolSnapshot.current = tool => {
     const current = settingsRef.current;
     void sendToTool(toolLabel(tool), {
       kind: "snapshot", revision: ++snapshotRevision.current,
@@ -581,7 +585,7 @@ export default function App() {
   useEffect(() => {
     for (const label of syncedTools.current) {
       const tool = label.slice(5);
-      if (isToolName(tool)) publishToolSnapshot(tool);
+      if (isToolName(tool)) publishToolSnapshot.current(tool);
     }
   }, [settings, designRevision, savedSessions, tunnels, tunnelStatuses]);
 
@@ -593,13 +597,13 @@ export default function App() {
       case "ready":
         syncedTools.current.add(source);
         if (toolsClosing.current) void sendToTool(source, { kind: "closing" }).catch(reason => setStatus(errorText(reason)));
-        publishToolSnapshot(tool);
+        publishToolSnapshot.current(tool);
         break;
       case "closed":
         syncedTools.current.delete(source);
         break;
       case "settings": {
-        if (windowClosing.current || tool !== "certificates") break;
+        if (toolsClosing.current || tool !== "certificates") break;
         const base = settingsRef.current;
         const patch = toolSettingsPatch(base, normalizeSettings({ ...base, ...message.patch }));
         if (Object.keys(patch).length) changeSettings({ ...base, ...patch });
@@ -624,14 +628,25 @@ export default function App() {
     }
   };
   useEffect(() => {
-    const subscription = listenToolMessages((message, source) => receiveToolMessage.current(message, source));
+    let disposed = false;
+    const subscription = Promise.resolve().then(() => {
+      if (disposed) return;
+      return listenToolMessages(
+        (message, source) => receiveToolMessage.current(message, source),
+        reason => setStatus(errorText(reason)),
+      );
+    });
     void subscription.catch(reason => setStatus(errorText(reason)));
-    return () => { void subscription.then(unlisten => unlisten()).catch(() => undefined); };
+    return () => { disposed = true; void subscription.then(unlisten => unlisten?.()).catch(() => undefined); };
   }, []);
   const setToolsClosing = async (closing: boolean) => {
     toolsClosing.current = closing;
     await invoke("set_tool_windows_closing", { closing });
-    await Promise.all([...syncedTools.current].map(label => sendToTool(label, { kind: closing ? "closing" : "reopen" })));
+    await Promise.all([...syncedTools.current].map(async label => {
+      await sendToTool(label, { kind: closing ? "closing" : "reopen" });
+      const tool = label.slice(5);
+      if (!closing && isToolName(tool)) publishToolSnapshot.current(tool);
+    }));
   };
   const openCertificate = (source: CertSource) => openTool("certificates", source);
   const openTab = (kind: ShellKind, startCommand?: import("./lib/pty").StartCommand, profile?: string) => {
@@ -762,6 +777,7 @@ export default function App() {
     windowClosing.current = true;
     const locked: EditorHandle[] = [];
     let done = false;
+    let exiting = false;
     let keepToolsLocked = false;
     let tunnelsStopped = false;
     let logsStopped = false;
@@ -787,7 +803,7 @@ export default function App() {
           if (running > 0 && !(await new Promise<boolean>(resolve => setTransfersPrompt({ count: running, answer: accepted => { setTransfersPrompt(null); resolve(accepted); } })))) return false;
         }
         if (restart) {
-          await runSwitch({
+          exiting = await runSwitch({
             flushSettings: () => settingsSync.flush(),
             // Approved closing also stops tunnels; the backend refuses a folder switch while any runs.
             stopTunnels: async () => {
@@ -801,13 +817,18 @@ export default function App() {
             // An update does not touch the data folder: writes stay possible, the restart dialog only appears if the restart fails.
             lock: () => { keepToolsLocked = true; if (restart.kind === "dataDir") lockForSwitch(restart.copy); },
             restart: () => appRestart(),
-            onRestartFailed: message => { if (restart.kind === "update") { setRestartForUpdate(true); setRestartRequired(true); setUpdateOpen(false); } setRestartError(message); },
+            onRestartFailed: message => {
+              if (restart.kind === "update") { setRestartForUpdate(true); setRestartRequired(true); setUpdateOpen(false); }
+              else setDataDirChange(null);
+              setRestartError(message);
+            },
           });
         } else {
           await settingsSync.flush();
           await saveLastTabs();
           await stopLogs();
           await getCurrentWindow().destroy();
+          exiting = true;
         }
         done = true;
       }
@@ -824,10 +845,8 @@ export default function App() {
     }
     finally {
       for (const handle of locked) handle.unlock();
-      if (!done && !keepToolsLocked) {
-        await setToolsClosing(false).catch(reason => setStatus(errorText(reason)));
-        windowClosing.current = false;
-      }
+      await finishWindowClose(windowClosing, exiting, keepToolsLocked ? undefined : () => setToolsClosing(false))
+        .catch(reason => setStatus(errorText(reason)));
     }
     return done;
   };
@@ -943,12 +962,14 @@ export default function App() {
       void declinePrompt(prompt).catch(() => undefined);
       return;
     }
+    if (tabId === -1 && answeredTunnelPrompts.current.has(prompt.requestId)) return;
     if (promptQueue.current.some(item => item.prompt.requestId === prompt.requestId)) return;
     promptQueue.current = [...promptQueue.current, { tabId, prompt }];
     setPrompts([...promptQueue.current]);
   }, []);
   const answer = (item: QueuedPrompt, value: boolean | string | null) => {
     if (promptQueue.current[0] !== item) return;
+    if (item.tabId === -1) answeredTunnelPrompts.current.add(item.prompt.requestId);
     promptQueue.current = promptQueue.current.slice(1);
     setPrompts([...promptQueue.current]);
     const pending = item.prompt.type === "hostKey"
@@ -962,9 +983,11 @@ export default function App() {
     const sync = async () => {
       const current = ++revision;
       const previous = new Set(promptQueue.current.map(item => item.prompt.requestId));
+      const answered = [...answeredTunnelPrompts.current];
       const { ids, tunnelPrompts } = await ownedPrompts();
       if (disposed || current !== revision) return;
       const pending = new Set(ids);
+      for (const id of answered) if (!pending.has(id)) answeredTunnelPrompts.current.delete(id);
       promptQueue.current = promptQueue.current.filter(item => !previous.has(item.prompt.requestId) || pending.has(item.prompt.requestId));
       setPrompts([...promptQueue.current]);
       for (const prompt of tunnelPrompts) queuePrompt(-1, prompt);
@@ -1299,7 +1322,8 @@ export default function App() {
       onRetry={() => void runDataErrorAction(async () => { await bootstrapData(); })} onReset={() => void runDataErrorAction(resetPointer)} />}
     {transfersPrompt && <UpdateTransfersDialog count={transfersPrompt.count} onAnswer={transfersPrompt.answer} />}
     {updateOpen && <UpdateDialog channel={settings.updateChannel} onInstall={installUpdate} onChecked={update => setUpdateVersion(markerVersion(update))} onClose={() => setUpdateOpen(false)} />}
-    {restartRequired && <RestartDialog busy={restartBusy} error={restartError} update={restartForUpdate} notInstalled={restartNotInstalled} onRestart={() => void retryRestart()} />}
+    {restartRequired && <RestartDialog busy={restartBusy} error={restartError} update={restartForUpdate} notInstalled={restartNotInstalled}
+      onRestart={() => void retryRestart()} />}
     {serialPermission && <SerialPermissionDialog key={serialPermission.id} info={serialPermission.info}
       onClose={() => setSerialPermission(null)}
       onRetry={() => { setActiveId(serialPermission.id); restartTab(serialPermission.id); setSerialPermission(null); }}

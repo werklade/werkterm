@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { runSwitch, type SwitchSteps } from "./dataDirSwitch";
+import { finishWindowClose } from "./sshClose";
 
 function steps(over: Partial<SwitchSteps> = {}) {
   const calls: string[] = [];
@@ -33,9 +34,12 @@ describe("runSwitch", () => {
     expect(all.lock).not.toHaveBeenCalled();
     expect(all.restart).not.toHaveBeenCalled();
   });
-  it("keeps the lock and reports a failed restart instead of throwing", async () => {
+  it("leaves the main window closable when restarting fails after the tools are locked", async () => {
     const { all } = steps({ restart: vi.fn(async () => { throw "Neustart nicht möglich"; }) });
-    await expect(runSwitch(all)).resolves.toBeUndefined();
+    const windowClosing = { current: true };
+    const exiting = await runSwitch(all);
+    await finishWindowClose(windowClosing, exiting);
+    expect(windowClosing.current).toBe(false);
     expect(all.lock).toHaveBeenCalledTimes(1);
     expect(all.onRestartFailed).toHaveBeenCalledWith("Neustart nicht möglich");
   });

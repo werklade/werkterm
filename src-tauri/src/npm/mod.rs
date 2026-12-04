@@ -422,6 +422,11 @@ impl Slot {
             if connection.transport == Transport::Ssh {
                 let (window, on_prompt) =
                     ssh_context.ok_or_else(|| ui_err("NPM_SESSION_MISSING"))?;
+                let owner = match window.label() {
+                    "main" => "main",
+                    "tool-certificates" => "tool-certificates",
+                    _ => return Err("Unavailable NPM prompt owner".into()),
+                };
                 let app = window.app_handle();
                 let sessions = sessions_list(app.clone()).await;
                 let route = sessions
@@ -450,11 +455,7 @@ impl Slot {
                     let pending = app.state::<Arc<PendingPrompts>>().inner().clone();
                     let prompter = Arc::new(TauriPrompter {
                         closed: Some(app.clone()),
-                        owner: if window.label() == "tool-certificates" {
-                            "tool-certificates"
-                        } else {
-                            "main"
-                        },
+                        owner,
                         connect_token: u32::MAX,
                         pending,
                         send: Arc::new(move |prompt| on_prompt.send(prompt).is_ok()),

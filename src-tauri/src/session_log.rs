@@ -140,7 +140,9 @@ struct LogError {
     message: String,
 }
 fn report_error(app: &tauri::AppHandle, id: u32, error: impl std::fmt::Display) {
-    let _ = app.emit(
+    // Only the main window shows session logs; tool windows must not read their paths.
+    let _ = app.emit_to(
+        "main",
         "session-log-error",
         LogError {
             id,

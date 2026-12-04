@@ -1,33 +1,81 @@
 import { expect, it, vi } from "vitest";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { listenMainMessages, listenToolMessages, sendToolMessage, toolSettingsPatch, toolSnapshotFor, updateToolSettings } from "./windowSync";
+import { listenMainMessages, listenToolMessages, rollbackToolSettings, sendToTool, sendToolMessage, toolSettingsPatch, toolSnapshotFor, updateToolSettings } from "./windowSync";
 import { getDesign } from "./designs";
 import { defaultSettings } from "./settings";
 import type { NpmConnection } from "./npm";
 
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(), emitTo: vi.fn() }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+  Channel: class {
+    constructor(public onmessage: (message: unknown) => void) {}
+  },
+}));
 
-it("delivers closing and reopening only on the main-to-tool channel", async () => {
+it("delivers main messages through the subscribing window's IPC channel", async () => {
   const receive = vi.fn();
-  await listenMainMessages("tool-certificates", receive);
-  const [event, dispatch, options] = vi.mocked(listen).mock.lastCall!;
-  const closing = { kind: "closing" };
-  const reopen = { kind: "reopen" };
-  for (const source of ["tool-certificates", "tool-ports", "main"]) {
-    dispatch({ event, id: 1, payload: { message: closing, source } });
+  await listenMainMessages(receive);
+  const [command, args] = vi.mocked(invoke).mock.lastCall!;
+  expect(command).toBe("tool_window_subscribe");
+  expect(Object.keys(args!)).toEqual(["channel"]);
+  const messages = [
+    { kind: "closing" },
+    { kind: "certificate-source", request: { key: 1, source: { type: "file", path: "/cert.pem" } } },
+    { kind: "reopen" },
+  ];
+  for (const message of messages) {
+    (args as { channel: { onmessage: (message: unknown) => void } }).channel.onmessage(message);
   }
-  dispatch({ event, id: 1, payload: { message: reopen, source: "main" } });
-  expect(options?.target).toEqual({ kind: "WebviewWindow", label: "tool-certificates" });
-  expect(receive.mock.calls).toEqual([[closing], [reopen]]);
+  expect(receive.mock.calls).toEqual(messages.map(message => [message]));
+  await sendToTool("tool-certificates", { kind: "closing" });
+  expect(invoke).toHaveBeenLastCalledWith("tool_window_send", {
+    target: "tool-certificates", message: { kind: "closing" },
+  });
 });
 
-it("routes tool messages through Rust without a caller-supplied label", async () => {
+it("pulls queued tool messages on payload-free notifications and serializes overlapping pulls", async () => {
   await sendToolMessage({ kind: "dock" });
-  expect(invoke).toHaveBeenCalledWith("tool_window_message", { message: { kind: "dock" } });
-  await listenToolMessages(vi.fn());
-  expect(vi.mocked(listen).mock.lastCall?.[0]).toBe("werkterm-tool-message");
+  expect(invoke).toHaveBeenLastCalledWith("tool_window_message", { message: { kind: "dock" } });
+  const unlisten = vi.fn();
+  const receive = vi.fn();
+  const reportError = vi.fn();
+  vi.mocked(listen).mockResolvedValueOnce(unlisten);
+  let resolveFirst!: (batch: unknown) => void;
+  const first = new Promise<unknown>(resolve => { resolveFirst = resolve; });
+  const ready = { kind: "ready" };
+  const dock = { kind: "dock" };
+  vi.mocked(invoke)
+    .mockReturnValueOnce(first)
+    .mockResolvedValueOnce([{ source: "tool-certificates", message: dock }]);
+  const stop = await listenToolMessages(receive, reportError);
+  const [event, notify, options] = vi.mocked(listen).mock.lastCall!;
+  expect(event).toBe("werkterm-tool-message");
+  expect(options?.target).toEqual({ kind: "WebviewWindow", label: "main" });
+  expect(invoke).toHaveBeenLastCalledWith("tool_window_pull");
+  const calls = vi.mocked(invoke).mock.calls.length;
+  notify({ event, id: 1, payload: null });
+  notify({ event, id: 1, payload: null });
+  expect(invoke).toHaveBeenCalledTimes(calls);
+  resolveFirst([{ source: "tool-ports", message: ready }]);
+  await vi.waitFor(() => expect(receive.mock.calls).toEqual([[ready, "tool-ports"], [dock, "tool-certificates"]]));
+  expect(invoke).toHaveBeenCalledTimes(calls + 1);
+  expect(reportError).not.toHaveBeenCalled();
+  stop();
+  expect(unlisten).toHaveBeenCalledOnce();
+});
+
+it("rolls back only fields that still belong to the rejected patch", () => {
+  const failed = { certStoreFolder: "/unsaved", npmConnections: [] };
+  const first = Symbol();
+  const second = Symbol();
+  const versions = new Map<keyof typeof failed, symbol>([
+    ["certStoreFolder", second], ["npmConnections", first],
+  ]);
+  // A newer edit can end up with the exact same value.
+  expect(rollbackToolSettings(failed, versions, failed, first)).toEqual({ certStoreFolder: "/unsaved" });
+  expect(rollbackToolSettings({ certStoreFolder: "/unsaved" }, versions, failed, second)).toEqual({});
 });
 
 it("sends only certificate settings that changed", () => {

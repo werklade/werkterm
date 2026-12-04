@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { errorText } from "../lib/backendError";
@@ -440,8 +441,9 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   useEffect(() => {
     if (!folder) return;
     let disposed = false;
-    // The payload is the folder the watcher was started with; events of another folder are not ours.
-    const subscription = listen<string>(STORE_CHANGED_EVENT, event => { if (!disposed && event.payload === folder) void loadRef.current(); });
+    const subscription = listen(STORE_CHANGED_EVENT, () => { if (!disposed) void loadRef.current(); }, {
+      target: { kind: "WebviewWindow", label: getCurrentWindow().label },
+    });
     void watchStore(folder).catch((reason: unknown) => { if (!disposed && mounted.current) setError(errorText(reason)); });
     return () => {
       disposed = true;

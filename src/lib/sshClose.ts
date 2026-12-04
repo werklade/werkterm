@@ -9,3 +9,14 @@ export function shouldConfirmSsh(tabs: readonly CloseTab[], enabled: boolean): b
 export async function closeAfterSsh(ask: () => Promise<boolean>, editors: () => Promise<boolean>): Promise<boolean> {
   return await ask() && await editors();
 }
+
+export async function finishWindowClose(
+  closing: { current: boolean }, exiting: boolean, reopenTools?: () => Promise<void>,
+) {
+  if (exiting) return;
+  try {
+    await reopenTools?.();
+  } finally {
+    closing.current = false;
+  }
+}

@@ -1,5 +1,6 @@
-import { invoke } from "@tauri-apps/api/core";
-import { emitTo, listen } from "@tauri-apps/api/event";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { CertSource } from "./certs";
 import type { Design } from "./designs";
 import { normalizeSettings, type Settings } from "./settings";
 import type { SavedSession } from "./sessions";
@@ -8,7 +9,7 @@ import type { Tunnel, TunnelStatus } from "./tunnels";
 
 export type ToolLabel = `tool-${ToolName}`;
 export const toolLabel = (tool: ToolName): ToolLabel => `tool-${tool}`;
-export const certificateSourceEvent = "werkterm-certificate-source";
+export interface CertificateRequest { source: CertSource; key: number }
 
 type AppearanceSettings = Pick<Settings, "design" | "language" | "uiScale" | "iconSet">;
 export type CertificateSettings = Pick<Settings, "certStoreFolder" | "certOrgProfiles" | "certOverviewView" | "npmConnections">;
@@ -59,33 +60,71 @@ type ToolMessage =
   | { kind: "dock" };
 export type ToolNotification = ToolMessage | { kind: "closed" };
 
+export function rollbackToolSettings(
+  pending: ToolSettingsPatch, versions: Map<keyof ToolSettingsPatch, symbol>, failed: ToolSettingsPatch, version: symbol,
+): ToolSettingsPatch {
+  const remaining = { ...pending };
+  for (const field of Object.keys(failed) as (keyof ToolSettingsPatch)[]) {
+    if (versions.get(field) === version) {
+      delete remaining[field];
+      versions.delete(field);
+    }
+  }
+  return remaining;
+}
+
 type MainMessage =
   | { kind: "snapshot"; revision: number; snapshot: ToolSnapshot }
+  | { kind: "certificate-source"; request: CertificateRequest }
   | { kind: "closing" }
   | { kind: "reopen" }
   | { kind: "dock-failed"; error: string };
 
-const syncEvent = "werkterm-tool-sync";
 const toolMessageEvent = "werkterm-tool-message";
 
-// Windows share one origin and localStorage. Capabilities and allows_command enforce the boundary, independently of event filters.
+// Tool windows are incognito (no shared localStorage) and receive data only through their own IPC channel. Capabilities and allows_command enforce the boundary, independently of event filters.
 export function sendToolMessage(message: ToolMessage) {
   return invoke<void>("tool_window_message", { message });
 }
 
-export function listenToolMessages(receive: (message: ToolNotification, source: ToolLabel) => void) {
-  return listen<{ source: ToolLabel; message: ToolNotification }>(toolMessageEvent, ({ payload }) => {
-    receive(payload.message, payload.source);
-  }, { target: { kind: "WebviewWindow", label: "main" } });
+interface QueuedToolMessage { source: ToolLabel; message: ToolNotification }
+
+export async function listenToolMessages(
+  receive: (message: ToolNotification, source: ToolLabel) => void,
+  reportError: (reason: unknown) => void,
+) {
+  let disposed = false;
+  let pulling = false;
+  let notified = false;
+  const drain = async () => {
+    notified = true;
+    if (pulling || disposed) return;
+    pulling = true;
+    try {
+      while (notified && !disposed) {
+        notified = false;
+        const batch = await invoke<QueuedToolMessage[]>("tool_window_pull");
+        if (!disposed) for (const { message, source } of batch) receive(message, source);
+      }
+    } catch (reason) {
+      if (!disposed) reportError(reason);
+    } finally {
+      pulling = false;
+      if (notified && !disposed) void drain();
+    }
+  };
+  const unlisten = await listen(toolMessageEvent, () => { void drain(); }, {
+    target: { kind: "WebviewWindow", label: "main" },
+  });
+  // Cover messages queued before the listener was registered.
+  void drain();
+  return () => { disposed = true; unlisten(); };
 }
 
 export function sendToTool(target: ToolLabel, message: MainMessage) {
-  return emitTo(target, syncEvent, { source: "main", message });
+  return invoke<void>("tool_window_send", { target, message });
 }
 
-export function listenMainMessages(label: ToolLabel, receive: (message: MainMessage) => void) {
-  return listen<{ source: string; message: MainMessage }>(syncEvent, ({ payload }) => {
-    // Tauri events expose no emitter identity. Only main has the frontend emit permissions.
-    if (payload?.source === "main" && payload.message) receive(payload.message);
-  }, { target: { kind: "WebviewWindow", label } });
+export function listenMainMessages(receive: (message: MainMessage) => void) {
+  return invoke<void>("tool_window_subscribe", { channel: new Channel<MainMessage>(receive) });
 }

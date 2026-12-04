@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs,
     path::PathBuf,
     sync::{
@@ -11,7 +11,7 @@ use std::{
 };
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, Window, WindowEvent,
+    WebviewWindowBuilder, Window, WindowEvent, ipc::Channel,
 };
 
 const TOOL_MESSAGE_EVENT: &str = "werkterm-tool-message";
@@ -30,6 +30,8 @@ fn tool_location(tool: &str) -> Result<(String, WebviewUrl), String> {
 #[derive(Default)]
 pub struct ToolWindows {
     pub(crate) closing: AtomicBool,
+    channels: Mutex<HashMap<String, Channel<Value>>>,
+    messages: Mutex<VecDeque<ToolNotification>>,
     certificate_source: Mutex<Option<CertificateRequest>>,
     certificate_revision: AtomicU64,
     last_bounds: Mutex<HashMap<String, Bounds>>,
@@ -43,9 +45,15 @@ pub struct CertificateRequest {
 
 // Application commands are unrestricted by Tauri by default. Keep the existing main-window
 // command surface and explicitly allow only the commands used by each tool.
+#[derive(Serialize)]
+pub struct ToolNotification {
+    source: String,
+    message: Value,
+}
+
 fn allows_command(label: &str, command: &str) -> bool {
     if label == "main" {
-        return command != "tool_window_message";
+        return !matches!(command, "tool_window_message" | "tool_window_subscribe");
     }
     let Some(tool) = label
         .strip_prefix("tool-")
@@ -53,7 +61,10 @@ fn allows_command(label: &str, command: &str) -> bool {
     else {
         return false;
     };
-    if matches!(command, "icon_sets_load" | "tool_window_message") {
+    if matches!(
+        command,
+        "icon_sets_load" | "tool_window_message" | "tool_window_subscribe"
+    ) {
         return true;
     }
     match tool {
@@ -64,8 +75,7 @@ fn allows_command(label: &str, command: &str) -> bool {
         ),
         "certificates" => matches!(
             command,
-            "get_certificate_source"
-                | "ssh_owned_prompts"
+            "ssh_owned_prompts"
                 | "ssh_answer_host_key"
                 | "ssh_answer_secret"
                 | "cert_view_file"
@@ -105,20 +115,125 @@ fn allows_command(label: &str, command: &str) -> bool {
     }
 }
 
+fn writes_tool_data(command: &str) -> bool {
+    matches!(
+        command,
+        "tunnel_save"
+            | "tunnel_delete"
+            | "keygen_save"
+            | "cert_request_create"
+            | "cert_store_export"
+            | "cert_store_archive"
+            | "cert_store_restore"
+            | "cert_store_delete_archived"
+            | "cert_store_remove_info"
+            | "cert_store_create_project"
+            | "cert_store_move"
+            | "npm_upload_certificate"
+            | "npm_create_letsencrypt"
+            | "npm_renew_certificate"
+            | "npm_delete_certificate"
+            | "npm_assign_certificate"
+            | "npm_set_password"
+            | "npm_delete_password"
+    )
+}
+
 pub fn restrict(
     handle: impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool,
 ) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
     move |invoke| {
-        if allows_command(
-            invoke.message.webview_ref().label(),
-            invoke.message.command(),
-        ) {
-            handle(invoke)
-        } else {
+        let webview = invoke.message.webview_ref();
+        let label = webview.label();
+        let command = invoke.message.command();
+        if !allows_command(label, command) {
             invoke.resolver.reject("Command unavailable in this window");
-            true
+        } else if label.starts_with("tool-")
+            && writes_tool_data(command)
+            && webview
+                .state::<ToolWindows>()
+                .closing
+                .load(Ordering::Acquire)
+        {
+            invoke.resolver.reject("Windows are closing");
+        } else {
+            return handle(invoke);
         }
+        true
     }
+}
+
+impl ToolWindows {
+    fn send(&self, target: &str, message: Value) -> Result<(), String> {
+        if let Some(channel) = self
+            .channels
+            .lock()
+            .map_err(|error| error.to_string())?
+            .get(target)
+        {
+            channel.send(message).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn tool_window_subscribe(
+    window: WebviewWindow,
+    state: tauri::State<'_, ToolWindows>,
+    channel: Channel<Value>,
+) -> Result<(), String> {
+    let label = window.label();
+    if !allows_command(label, "tool_window_subscribe") {
+        return Err("Expected tool window".into());
+    }
+    // Serialize subscription and replay with certificate source changes.
+    let source = state
+        .certificate_source
+        .lock()
+        .map_err(|error| error.to_string())?;
+    if label == "tool-certificates"
+        && let Some(request) = source.as_ref()
+    {
+        channel
+            .send(serde_json::json!({ "kind": "certificate-source", "request": request }))
+            .map_err(|error| error.to_string())?;
+    }
+    state
+        .channels
+        .lock()
+        .map_err(|error| error.to_string())?
+        .insert(label.to_owned(), channel);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn tool_window_send(
+    window: WebviewWindow,
+    state: tauri::State<'_, ToolWindows>,
+    target: String,
+    message: Value,
+) -> Result<(), String> {
+    if !allows_command(window.label(), "tool_window_send") {
+        return Err("Expected main window".into());
+    }
+    if !allows_command(&target, "tool_window_subscribe") {
+        return Err("Expected tool window".into());
+    }
+    state.send(&target, message)
+}
+
+#[tauri::command]
+pub fn tool_window_pull(
+    window: WebviewWindow,
+    state: tauri::State<'_, ToolWindows>,
+) -> Result<VecDeque<ToolNotification>, String> {
+    if !allows_command(window.label(), "tool_window_pull") {
+        return Err("Expected main window".into());
+    }
+    Ok(std::mem::take(
+        &mut *state.messages.lock().map_err(|error| error.to_string())?,
+    ))
 }
 
 #[tauri::command]
@@ -131,17 +246,20 @@ pub fn tool_window_message(
     if !allows_command(source, "tool_window_message") {
         return Err("Expected tool window".into());
     }
-    validate_tool_message(
-        source,
-        &message,
-        app.state::<ToolWindows>().closing.load(Ordering::Acquire),
-    )?;
-    app.emit_to(
-        "main",
-        TOOL_MESSAGE_EVENT,
-        serde_json::json!({ "source": source, "message": message }),
-    )
-    .map_err(|error| error.to_string())
+    let state = app.state::<ToolWindows>();
+    validate_tool_message(source, &message, state.closing.load(Ordering::Acquire))?;
+    let mut messages = state.messages.lock().map_err(|error| error.to_string())?;
+    if messages.len() >= 256 {
+        return Err("Tool message queue is full".into());
+    }
+    // A pull triggered by this event waits for the queue lock before reading.
+    app.emit_to("main", TOOL_MESSAGE_EVENT, ())
+        .map_err(|error| error.to_string())?;
+    messages.push_back(ToolNotification {
+        source: source.to_owned(),
+        message,
+    });
+    Ok(())
 }
 
 fn validate_tool_message(source: &str, message: &Value, closing: bool) -> Result<(), String> {
@@ -322,6 +440,7 @@ pub async fn open_tool_window(
             .theme(main.theme().ok())
             .inner_size(960.0, 680.0)
             .min_inner_size(640.0, 480.0)
+            .incognito(true)
             .visible(false)
             .build()
             .map_err(|error| error.to_string())?;
@@ -346,30 +465,19 @@ pub async fn open_tool_window(
             key: state.certificate_revision.fetch_add(1, Ordering::Relaxed) + 1,
             source,
         };
-        *state
+        let mut source = state
             .certificate_source
             .lock()
-            .map_err(|error| error.to_string())? = Some(request.clone());
-        let _ = app.emit_to(&label, "werkterm-certificate-source", request);
+            .map_err(|error| error.to_string())?;
+        *source = Some(request.clone());
+        let _ = state.send(
+            &label,
+            serde_json::json!({ "kind": "certificate-source", "request": request }),
+        );
     }
     // Some compositors deny focus stealing. The window still owns the tool.
     let _ = focus(&window);
     Ok(true)
-}
-
-#[tauri::command]
-pub fn get_certificate_source(
-    window: WebviewWindow,
-    state: tauri::State<'_, ToolWindows>,
-) -> Result<Option<CertificateRequest>, String> {
-    if window.label() != "tool-certificates" {
-        return Err("Expected certificate tool window".into());
-    }
-    Ok(state
-        .certificate_source
-        .lock()
-        .map_err(|error| error.to_string())?
-        .clone())
 }
 
 #[tauri::command]
@@ -434,14 +542,17 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         }
         WindowEvent::Destroyed => {
             save_bounds(app, tool);
-            let _ = app.emit_to(
-                "main",
-                TOOL_MESSAGE_EVENT,
-                serde_json::json!({
-                    "source": window.label(),
-                    "message": { "kind": "closed" },
-                }),
-            );
+            let state = app.state::<ToolWindows>();
+            if let Ok(mut channels) = state.channels.lock() {
+                channels.remove(window.label());
+            }
+            if let Ok(mut messages) = state.messages.lock() {
+                messages.push_back(ToolNotification {
+                    source: window.label().to_owned(),
+                    message: serde_json::json!({ "kind": "closed" }),
+                });
+            }
+            let _ = app.emit_to("main", TOOL_MESSAGE_EVENT, ());
             if tool == "keygen" {
                 app.state::<Arc<crate::keygen::KeygenState>>().clear();
             } else if tool == "certificates" {
@@ -495,22 +606,68 @@ mod tests {
         assert!(validate_tool_message("tool-ascii", &ready, true).is_ok());
         assert!(validate_tool_message("tool-ascii", &closed, false).is_err());
         assert!(validate_tool_message("tool-ascii", &oversized, false).is_err());
+        let reload = serde_json::json!({ "kind": "reload-tunnels" });
+        assert!(validate_tool_message("tool-tunnels", &reload, false).is_ok());
+        assert!(validate_tool_message("tool-certificates", &reload, false).is_err());
     }
 
     #[test]
     fn scopes_application_commands_to_each_tool() {
         assert!(allows_command("main", "settings_save"));
         assert!(!allows_command("main", "tool_window_message"));
+        assert!(!allows_command("main", "tool_window_subscribe"));
+        assert!(allows_command("main", "tool_window_send"));
+        assert!(allows_command("main", "tool_window_pull"));
         for tool in TOOLS {
-            assert!(allows_command(
-                &format!("tool-{tool}"),
-                "tool_window_message"
-            ));
+            let label = format!("tool-{tool}");
+            assert!(allows_command(&label, "tool_window_message"));
+            assert!(allows_command(&label, "tool_window_subscribe"));
+            assert!(!allows_command(&label, "tool_window_send"));
+            assert!(!allows_command(&label, "tool_window_pull"));
         }
+        assert!(!allows_command("unknown", "tool_window_send"));
         assert!(!allows_command("tool-unknown", "tool_window_message"));
         assert!(!allows_command("tool-certificates", "settings_save"));
         assert!(allows_command("tool-certificates", "cert_view_remote"));
         assert!(!allows_command("tool-ports", "cert_view_remote"));
         assert!(!allows_command("tool-unknown", "icon_sets_load"));
+    }
+
+    #[test]
+    fn tool_capabilities_do_not_allow_event_emission() {
+        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut tool_capabilities = 0;
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+                continue;
+            }
+            let capability: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let applies_to_tool = ["windows", "webviews"]
+                .into_iter()
+                .flat_map(|key| capability[key].as_array().into_iter().flatten())
+                .any(|label| {
+                    let label = label.as_str().unwrap();
+                    label.starts_with("tool-") || label.contains(['*', '?', '['])
+                });
+            if applies_to_tool {
+                tool_capabilities += 1;
+                for permission in capability["permissions"].as_array().unwrap() {
+                    let permission = permission
+                        .as_str()
+                        .or_else(|| permission["identifier"].as_str())
+                        .unwrap();
+                    assert!(
+                        // core:event:default bundles allow-emit and allow-emit-to.
+                        permission != "core:default"
+                            && permission != "core:event:default"
+                            && !permission.starts_with("core:event:allow-emit"),
+                        "{} grants tool windows {permission}",
+                        path.display(),
+                    );
+                }
+            }
+        }
+        assert!(tool_capabilities > 0);
     }
 }
