@@ -444,7 +444,7 @@ export default function App() {
   const [restartForUpdate, setRestartForUpdate] = useState(false);
   const [restartNotInstalled, setRestartNotInstalled] = useState(false);
   const [transfersPrompt, setTransfersPrompt] = useState<{ count: number; answer(accepted: boolean): void } | null>(null);
-  // Opt-in start check: decided once, the first time the app is ready. With the setting off update_check is never called.
+  // Start check (on by default, can be turned off): decided once, the first time the app is ready. With the setting off update_check is never called.
   // The channel is read when the check runs (after settings_load), not when the checker is created.
   const [startupUpdateCheck] = useState(() => createStartupChecker({ info: () => updateInfo(settingsRef.current.updateChannel), check: channel => updateCheck(channel) }));
   useEffect(() => {
