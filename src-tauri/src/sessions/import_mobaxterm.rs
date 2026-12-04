@@ -112,7 +112,8 @@ pub fn warn_unmapped_gateways(preview: &mut ImportPreview, sessions: &[SavedSess
                 .candidates
                 .iter()
                 .filter(|c| {
-                    c.key != candidate.key
+                    c.kind == "ssh"
+                        && c.key != candidate.key
                         && c.duplicate_of.is_none()
                         && c.host.eq_ignore_ascii_case(&gateway.host)
                         && c.port == gateway.port
@@ -160,8 +161,14 @@ pub fn parse(text: &str, bases: &ImportBases) -> Result<ImportPreview, String> {
         if name == "ImgNum" {
             continue;
         }
-        let mut parts = value.split('#');
-        if parts.next() != Some("") || parts.next() != Some("109") {
+        let payload = value
+            .trim()
+            .strip_prefix('#')
+            .and_then(|value| value.split_once('#'))
+            .filter(|(icon, _)| !icon.is_empty() && icon.bytes().all(|c| c.is_ascii_digit()))
+            .and_then(|(_, rest)| rest.split('#').next())
+            .filter(|payload| !payload.is_empty());
+        let Some(payload) = payload else {
             result.skipped += 1;
             result.warnings.push(
                 ui_err("MOBAXTERM_FORMAT_SKIPPED")
@@ -169,26 +176,40 @@ pub fn parse(text: &str, bases: &ImportBases) -> Result<ImportPreview, String> {
                     .into(),
             );
             continue;
-        }
-        let Some(payload) = parts.next() else {
-            result.skipped += 1;
-            continue;
         };
-        if payload.split('%').next() != Some("0") {
-            result.skipped += 1;
-            result.warnings.push(
-                ui_err("MOBAXTERM_TYPE_SKIPPED")
-                    .arg("name", name.trim())
-                    .into(),
-            );
-            continue;
-        }
-        let fields: Vec<_> = payload.split('%').skip(1).collect();
+        let mut fields = payload.split('%');
+        let kind = match fields.next().unwrap_or_default() {
+            "0" => "ssh",
+            "1" => "telnet",
+            "8" => {
+                result.skipped += 1;
+                result.warnings.push(
+                    ui_err("MOBAXTERM_SERIAL_SKIPPED")
+                        .arg("name", name.trim())
+                        .into(),
+                );
+                continue;
+            }
+            code => {
+                result.skipped += 1;
+                result.warnings.push(
+                    ui_err("MOBAXTERM_TYPE_SKIPPED")
+                        .arg("name", name.trim())
+                        .arg("type", code)
+                        .into(),
+                );
+                continue;
+            }
+        };
+        let fields: Vec<_> = fields.collect();
         let host = fields.first().copied().unwrap_or("").trim();
-        let port = fields
-            .get(1)
-            .and_then(|p| p.parse::<u16>().ok())
-            .filter(|p| *p > 0);
+        let raw_port = fields.get(1).map(|p| p.trim()).unwrap_or("");
+        // Only an empty Telnet port falls back to 23; an invalid one is never replaced.
+        let port = if kind == "telnet" && raw_port.is_empty() {
+            Some(23)
+        } else {
+            raw_port.parse::<u16>().ok().filter(|p| *p > 0)
+        };
         if name.trim().is_empty()
             || host.is_empty()
             || host.chars().any(char::is_whitespace)
@@ -207,26 +228,32 @@ pub fn parse(text: &str, bases: &ImportBases) -> Result<ImportPreview, String> {
                 .filter(|v| !v.is_empty())
         };
         let key = format!("mobaxterm:{section}:{name}");
-        match parse_gateway(&fields) {
-            Ok(Some(gateway)) => {
-                result.gateways.insert(key.clone(), gateway);
+        let key_path = if kind == "ssh" {
+            match parse_gateway(&fields) {
+                Ok(Some(gateway)) => {
+                    result.gateways.insert(key.clone(), gateway);
+                }
+                Ok(None) => (),
+                Err(host) => result.warnings.push(
+                    ui_err("IMPORT_GATEWAY_FORMAT")
+                        .arg("host", host)
+                        .arg("name", name.trim())
+                        .into(),
+                ),
             }
-            Ok(None) => (),
-            Err(host) => result.warnings.push(
-                ui_err("IMPORT_GATEWAY_FORMAT")
-                    .arg("host", host)
-                    .arg("name", name.trim())
-                    .into(),
-            ),
-        }
+            optional(13).map(|value| expand_key_path(value, bases))
+        } else {
+            None
+        };
         result.candidates.push(ImportCandidate {
+            kind: kind.into(),
             key,
             name: name.trim().into(),
             folder: folder.clone(),
             host: host.into(),
-            port: port.unwrap_or(22),
+            port: port.unwrap_or(23),
             user: optional(2).map(str::to_owned),
-            key_path: optional(13).map(|value| expand_key_path(value, bases)),
+            key_path,
             one_key: None,
             duplicate_of: None,
         });
@@ -327,18 +354,122 @@ mod tests {
     }
 
     #[test]
-    fn unknown_session_numbers_are_never_guessed_as_ssh() {
-        // Only #109#0 is evidenced by the existing SSH fixtures. These arbitrary
-        // unknown numbers deliberately make no claim about Telnet/serial codes.
-        let text = "[Bookmarks]\nUnknown=#109#999%host%23%\nOther=#999#0%COM3%115200%\n";
+    fn unknown_session_types_are_never_guessed_as_ssh_or_telnet() {
+        let text =
+            "[Bookmarks]\nUnknown=#109#999%unknown.example.test%23%\nRDP=#91#4%192.0.2.5%3389%\n";
         let parsed = parse(text, &bases()).unwrap();
         assert!(parsed.candidates.is_empty());
         assert_eq!(parsed.skipped, 2);
-        assert_eq!(parsed.warnings.len(), 2);
+        assert_eq!(
+            parsed.warnings,
+            [
+                r#"MOBAXTERM_TYPE_SKIPPED: {"args":{"name":"Unknown","type":"999"}}"#,
+                r#"MOBAXTERM_TYPE_SKIPPED: {"args":{"name":"RDP","type":"4"}}"#,
+            ]
+        );
     }
 
     #[test]
-    fn imports_sections_crlf_and_skips_non_ssh() {
+    fn imports_telnet_and_reports_serial_from_exported_bookmarks() {
+        let text = "[Bookmarks]
+192.0.2.1 (admin)= #98#1%192.0.2.1%23%admin%%2%%%%%0%0%%1080%%%0%-1%0#MobaFont%10%0%0%-1%15%236,236,236%30,30,30%180,180,192%0%-1%0%%xterm%-1%0%_Std_Colors_0_%80%24%0%1%-1%<none>%%0%0%-1%0%#0# #-1
+COM3  (USB Serial Port (COM3))= #131#8%0%1009600%3%0%0%1%2%COM3  (USB Serial Port (COM3))#MobaFont%10%0%0%-1%15%236,236,236%30,30,30%180,180,192%0%-1%0%%xterm%-1%0%_Std_Colors_0_%80%24%0%1%-1%<none>%%0%0%-1%0%#0# #-1";
+        let parsed = parse(text, &bases()).unwrap();
+        assert_eq!(parsed.candidates.len(), 1);
+        let candidate = &parsed.candidates[0];
+        assert_eq!(candidate.kind, "telnet");
+        assert_eq!(candidate.host, "192.0.2.1");
+        assert_eq!(candidate.port, 23);
+        assert_eq!(candidate.user.as_deref(), Some("admin"));
+        assert_eq!(candidate.key_path, None);
+        assert!(parsed.gateways.is_empty());
+        assert_eq!(parsed.skipped, 1);
+        assert_eq!(
+            parsed.warnings,
+            [r#"MOBAXTERM_SERIAL_SKIPPED: {"args":{"name":"COM3  (USB Serial Port (COM3))"}}"#]
+        );
+    }
+
+    #[test]
+    fn imports_ssh_with_a_custom_icon_and_whitespace_before_the_value() {
+        let parsed = parse(
+            "[Bookmarks]\nSSH= #149#0%ssh.example.org%22%alice%",
+            &bases(),
+        )
+        .unwrap();
+        assert!(parsed.warnings.is_empty());
+        assert_eq!(parsed.skipped, 0);
+        assert_eq!(parsed.candidates.len(), 1);
+        let candidate = &parsed.candidates[0];
+        assert_eq!(candidate.kind, "ssh");
+        assert_eq!(candidate.host, "ssh.example.org");
+        assert_eq!(candidate.port, 22);
+        assert_eq!(candidate.user.as_deref(), Some("alice"));
+    }
+
+    #[test]
+    fn defaults_only_missing_telnet_ports() {
+        for text in [
+            "[Bookmarks]\nTelnet=#109#1%192.0.2.2%%",
+            "[Bookmarks]\nTelnet=#109#1%192.0.2.2",
+        ] {
+            let parsed = parse(text, &bases()).unwrap();
+            assert!(parsed.warnings.is_empty());
+            assert_eq!(parsed.candidates.len(), 1);
+            assert_eq!(parsed.candidates[0].port, 23);
+        }
+        for port in ["0", "65536", "invalid"] {
+            let text = format!("[Bookmarks]\nTelnet=#109#1%192.0.2.2%{port}%");
+            let parsed = parse(&text, &bases()).unwrap();
+            assert!(parsed.candidates.is_empty());
+            assert_eq!(parsed.skipped, 1);
+            assert_eq!(parsed.warnings, ["MOBAXTERM_INVALID_ENTRY"]);
+        }
+    }
+
+    #[test]
+    fn telnet_entries_never_carry_gateways_or_keys() {
+        let fields = [
+            "1",
+            "192.0.2.3",
+            "23",
+            "admin",
+            "",
+            "-1",
+            "-1",
+            "",
+            "gateway.example.test",
+            "2222",
+            "bob",
+            "0",
+            "0",
+            "0",
+            "_ProfileDir_\\id.ppk",
+        ];
+        let text = format!("[Bookmarks]\nTelnet=#98#{}#terminal\n", fields.join("%"));
+        let parsed = parse(&text, &bases()).unwrap();
+        assert!(parsed.gateways.is_empty());
+        assert!(parsed.warnings.is_empty());
+        assert_eq!(parsed.candidates[0].key_path, None);
+    }
+
+    #[test]
+    fn skips_invalid_telnet_hosts_and_malformed_bookmarks() {
+        let text = "[Bookmarks]\nTelnet=#98#1%%23%\nBad=garbage";
+        let parsed = parse(text, &bases()).unwrap();
+        assert!(parsed.candidates.is_empty());
+        assert_eq!(parsed.skipped, 2);
+        assert_eq!(
+            parsed.warnings,
+            [
+                "MOBAXTERM_INVALID_ENTRY",
+                r#"MOBAXTERM_FORMAT_SKIPPED: {"args":{"name":"Bad"}}"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn imports_sections_crlf_and_skips_invalid_ssh() {
         let text = "[Bookmarks]\r\nSubRep=Work\\Servers\r\nImgNum=42\r\nFirst=#109#0%srv1.example.test%22%alice%%%%%%%%%%%_ProfileDir_\\id.ppk#rest\r\nShell=#105#0%local\r\n[Bookmarks_2]\r\nSubRep=Other\r\nSecond=#109#0%srv2.example.test%2200%#rest\r\n";
         let parsed = parse(text, &bases()).unwrap();
         assert_eq!(parsed.candidates.len(), 2);

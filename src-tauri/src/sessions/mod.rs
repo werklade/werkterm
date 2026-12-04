@@ -72,6 +72,8 @@ pub struct SavedSession {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportCandidate {
+    #[serde(default = "default_kind")]
+    pub kind: String,
     pub key: String,
     pub name: String,
     pub folder: String,
@@ -829,7 +831,7 @@ pub fn mark_duplicates(preview: &mut ImportPreview, sessions: &[SavedSession]) {
         candidate.duplicate_of = sessions
             .iter()
             .find(|session| {
-                session.kind == "ssh"
+                session.kind == candidate.kind
                     && session.host.to_lowercase() == candidate.host.to_lowercase()
                     && session.port == candidate.port
                     && session.user == candidate.user
@@ -948,6 +950,9 @@ fn prepare_import(selections: Vec<ImportSelection>) -> Result<Vec<SavedSession>,
         .into_iter()
         .map(|selection| {
             let candidate = selection.candidate;
+            if !matches!(candidate.kind.as_str(), "ssh" | "telnet") {
+                return Err(ui_err("SESSION_UNKNOWN_KIND").into());
+            }
             let source = candidate
                 .key
                 .split(':')
@@ -956,18 +961,20 @@ fn prepare_import(selections: Vec<ImportSelection>) -> Result<Vec<SavedSession>,
                 .ok_or_else(|| String::from(ui_err("IMPORT_UNKNOWN_SOURCE")))?
                 .to_owned();
             let session = SavedSession {
-                kind: default_kind(),
                 id: new_id(),
                 name: candidate.name,
                 folder: candidate.folder,
                 host: candidate.host,
                 port: candidate.port,
                 user: selection.user,
-                auth: if selection.auth == SessionAuth::Password {
+                auth: if candidate.kind == "telnet" {
+                    SessionAuth::Default
+                } else if selection.auth == SessionAuth::Password {
                     SessionAuth::Ask
                 } else {
                     selection.auth
                 },
+                kind: candidate.kind,
                 source: Some(source),
                 keepalive_interval: 30,
                 keepalive_max: 3,
@@ -1290,8 +1297,8 @@ fn apply_import_gateways(
 ) -> Vec<String> {
     let mut warnings = Vec::new();
     for (id, gateway) in pending {
-        let matches = import_mobaxterm::gateway_matches(gateway, sessions);
-        if let Some(index) = sessions.iter().position(|s| s.id == *id) {
+        if let Some(index) = sessions.iter().position(|s| s.id == *id && s.kind == "ssh") {
+            let matches = import_mobaxterm::gateway_matches(gateway, sessions);
             if matches.len() == 1 && matches[0] != *id {
                 sessions[index].jump_session_id = Some(matches[0].clone());
             } else {
@@ -1487,6 +1494,7 @@ mod tests {
         let imported = sample();
         let mut preview = ImportPreview {
             candidates: vec![ImportCandidate {
+                kind: "ssh".into(),
                 key: "windterm:test".into(),
                 name: imported.name.clone(),
                 folder: imported.folder.clone(),
@@ -1513,6 +1521,18 @@ mod tests {
             assert_eq!(result.imported, u32::from(kind != "ssh"));
             assert_eq!(result.skipped_duplicates, if kind == "ssh" { 2 } else { 1 });
         }
+        preview.candidates[0].kind = "telnet".into();
+        mark_duplicates(&mut preview, &[sample()]);
+        assert!(preview.candidates[0].duplicate_of.is_none());
+        let telnet = SavedSession {
+            kind: "telnet".into(),
+            ..sample()
+        };
+        mark_duplicates(&mut preview, &[telnet]);
+        assert_eq!(
+            preview.candidates[0].duplicate_of.as_deref(),
+            Some("sample")
+        );
     }
     #[tokio::test]
     async fn saves_without_new_password_without_accessing_keyring() {
@@ -1839,6 +1859,13 @@ mod tests {
         let mut sessions = vec![target.clone(), jump_sample("gateway", None)];
         assert!(apply_import_gateways(&mut sessions, &pending).is_empty());
         assert_eq!(sessions[0].jump_session_id.as_deref(), Some("gateway"));
+        let telnet_target = SavedSession {
+            kind: "telnet".into(),
+            ..target.clone()
+        };
+        let mut sessions = vec![telnet_target, jump_sample("gateway", None)];
+        assert!(apply_import_gateways(&mut sessions, &pending).is_empty());
+        assert!(sessions[0].jump_session_id.is_none());
         for alternatives in [
             vec![],
             vec![jump_sample("one", None), jump_sample("two", None)],
@@ -2249,6 +2276,7 @@ mod tests {
     #[test]
     fn duplicates_and_import_validation() {
         let candidate = ImportCandidate {
+            kind: "ssh".into(),
             key: "windterm:test".into(),
             name: "Test".into(),
             folder: String::new(),
@@ -2279,6 +2307,21 @@ mod tests {
         }])
         .unwrap();
         assert_eq!(imported[0].auth, SessionAuth::Ask);
+        let telnet = prepare_import(vec![ImportSelection {
+            candidate: ImportCandidate {
+                kind: "telnet".into(),
+                key: "mobaxterm:test".into(),
+                ..candidate.clone()
+            },
+            gateway: None,
+            user: Some("admin".into()),
+            auth: SessionAuth::Password,
+        }])
+        .unwrap();
+        assert_eq!(telnet[0].kind, "telnet");
+        assert_eq!(telnet[0].auth, SessionAuth::Default);
+        assert_eq!(telnet[0].user.as_deref(), Some("admin"));
+        assert_eq!(telnet[0].jump_session_id, None);
         let mut invalid = candidate.clone();
         invalid.port = 0;
         assert!(
@@ -2308,6 +2351,7 @@ mod tests {
         same_target.host = same_target.host.to_uppercase();
         let mut preview = ImportPreview {
             candidates: vec![ImportCandidate {
+                kind: "ssh".into(),
                 key: "windterm:unicode".into(),
                 name: same_target.name.clone(),
                 folder: same_target.folder.clone(),

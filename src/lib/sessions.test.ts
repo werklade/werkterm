@@ -14,17 +14,20 @@ const sample = (overrides: Partial<SavedSession> = {}): SavedSession => ({
   user: "alice", auth: { type: "default" }, source: null, ...overrides,
 });
 const candidate = (overrides: Partial<ImportCandidate> = {}): ImportCandidate => ({
-  key: "windterm:one", name: "Server", folder: "Lab", host: "server.test", port: 22,
+  kind: "ssh", key: "windterm:one", name: "Server", folder: "Lab", host: "server.test", port: 22,
   user: "alice", keyPath: null, oneKey: null, duplicateOf: null, ...overrides,
 });
 
 describe("session helpers", () => {
-  it("only marks SSH sessions as SSH import duplicates", () => {
+  it("requires the same kind for import duplicates", () => {
     const selections = applyOneKeyMappings([candidate()], {});
     for (const kind of ["telnet", "serial"]) {
       expect(markImportDuplicates(selections, [sample({ kind })])[0].candidate.duplicateOf).toBeNull();
     }
     expect(markImportDuplicates(selections, [sample({ kind: "telnet" }), sample({ id: "ssh" })])[0].candidate.duplicateOf).toBe("ssh");
+    const telnet = applyOneKeyMappings([candidate({ kind: "telnet" })], {});
+    expect(markImportDuplicates(telnet, [sample()])[0].candidate.duplicateOf).toBeNull();
+    expect(markImportDuplicates(telnet, [sample({ id: "telnet", kind: "telnet" })])[0].candidate.duplicateOf).toBe("telnet");
   });
   it("prefers keyring passwords for quick-connect drafts and asks when unavailable", () => {
     const draft = sample({ id: "" });
@@ -89,6 +92,17 @@ describe("session helpers", () => {
     expect(candidates[0].user).toBeNull();
     expect(applyOneKeyMappings([candidate({ user: null, oneKey: "shared" })],
       { shared: { user: null, auth: { type: "default" } } })[0].user).toBeNull();
+  });
+
+  it("uses default auth for Telnet imports with a key path or OneKey mapping", () => {
+    const candidates = [
+      candidate({ kind: "telnet", keyPath: "~/id_ed25519" }),
+      candidate({ kind: "telnet", oneKey: "shared" }),
+    ];
+    const result = applyOneKeyMappings(candidates, { shared: { user: "bob", auth: { type: "ask" } } });
+    expect(result.map(item => [item.user, item.auth])).toEqual([
+      ["alice", { type: "default" }], ["alice", { type: "default" }],
+    ]);
   });
 
   it("preserves explicit users, including empty users, while applying OneKey auth", () => {

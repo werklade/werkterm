@@ -31,6 +31,7 @@ export interface SavedSession {
 }
 
 export interface ImportCandidate {
+  kind: "ssh" | "telnet";
   key: string;
   name: string;
   folder: string;
@@ -192,8 +193,9 @@ export function applyOneKeyMappings(
     return {
       candidate,
       user: candidate.user === null && mapping ? mapping.user : candidate.user,
-      auth: mapping ? { ...mapping.auth } : candidate.keyPath
-        ? { type: "keyFile", path: candidate.keyPath } : { type: "default" },
+      auth: candidate.kind === "telnet" ? { type: "default" }
+        : mapping ? { ...mapping.auth }
+        : candidate.keyPath ? { type: "keyFile", path: candidate.keyPath } : { type: "default" },
     };
   });
 }
@@ -203,7 +205,7 @@ export function markImportDuplicates(
   selections: readonly ImportSelection[], sessions: readonly SavedSession[],
 ): ImportSelection[] {
   return selections.map(selection => {
-    const duplicate = sessions.find(session => session.kind === "ssh"
+    const duplicate = sessions.find(session => session.kind === selection.candidate.kind
       && session.host.toLowerCase() === selection.candidate.host.toLowerCase()
       && session.port === selection.candidate.port && session.user === selection.user);
     return { ...selection, candidate: { ...selection.candidate, duplicateOf: duplicate?.id ?? null } };

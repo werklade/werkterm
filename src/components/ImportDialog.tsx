@@ -104,7 +104,8 @@ export function ImportDialog({ source, onClose, onImported }: Props) {
               const checked = event.target.checked;
               setSelected(previous => { const next = new Set(previous); if (checked) next.add(candidate.key); else next.delete(candidate.key); return next; });
             }} /></td><td>{candidate.name}{candidate.duplicateOf && <span className="import-duplicate-label">{t("import.duplicate")}</span>}</td><td>{candidate.folder || "—"}</td>
-            <td>{sessionTarget({ ...candidate, user })}</td><td>{candidate.oneKey ? preview.oneKeys.find(key => key.uuid === candidate.oneKey)?.name ?? candidate.oneKey : candidate.keyPath ?? t("import.defaultKey")}</td>
+            <td>{sessionTarget({ ...candidate, user })}</td>
+            <td>{candidate.kind === "telnet" ? "—" : candidate.oneKey ? preview.oneKeys.find(key => key.uuid === candidate.oneKey)?.name ?? candidate.oneKey : candidate.keyPath ?? t("import.defaultKey")}</td>
           </tr>)}</tbody></table></div>
         <p className="session-hint">{t("import.skipped", { count: preview.skipped })}</p>
         {preview.warnings.length > 0 && <ul className="import-warnings">{preview.warnings.map((warning, index) => <li key={index}>{errorText(warning)}</li>)}</ul>}

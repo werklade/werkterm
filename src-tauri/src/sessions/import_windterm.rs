@@ -103,6 +103,7 @@ pub fn parse(text: &str, one_keys: Option<&str>, home: &Path) -> Result<ImportPr
             session.linux_key
         };
         result.candidates.push(ImportCandidate {
+            kind: "ssh".into(),
             key: format!(
                 "windterm:{}",
                 serde_json::to_string(&(&session.label, &session.group, target, port))
