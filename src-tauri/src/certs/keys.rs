@@ -135,14 +135,17 @@ pub(super) fn save(
             .to_pem("ENCRYPTED PRIVATE KEY", LineEnding::LF)
             .map_err(|_| FAILED)?
     } else {
-        let label = "PRIVATE KEY";
-        let size = pem::encoded_len(label, LineEnding::LF, &key.der).map_err(|_| FAILED)?;
-        let mut buffer = Zeroizing::new(vec![0; size]);
-        let encoded =
-            pem::encode(label, LineEnding::LF, &key.der, &mut buffer).map_err(|_| FAILED)?;
-        return write_atomic(path, encoded.as_bytes(), true, overwrite);
+        return write_atomic(path, &private_key_pem(key)?, true, overwrite);
     };
     write_atomic(path, pem.as_bytes(), true, overwrite)
+}
+
+pub(super) fn private_key_pem(key: &StoredKey) -> Result<Zeroizing<Vec<u8>>, String> {
+    let label = "PRIVATE KEY";
+    let size = pem::encoded_len(label, LineEnding::LF, &key.der).map_err(|_| FAILED)?;
+    let mut buffer = Zeroizing::new(vec![0; size]);
+    pem::encode(label, LineEnding::LF, &key.der, &mut buffer).map_err(|_| FAILED)?;
+    Ok(buffer)
 }
 
 fn describe_rsa(key: PrivateKey) -> Result<(StoredKey, KeyInfo), String> {

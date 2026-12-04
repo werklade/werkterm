@@ -47,11 +47,52 @@ export interface NpmCertificate {
   localMatch: { folder: string; project: string | null } | null;
 }
 
+export type NpmPermissionLevel = "hidden" | "view" | "manage";
+
+export interface NpmPermissions {
+  admin: boolean;
+  certificates: NpmPermissionLevel;
+  proxyHosts: NpmPermissionLevel;
+  visibility: "all" | "user";
+  proxyHostIds: number[];
+}
+
+export interface NpmHostSummary extends NpmProxyHost {
+  certificateId: number;
+  http2: boolean;
+  hsts: boolean;
+  editable: boolean;
+}
+
+export interface NpmUploadInput {
+  folder: string;
+  certFile: string;
+  keyPassphrase?: string;
+  target: { kind: "new"; niceName: string } | { kind: "replace"; certificateId: number };
+}
+
+export interface NpmLetsEncryptInput {
+  domains: string[];
+  email: string;
+  agree: boolean;
+  keyType: "ecdsa" | "rsa";
+}
+
+export interface NpmCertificateInput {
+  certificateId: number;
+}
+
+export interface NpmAssignInput extends NpmCertificateInput {
+  hostId: number;
+}
+
 export interface NpmSnapshot {
   version: string;
   fetchedAt: number;
   certificates: NpmCertificate[];
   truncated: boolean;
+  permissions: NpmPermissions;
+  proxyHosts: NpmHostSummary[];
 }
 
 export const maxNpmConnections = 20;
@@ -97,8 +138,21 @@ export function validateConnection(connection: NpmConnection, sessions: readonly
 }
 
 export type NpmPromptChannel = () => Channel<SshPrompt>;
-export const npmFetch = (connection: NpmConnection, onPrompt: Channel<SshPrompt>, storeBaseDir?: string, twoFactorCode?: string) =>
-  invoke<NpmSnapshot>("npm_fetch", { connection, onPrompt, storeBaseDir: storeBaseDir || null, twoFactorCode: twoFactorCode ?? null });
+const npmArgs = (connection: NpmConnection, onPrompt: Channel<SshPrompt>, storeBaseDir?: string, twoFactorCode?: string) =>
+  ({ connection, onPrompt, storeBaseDir: storeBaseDir || null, twoFactorCode: twoFactorCode ?? null });
+
+export const npmFetch = (...args: Parameters<typeof npmArgs>) =>
+  invoke<NpmSnapshot>("npm_fetch", npmArgs(...args));
+
+const npmWrite = <Input>(command: string) =>
+  (connection: NpmConnection, onPrompt: Channel<SshPrompt>, input: Input, storeBaseDir?: string, twoFactorCode?: string) =>
+    invoke<NpmSnapshot>(command, { ...npmArgs(connection, onPrompt, storeBaseDir, twoFactorCode), input });
+
+export const npmUploadCertificate = npmWrite<NpmUploadInput>("npm_upload_certificate");
+export const npmCreateLetsEncrypt = npmWrite<NpmLetsEncryptInput>("npm_create_letsencrypt");
+export const npmRenewCertificate = npmWrite<NpmCertificateInput>("npm_renew_certificate");
+export const npmDeleteCertificate = npmWrite<NpmCertificateInput>("npm_delete_certificate");
+export const npmAssignCertificate = npmWrite<NpmAssignInput>("npm_assign_certificate");
 export const npmDisconnect = (id: string) => invoke<void>("npm_disconnect", { id });
 export const npmDisconnectAll = () => invoke<void>("npm_disconnect_all");
 export const npmSetPassword = (id: string, password: string) => invoke<void>("npm_set_password", { id, password });
@@ -112,13 +166,14 @@ export function npmState(cert: Pick<NpmCertificate, "expiresOn">, now: number) {
 type NpmError =
   | { kind: "untrusted"; sha256: string; reason: string }
   | { kind: "changed"; sha256: string }
-  | { kind: "twoFactor" | "passwordMissing" | "other" };
+  | { kind: "twoFactor" | "passwordMissing" | "authFailed" | "other" };
 
 export function npmErrorKind(error: unknown): NpmError {
   const parsed = parseBackendError(error);
   if (!parsed) return { kind: "other" };
   const { code, args } = parsed;
   if (code === "NPM_2FA_REQUIRED" || code === "NPM_2FA_FAILED") return { kind: "twoFactor" };
+  if (code === "NPM_AUTH_FAILED") return { kind: "authFailed" };
   if (code === "NPM_PASSWORD_MISSING") return { kind: "passwordMissing" };
   if (args.sha256 && validPin(args.sha256)) {
     if (code === "NPM_TLS_UNTRUSTED") return { kind: "untrusted", sha256: args.sha256, reason: args.reason ?? "" };
@@ -128,3 +183,22 @@ export function npmErrorKind(error: unknown): NpmError {
 }
 
 export const formatFingerprint = (value: string) => value.match(/.{1,2}/g)?.join(":") ?? "";
+
+export const canManageNpmCertificates = ({ admin, certificates }: NpmPermissions) =>
+  admin || certificates === "manage";
+
+export type NpmWriteInput =
+  | { kind: "upload"; input: NpmUploadInput }
+  | { kind: "create"; input: NpmLetsEncryptInput }
+  | { kind: "renew" | "delete"; input: NpmCertificateInput }
+  | { kind: "assign"; input: NpmAssignInput };
+
+export function writeNpmCertificate(connection: NpmConnection, prompt: Channel<SshPrompt>, action: NpmWriteInput, folder: string, code?: string) {
+  switch (action.kind) {
+    case "upload": return npmUploadCertificate(connection, prompt, action.input, folder, code);
+    case "create": return npmCreateLetsEncrypt(connection, prompt, action.input, folder, code);
+    case "renew": return npmRenewCertificate(connection, prompt, action.input, folder, code);
+    case "delete": return npmDeleteCertificate(connection, prompt, action.input, folder, code);
+    case "assign": return npmAssignCertificate(connection, prompt, action.input, folder, code);
+  }
+}

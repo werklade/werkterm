@@ -95,6 +95,11 @@ pub fn run() {
         .plugin(updater_plugin())
         .invoke_handler(tauri::generate_handler![
             npm::npm_fetch,
+            npm::npm_upload_certificate,
+            npm::npm_create_letsencrypt,
+            npm::npm_renew_certificate,
+            npm::npm_delete_certificate,
+            npm::npm_assign_certificate,
             npm::npm_disconnect,
             npm::npm_disconnect_all,
             npm::npm_set_password,

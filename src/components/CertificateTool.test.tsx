@@ -477,6 +477,8 @@ describe("archive overview and confirmations", () => {
     const connection = { id: "local", name: "Gateway" } as NpmConnection;
     const snapshot: NpmSnapshot = {
       version: "2.0.0", fetchedAt: now, truncated: false,
+      permissions: { admin: true, certificates: "manage", proxyHosts: "manage", visibility: "all", proxyHostIds: [] },
+      proxyHosts: [],
       certificates: [{
         id: 1, niceName: "active", provider: "other", domainNames: [], expiresOn: now - 60, keyType: null,
         dnsProvider: null, proxyHosts: [{ id: 1, domainNames: [], enabled: true, sslForced: true }],

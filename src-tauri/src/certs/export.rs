@@ -263,18 +263,73 @@ fn pkcs12(
         .map_err(|_| FAILED.into())
 }
 
-fn export(input: ExportInput) -> Result<ExportResult, String> {
-    let folder = base_directory(&input.folder)?;
-    let path = absolute_path(input.target)?;
-    if input.cert_file.contains(['/', '\\', '\0', ':'])
-        || input.cert_file.contains("..")
+type ExportSource = (Vec<Vec<u8>>, Vec<PathBuf>);
+
+fn certificate_path(folder: &Path, cert_file: &str) -> Result<PathBuf, String> {
+    if cert_file.contains(['/', '\\', '\0', ':'])
+        || cert_file.contains("..")
         || !matches!(
-            Path::new(&input.cert_file).components().next(),
+            Path::new(cert_file).components().next(),
             Some(Component::Normal(_))
         )
     {
         return Err(invalid("cert_file").into());
     }
+    Ok(folder.join(cert_file))
+}
+
+fn export_source(folder: &Path, certificate_path: &Path) -> Result<ExportSource, String> {
+    let data = read_file(certificate_path)?;
+    let files = request_files(folder)?;
+    Ok((export_chain(&data, &files)?, files))
+}
+
+pub(crate) struct UploadMaterial {
+    pub(crate) certificate: String,
+    pub(crate) intermediates: String,
+    pub(crate) key: Zeroizing<Vec<u8>>,
+}
+
+/// Resolves the local request folder under the certificate store for upload.
+/// As with archive commands, the store is writable only by the user. We accept
+/// that another process running as that user can swap folders for symlinks
+/// between these path checks and the reads.
+pub(crate) fn upload_material(
+    base: &str,
+    folder: &str,
+    cert_file: &str,
+    passphrase: Option<&str>,
+) -> Result<UploadMaterial, String> {
+    let base = base_directory(base)?.canonicalize().map_err(file_error)?;
+    let folder = base_directory(folder)?.canonicalize().map_err(file_error)?;
+    if folder == base || !folder.starts_with(&base) {
+        return Err(invalid("folder").into());
+    }
+    let (chain, files) = export_source(&folder, &certificate_path(&folder, cert_file)?)?;
+    let leaf = parse_certificate(&chain[0]).ok_or(UNRECOGNISED)?;
+    if leaf.validity().not_after.timestamp() <= now_unix() {
+        return Err(crate::ui_error::ui_err("NPM_LOCAL_EXPIRED").into());
+    }
+    let key = private_key(&files, passphrase, leaf.public_key().raw)?;
+    let mut intermediates = String::new();
+    for cert in &chain[1..] {
+        intermediates.push_str(&certificate_pem(cert)?);
+    }
+    Ok(UploadMaterial {
+        certificate: certificate_pem(&chain[0])?,
+        intermediates,
+        key: keys::private_key_pem(&key)?,
+    })
+}
+
+fn certificate_pem(der: &[u8]) -> Result<String, String> {
+    pem::encode_string("CERTIFICATE", LineEnding::LF, der).map_err(|_| FAILED.into())
+}
+
+fn export(input: ExportInput) -> Result<ExportResult, String> {
+    let folder = base_directory(&input.folder)?;
+    let path = absolute_path(input.target)?;
+    let source = certificate_path(&folder, &input.cert_file)?;
     let private = input.format == Format::Pfx;
     let password = input
         .pfx_password
@@ -284,9 +339,7 @@ fn export(input: ExportInput) -> Result<ExportResult, String> {
         return Err(invalid("pfx_password").into());
     }
 
-    let data = read_file(&folder.join(&input.cert_file))?;
-    let files = request_files(&folder)?;
-    let mut chain = export_chain(&data, &files)?;
+    let (mut chain, files) = export_source(&folder, &source)?;
     if matches!(input.format, Format::Pem | Format::Der) {
         chain.truncate(1);
     }
@@ -295,8 +348,7 @@ fn export(input: ExportInput) -> Result<ExportResult, String> {
         Format::Pem | Format::PemChain => {
             let mut output = Vec::new();
             for cert in &chain {
-                let block =
-                    pem::encode_string("CERTIFICATE", LineEnding::LF, cert).map_err(|_| FAILED)?;
+                let block = certificate_pem(cert)?;
                 output.extend_from_slice(block.as_bytes());
             }
             output
@@ -610,6 +662,50 @@ mod tests {
             code_of(&export(fixture.input("pem")).err().unwrap()),
             Some("CERT_FAILED")
         );
+    }
+
+    #[test]
+    fn upload_checks_containment_expiration_and_key_match() {
+        let fixture = Fixture::new();
+        let base = tempfile::tempdir().unwrap();
+        let folder = base.path().join("request");
+        fs::create_dir(&folder).unwrap();
+        let load = |folder: &Path| {
+            upload_material(
+                base.path().to_str().unwrap(),
+                folder.to_str().unwrap(),
+                "cert.pem",
+                None,
+            )
+        };
+        assert_eq!(
+            load(fixture.dir.path()).err().unwrap(),
+            invalid("folder").to_string()
+        );
+
+        let key = folder.join("private.key");
+        keys::save(&fixture.key, &key, None, false).unwrap();
+        let other = Zeroizing::new(KeyPair::generate().unwrap());
+        let mismatched = params("other.example").self_signed(&*other).unwrap();
+        let cert = folder.join("cert.pem");
+        fs::write(&cert, mismatched.pem()).unwrap();
+        assert_eq!(
+            load(&folder).err().unwrap(),
+            invalid("key_mismatch").to_string()
+        );
+
+        let pair = Zeroizing::new(KeyPair::try_from(fixture.key.der.as_slice()).unwrap());
+        let mut expired = params("expired.example");
+        expired.not_before = rcgen::date_time_ymd(2000, 1, 1);
+        expired.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        fs::write(&cert, expired.self_signed(&*pair).unwrap().pem()).unwrap();
+        assert_eq!(
+            code_of(&load(&folder).err().unwrap()),
+            Some("NPM_LOCAL_EXPIRED")
+        );
+
+        fs::write(&cert, fixture.leaf.pem()).unwrap();
+        assert!(load(&folder).unwrap().intermediates.is_empty());
     }
 
     #[test]

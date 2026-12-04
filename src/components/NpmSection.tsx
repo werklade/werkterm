@@ -2,15 +2,16 @@ import { useEffect, useId, useRef, useState } from "react";
 import { tp, useT } from "../i18n";
 import { errorText } from "../lib/backendError";
 import { formatDate, formatDateTime } from "../lib/certs";
-import { formatFingerprint, npmErrorKind, npmFetch, npmState, type NpmCertificate, type NpmConnection, type NpmPromptChannel, type NpmSnapshot } from "../lib/npm";
+import { canManageNpmCertificates, formatFingerprint, npmErrorKind, npmFetch, npmState, type NpmCertificate, type NpmConnection, type NpmPromptChannel, type NpmSnapshot } from "../lib/npm";
 import { Badge } from "./CertificateCard";
+import { NpmTwoFactorInput, type NpmSectionAction } from "./NpmWriteDialog";
 
 export type NpmLoadState =
   | { kind: "idle" | "loading" }
   | { kind: "error"; error: unknown }
   | { kind: "data"; snapshot: NpmSnapshot };
 
-function NpmCertificateCard({ certificate, now }: { certificate: NpmCertificate; now: number }) {
+function NpmCertificateCard({ certificate, now, onAction, disabled }: { certificate: NpmCertificate; now: number; disabled?: boolean; onAction?: (action: NpmSectionAction) => void }) {
   const t = useT();
   const { domainNames, niceName, provider, expiresOn, pem, proxyHosts, localMatch } = certificate;
   const { kind, tone, daysLeft } = npmState(certificate, now);
@@ -42,6 +43,11 @@ function NpmCertificateCard({ certificate, now }: { certificate: NpmCertificate;
     {localMatch && <p className="cert-muted npm-local-match">{t("npm.localMatch", {
       path: localMatch.project ? `${localMatch.project}/${localMatch.folder}` : localMatch.folder,
     })}</p>}
+    {onAction && <div className="cert-row cert-store-actions">
+      {provider === "letsencrypt" && <button type="button" disabled={disabled} onClick={() => onAction({ kind: "renew", certificate })}>{t("npm.write.renew.open")}</button>}
+      <button type="button" disabled={disabled} onClick={() => onAction({ kind: "assign", certificate })}>{t("npm.write.assign.open")}</button>
+      <button type="button" disabled={disabled} onClick={() => onAction({ kind: "delete", certificate })}>{t("npm.write.delete.open")}</button>
+    </div>}
   </article>;
 }
 
@@ -64,7 +70,7 @@ function NpmSectionError({ error, connection, retry, onEdit, onTrust }: {
       input.value = "";
       if (code) retry(code);
     }}>
-      <label>{t("npm.twoFactor.code")}<input name="code" inputMode="numeric" autoComplete="one-time-code" required /></label>
+      <NpmTwoFactorInput />
       <button type="submit">{t("npm.twoFactor.signIn")}</button>
     </form>}
     {problem.kind === "untrusted" && <>
@@ -86,11 +92,11 @@ function NpmSectionError({ error, connection, retry, onEdit, onTrust }: {
         </div>
       </> : <div className="cert-row"><button type="button" onClick={() => setConfirm(true)}>{t("npm.tls.review")}</button></div>}
     </>}
-    {problem.kind === "passwordMissing" && <div className="cert-row"><button type="button" onClick={onEdit}>{t("npm.password.edit")}</button></div>}
+    {(problem.kind === "passwordMissing" || problem.kind === "authFailed") && <div className="cert-row"><button type="button" onClick={onEdit}>{t("npm.password.edit")}</button></div>}
   </div>;
 }
 
-export function NpmSectionView({ connection, state, query, onlyProblems, now, onRefresh, onRetry, onEdit, onTrust }: {
+export function NpmSectionView({ connection, state, query, onlyProblems, now, onRefresh, onRetry, onEdit, onTrust, onAction, paused }: {
   connection: NpmConnection;
   state: NpmLoadState;
   query: string;
@@ -100,13 +106,17 @@ export function NpmSectionView({ connection, state, query, onlyProblems, now, on
   onRetry(code: string): void;
   onEdit(): void;
   onTrust(sha256: string): void;
+  onAction?(action: NpmSectionAction): void;
+  paused?: boolean;
 }) {
   const t = useT();
   const [open, setOpen] = useState(true);
   const contentId = useId();
   const snapshot = state.kind === "data" ? state.snapshot : null;
+  const writable = !!snapshot && canManageNpmCertificates(snapshot.permissions);
+  const hidden = snapshot?.permissions.certificates === "hidden" && !writable;
   const search = query.trim().toLowerCase();
-  const visible = snapshot?.certificates.filter(cert => {
+  const visible = hidden ? undefined : snapshot?.certificates.filter(cert => {
     const { kind } = npmState(cert, now);
     if (onlyProblems && kind !== "expired" && kind !== "expiring") return false;
     return !search || [cert.niceName, ...cert.domainNames, ...cert.proxyHosts.flatMap(host => host.domainNames),
@@ -122,23 +132,26 @@ export function NpmSectionView({ connection, state, query, onlyProblems, now, on
           {visible && <span className="cert-muted npm-count">{tp("npm.count", visible.length)}</span>}
         </button>
       </h3>
-      <button type="button" className="cert-small-button" disabled={state.kind === "loading"}
+      {snapshot && <Badge tone="neutral">{t(writable ? "npm.permissions.manage" : hidden ? "npm.permissions.hidden" : "npm.permissions.view")}</Badge>}
+      {writable && onAction && <button type="button" disabled={paused} onClick={() => onAction({ kind: "create" })}>{t("npm.write.create.open")}</button>}
+      <button type="button" className="cert-small-button" disabled={paused || state.kind === "loading"}
         aria-label={t("npm.refresh", { name: connection.name })} onClick={onRefresh}>{t("app.refresh")}</button>
     </div>
     <p className="cert-muted cert-hint" role="status">{status}</p>
     <div id={contentId} hidden={!open}>
       <div className="cert-section">
+        {snapshot && !writable && <p className="cert-muted cert-hint">{t(hidden ? "npm.permissions.hiddenNote" : "npm.permissions.viewNote")}</p>}
         {state.kind === "error" && <NpmSectionError error={state.error} connection={connection} retry={onRetry} onEdit={onEdit} onTrust={onTrust} />}
         {snapshot?.truncated && <p className="cert-notice cert-notice-warn" role="status">{t("npm.truncated")}</p>}
         {visible && visible.length > 0 && <ul className="cert-store-list">{visible.map(cert => <li key={cert.id}>
-          <NpmCertificateCard certificate={cert} now={now} />
+          <NpmCertificateCard certificate={cert} now={now} onAction={writable ? onAction : undefined} disabled={paused} />
         </li>)}</ul>}
       </div>
     </div>
   </section>;
 }
 
-export function NpmSection({ connection, active, paused, folder, promptChannel, query, onlyProblems, onEdit, onUpdate, onSnapshot }: {
+export function NpmSection({ connection, active, paused, folder, promptChannel, query, onlyProblems, onEdit, onUpdate, snapshot, onSnapshot, onAction }: {
   connection: NpmConnection;
   active: boolean;
   paused: boolean;
@@ -148,9 +161,11 @@ export function NpmSection({ connection, active, paused, folder, promptChannel, 
   onlyProblems: boolean;
   onEdit(): void;
   onUpdate(connection: NpmConnection): void;
-  onSnapshot?(snapshot: NpmSnapshot | null): void;
+  snapshot?: NpmSnapshot;
+  onSnapshot(snapshot: NpmSnapshot | null): void;
+  onAction(action: NpmSectionAction): void;
 }) {
-  const [state, setState] = useState<NpmLoadState>({ kind: "idle" });
+  const [state, setState] = useState<Exclude<NpmLoadState, { kind: "data" }>>({ kind: "idle" });
   const requested = useRef(false);
   const pending = useRef(false);
   const mounted = useRef(false);
@@ -158,12 +173,12 @@ export function NpmSection({ connection, active, paused, folder, promptChannel, 
     if (pending.current) return;
     pending.current = true;
     setState({ kind: "loading" });
-    onSnapshot?.(null);
+    onSnapshot(null);
     try {
       const snapshot = await npmFetch(target, promptChannel(), folder, code);
       if (mounted.current) {
-        setState({ kind: "data", snapshot });
-        onSnapshot?.(snapshot);
+        setState({ kind: "idle" });
+        onSnapshot(snapshot);
       }
     } catch (error) {
       if (mounted.current) setState({ kind: "error", error });
@@ -187,9 +202,9 @@ export function NpmSection({ connection, active, paused, folder, promptChannel, 
     return () => { cancelled = true; };
   }, [active, paused]);
 
-  return <NpmSectionView connection={connection} state={state} query={query} onlyProblems={onlyProblems}
+  return <NpmSectionView connection={connection} state={snapshot ? { kind: "data", snapshot } : state} query={query} onlyProblems={onlyProblems}
     now={Math.floor(Date.now() / 1000)} onRefresh={() => void load(connection)} onRetry={code => void load(connection, code)}
-    onEdit={onEdit} onTrust={sha256 => {
+    paused={paused} onAction={onAction} onEdit={onEdit} onTrust={sha256 => {
       const trusted = { ...connection, pinnedSha256: sha256 };
       onUpdate(trusted);
       void load(trusted);

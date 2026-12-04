@@ -79,7 +79,7 @@ describe("npmErrorKind", () => {
   const sha256 = "ab".repeat(32);
   it.each([
     ["NPM_2FA_REQUIRED", "twoFactor"], ["NPM_2FA_FAILED", "twoFactor"],
-    ["NPM_PASSWORD_MISSING", "passwordMissing"], ["NPM_AUTH_FAILED", "other"],
+    ["NPM_PASSWORD_MISSING", "passwordMissing"], ["NPM_AUTH_FAILED", "authFailed"],
   ])("classifies %s", (error, kind) => expect(npmErrorKind(error)).toEqual({ kind }));
 
   it("extracts the TLS args from the wire format and requires a valid pin", () => {

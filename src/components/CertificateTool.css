@@ -167,3 +167,9 @@
   border-radius: var(--radius);
   background: var(--bg-toolbar);
 }
+
+.npm-write-dialog .npm-write-fields { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.npm-write-dialog label.npm-host-option:has(> input[type="radio"]) { align-items: flex-start; }
+.cert-notice-good { border-color: var(--success); background: color-mix(in srgb, var(--success) 18%, transparent); }
+.npm-write-dialog .dialog-actions button.cert-danger:hover:not(:disabled) { background: var(--error-bg); }
+.npm-write-dialog .dialog-actions button.cert-primary:disabled { background: var(--bg-toolbar); }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -16,7 +16,8 @@ import { CertGuide, CertSetupPanel, chooseCertFolder } from "./CertificateSetup"
 import { NpmConnections } from "./NpmConnections";
 import { NpmSection } from "./NpmSection";
 import { CertificateRemoveDialog, type CertificateUsage } from "./CertificateRemoveDialog";
-import type { NpmConnection, NpmPromptChannel, NpmSnapshot } from "../lib/npm";
+import { canManageNpmCertificates, writeNpmCertificate, type NpmConnection, type NpmPromptChannel, type NpmSnapshot, type NpmWriteInput } from "../lib/npm";
+import { NpmWriteDialog, type NpmDialogAction } from "./NpmWriteDialog";
 import type { SavedSession } from "../lib/sessions";
 import { PasswordField } from "./PasswordField";
 import { useModal } from "./useModal";
@@ -149,10 +150,12 @@ export function ExportDialog({ entry, onClose }: { entry: StoreEntry; onClose():
 }
 
 /** One store folder: state badge, validity, names, key and file errors, with the entry actions. */
-export function EntryCard({ entry, now, onView, onReveal, onExport, onMove, onArchive, onRestore, onDelete, archiveBusy }: { entry: StoreEntry; now: number; onView(): void; onReveal(): void; onExport(): void; onMove?(): void; onArchive?(): void; onRestore?(): void; onDelete?(): void; archiveBusy?: boolean }) {
+export function EntryCard({ entry, now, onView, onReveal, onExport, onMove, onArchive, onRestore, onDelete, archiveBusy, onUpload, npmWriting }: { entry: StoreEntry; now: number; onView(): void; onReveal(): void; onExport(): void; onMove?(): void; onArchive?(): void; onRestore?(): void; onDelete?(): void; archiveBusy?: boolean; onUpload?(): void; npmWriting?: boolean }) {
   const t = useT();
   const state = entryState(entry, now);
   const certificate = entry.certificate;
+  const expired = !!certificate && certificate.notAfter <= now;
+  const uploadReasonId = useId();
   const names = certificate?.names ?? entry.csr?.names ?? [];
   const keyText = [entry.csr?.keyDescription, entry.key ? (entry.key.encrypted ? t("cert.overview.key.encrypted") : t("cert.overview.key.plain")) : t("cert.overview.key.missing")].filter(Boolean).join(", ");
   const days = state.daysLeft;
@@ -178,11 +181,14 @@ export function EntryCard({ entry, now, onView, onReveal, onExport, onMove, onAr
       <button type="button" disabled={!entryViewSource(entry)} onClick={onView}>{t("cert.tab.view")}</button>
       <button type="button" onClick={onReveal}>{t("cert.overview.openFolder")}</button>
       <button type="button" disabled={!certificate} onClick={onExport}>{t("cert.overview.export")}</button>
+      {onUpload && <button type="button" disabled={expired || npmWriting} aria-describedby={expired ? uploadReasonId : undefined}
+        onClick={onUpload}>{t("npm.write.upload.open")}</button>}
       {onMove && <button type="button" onClick={onMove}>{t("cert.overview.move")}</button>}
       {onArchive && <button type="button" disabled={archiveBusy} onClick={onArchive}>{t("cert.archive.run")}</button>}
       {onRestore && <button type="button" disabled={archiveBusy} onClick={onRestore}>{t("cert.archive.restore")}</button>}
       {onDelete && <button type="button" className="cert-danger" disabled={archiveBusy} onClick={onDelete}>{t("cert.archive.delete")}</button>}
     </div>
+    {onUpload && expired && <p id={uploadReasonId} className="cert-muted cert-hint">{t("error.NPM_LOCAL_EXPIRED")}</p>}
   </article>;
 }
 
@@ -366,9 +372,16 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   const actionLock = useRef(false);
   const [removing, setRemoving] = useState<{ target: FolderTarget; mode: "archive" | "delete"; info: StoreRemoveInfo } | null>(null);
   const [npmSnapshots, setNpmSnapshots] = useState(() => new Map<string, NpmSnapshot>());
+  const npmConnectionsRef = useRef(npmConnections);
+  npmConnectionsRef.current = npmConnections;
   const folderRef = useRef(folder);
   folderRef.current = folder;
   const currentFolder = () => mounted.current && folderRef.current === folder;
+  const [npmAction, setNpmAction] = useState<{ action: NpmDialogAction; connectionId?: string } | null>(null);
+  const [npmWriting, setNpmWriting] = useState<NpmWriteInput["kind"] | null>(null);
+  const npmWriteLock = useRef(false);
+  const [npmStatus, setNpmStatus] = useState<NpmWriteInput["kind"] | null>(null);
+  const [npmWriteError, setNpmWriteError] = useState<unknown>(null);
   const [npmDialog, setNpmDialog] = useState<{ id: string | null } | null>(null);
   const [npmRevisions, setNpmRevisions] = useState(() => new Map<string, number>());
   const upsertNpm = (connection: NpmConnection) => onNpmChange(current =>
@@ -420,7 +433,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   useEffect(() => { guard.invalidate(); setList(null); setLoading(false); setError(""); setMoving(null); setNewProject(false); setCollapsed(new Set());
     archiveRequested.current = false;
     setArchived(null); setArchiveError(""); setRemoving(null); setActionError(""); setStatus("");
-    setExporting(null); setNpmSnapshots(new Map());
+    setExporting(null); setNpmSnapshots(new Map()); setNpmAction(null); setNpmStatus(null); setNpmWriteError(null);
   }, [folder]);
   useEffect(() => { if (folder && active) void loadRef.current(); }, [folder, active]);
   useEffect(() => {
@@ -524,10 +537,53 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       if (mounted.current) setActionBusy(false);
     }
   };
+  const updateNpmSnapshot = (id: string, snapshot: NpmSnapshot | null) => setNpmSnapshots(current => {
+    const next = new Map(current);
+    if (snapshot) next.set(id, snapshot);
+    else next.delete(id);
+    return next;
+  });
+  const reloadNpmSection = (id: string) => {
+    updateNpmSnapshot(id, null);
+    setNpmRevisions(current => new Map(current).set(id, (current.get(id) ?? 0) + 1));
+  };
+  const openNpmConnections = (id: string | null) => {
+    if (!npmWriteLock.current) setNpmDialog({ id });
+  };
+  const npmTargets = npmConnections.flatMap(connection => {
+    const snapshot = npmSnapshots.get(connection.id);
+    return snapshot && canManageNpmCertificates(snapshot.permissions) ? [{ connection, snapshot }] : [];
+  });
+  const openNpmAction = (action: NpmDialogAction, connectionId?: string) => {
+    if (npmWriteLock.current) return;
+    setNpmAction({ action, connectionId });
+    setNpmStatus(null);
+    setNpmWriteError(null);
+  };
+  const writeNpm = async (connection: NpmConnection, action: NpmWriteInput, code?: string) => {
+    npmWriteLock.current = true;
+    setNpmWriting(action.kind);
+    try {
+      const snapshot = await writeNpmCertificate(connection, npmPromptChannel(), action, folder, code);
+      if (currentFolder()) {
+        const current = npmConnectionsRef.current.find(item => item.id === connection.id);
+        const unchanged = current && (Object.keys(connection) as (keyof NpmConnection)[])
+          .every(key => current[key] === connection[key]);
+        updateNpmSnapshot(connection.id, unchanged ? snapshot : null);
+        setNpmStatus(action.kind);
+      }
+    } finally {
+      npmWriteLock.current = false;
+      if (mounted.current) setNpmWriting(null);
+    }
+  };
+
   const archiveBase = archived?.root ?? joinPath(folder, "_archive");
   const renderEntry = (entry: StoreEntry, inArchive: boolean) => {
     const target = { path: entry.path, name: entry.folderName, project: false, entries: [entry] };
     return <EntryCard entry={entry} now={now} archiveBusy={actionBusy} onReveal={() => reveal(entry)} onExport={() => setExporting(entry)}
+      onUpload={!inArchive && entry.certificate && entry.key && npmTargets.length ? () => openNpmAction({ kind: "upload", entry }) : undefined}
+      npmWriting={!!npmWriting}
       onMove={inArchive ? undefined : () => setMoving(entry)}
       onArchive={inArchive ? undefined : () => void prepareRemoval("archive", target)}
       onRestore={inArchive ? () => void actOnFolder("restore", target) : undefined}
@@ -541,7 +597,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   const showEmpty = entries.length === 0 && !(view.group === "project" && (list?.projects.length ?? 0) > 0);
   const guideOpen = guide ?? (!!list && showEmpty && !error);
   return <div className="cert-section">
-    <div className="cert-row"><button type="button" onClick={() => setNpmDialog({ id: null })}>{t("npm.connections.open")}</button></div>
+    <div className="cert-row"><button type="button" disabled={!!npmWriting} onClick={() => openNpmConnections(null)}>{t("npm.connections.open")}</button></div>
     {folder ? <>
       <div className="cert-row cert-store-head">
         <span className="cert-muted cert-source">{t("cert.overview.folder", { path: folder })}</span>
@@ -605,21 +661,26 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       <label className="cert-check"><input type="checkbox" checked={view.onlyProblems}
         onChange={event => onViewChange({ ...view, onlyProblems: event.target.checked })} />{t("cert.overview.onlyProblems")}</label>
     </div>}
+    {npmStatus && <p className="cert-notice cert-notice-good" role="status">{t(`npm.write.${npmStatus}.done`)}</p>}
+    {npmWriting && !npmAction && <p className="cert-notice cert-notice-info" role="status">{t(`npm.write.${npmWriting}.busy`)}</p>}
+    {npmWriteError !== null && <p className="cert-notice cert-notice-bad" role="alert">{errorText(npmWriteError)}</p>}
     {npmConnections.map(connection => <NpmSection key={`${folder}:${connection.id}:${npmRevisions.get(connection.id) ?? 0}`}
-      connection={connection} active={active} paused={!!npmDialog} folder={folder} promptChannel={npmPromptChannel}
-      query={query} onlyProblems={view.onlyProblems} onEdit={() => setNpmDialog({ id: connection.id })} onUpdate={upsertNpm}
-      onSnapshot={snapshot => setNpmSnapshots(current => {
-        const next = new Map(current);
-        if (snapshot) next.set(connection.id, snapshot);
-        else next.delete(connection.id);
-        return next;
-      })} />)}
+      connection={connection} active={active} paused={!!(npmDialog || npmAction || npmWriting)} folder={folder} promptChannel={npmPromptChannel}
+      query={query} onlyProblems={view.onlyProblems} onEdit={() => openNpmConnections(connection.id)} onUpdate={upsertNpm}
+      snapshot={npmSnapshots.get(connection.id)} onSnapshot={snapshot => updateNpmSnapshot(connection.id, snapshot)}
+      onAction={action => openNpmAction(action, connection.id)} />)}
+    {npmAction && <NpmWriteDialog action={npmAction.action}
+      targets={npmAction.connectionId ? npmTargets.filter(item => item.connection.id === npmAction.connectionId) : npmTargets}
+      onWrite={writeNpm} onClose={() => setNpmAction(null)}
+      onConnectionError={id => { if (currentFolder()) reloadNpmSection(id); }}
+      onDetachedError={reason => { if (currentFolder()) setNpmWriteError(reason); }} />}
     {npmDialog && <NpmConnections connections={npmConnections} sessions={sessions} initialId={npmDialog.id}
-      onUpsert={upsertNpm} onDelete={id => onNpmChange(current => current.filter(item => item.id !== id))}
-      onSaved={id => {
-        setNpmSnapshots(current => { const next = new Map(current); next.delete(id); return next; });
-        setNpmRevisions(current => new Map(current).set(id, (current.get(id) ?? 0) + 1));
+      onUpsert={upsertNpm} onDelete={id => {
+        if (npmWriteLock.current) return;
+        updateNpmSnapshot(id, null);
+        onNpmChange(current => current.filter(item => item.id !== id));
       }}
+      onSaved={reloadNpmSection}
       onClose={() => setNpmDialog(null)} />}
   </div>;
 }

@@ -20,7 +20,7 @@ pub struct OrgInput {
     country: Option<String>,
 }
 
-pub(super) fn dns_valid(value: &str, wildcard: bool) -> bool {
+pub(crate) fn dns_valid(value: &str, wildcard: bool) -> bool {
     if value.len() > 253 {
         return false;
     }
