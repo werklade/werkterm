@@ -23,6 +23,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Certificates: requesting a Let's Encrypt certificate in Nginx Proxy Manager 2.13 and newer failed with "data/meta must NOT have additional properties"; Werkterm now sends the fields the NPM version expects (issue #57).
 - Certificates: the "Note" button toggles the folder guide also while the overview is empty, instead of moving it (issue #62).
 
+### Fixed
+
+- MobaXterm import: Telnet sessions are imported as Telnet sessions (host, port, user; port 23 when missing), and SSH sessions with a custom icon or with a space after `=` (as `MobaXterm.ini` writes them) are no longer skipped. The session type is read from the type code instead of the icon. Serial and browser sessions are skipped with a clear message, other types (RDP, VNC, …) name the unsupported type, and duplicates are only detected within the same session kind (issue #64).
+
 ## [1.6.0] – 2026-12-03
 
 ### Added
