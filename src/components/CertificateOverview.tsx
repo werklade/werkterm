@@ -392,7 +392,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       ? current.map(item => item.id === connection.id ? connection : item)
       : [...current, connection]);
 
-  const [collapsed, setCollapsed] = useToolDraft<string[]>("overview.collapsed", []);
+  const [collapsed, setCollapsed, resetCollapsed] = useToolDraft<string[]>("overview.collapsed", []);
   const collapsedGroups = useMemo(() => new Set(collapsed), [collapsed]);
   const [copied, setCopied] = useState(false);
   const [status, setStatus] = useState("");
@@ -436,7 +436,8 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   // A new folder drops everything of the old one; answers of requests still in flight are ignored from now on.
   const lastFolder = useRef(folder);
   useEffect(() => {
-    if (lastFolder.current !== folder) setCollapsed([]);
+    // A folder change (possibly from main's settings) is no user edit of the draft.
+    if (lastFolder.current !== folder) resetCollapsed([]);
     lastFolder.current = folder;
     guard.invalidate(); setList(null); setLoading(false); setError(""); setMoving(null); setNewProject(false);
     archiveRequested.current = false;

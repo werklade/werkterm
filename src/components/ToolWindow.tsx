@@ -53,6 +53,9 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
   // Current draft outside render, and whether main's draft was applied (false while showing the fallback).
   const draftRef = useRef<ReturnType<typeof createToolDraft>>(undefined);
   const acknowledged = useRef(false);
+  // Any user interaction in the window. Only blocks replacing the fallback; dock still follows `edited`.
+  const touched = useRef(false);
+  const touch = () => { touched.current = true; };
   const setDraft = (instance: ReturnType<typeof createToolDraft>) => {
     draftRef.current = instance;
     // A new key remounts the tool body, so its fields seed from the new draft.
@@ -87,10 +90,11 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
         if (message.kind === "draft") {
           receivedDraft = true;
           clearTimeout(fallback);
-          // Main keeps the transfer until "draft-applied". A late draft replaces an unedited fallback;
-          // after the user edited it, "draft-ignored" leaves the transfer to dock or close.
+          // Main keeps the transfer until "draft-applied". A late draft replaces only an untouched fallback:
+          // the remount would drop state outside the draft (passwords, results, dialogs, running work).
+          // Otherwise "draft-ignored" leaves the transfer to dock or close.
           const current = draftRef.current;
-          if (acknowledged.current || current?.edited) {
+          if (acknowledged.current || (current && (current.edited || touched.current))) {
             if (message.draft) void sendToolMessage({ kind: "draft-ignored" }).catch(reportError);
           } else {
             acknowledged.current = true;
@@ -193,7 +197,8 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
     await invoke("tool_tunnel_start", { id: tunnel.id, allowPublic: publicBinding });
   };
 
-  return <main className="tool-window" inert={closing || docking}>
+  return <main className="tool-window" inert={closing || docking}
+    onInputCapture={touch} onChangeCapture={touch} onPointerDownCapture={touch} onKeyDownCapture={touch}>
     <ModalScope.Provider value={!closing && !docking}>
       {draft ? <ToolDraftProvider key={draft.key} instance={draft.instance}>
         {tool === "certificates" ? <CertificateTool relocate={relocate} requestKey={request?.key} source={request?.source}
