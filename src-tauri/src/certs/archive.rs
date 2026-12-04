@@ -937,6 +937,25 @@ mod tests {
         assert_eq!(layout.requests, vec![(temp.path().join("live"), None)]);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn deletes_an_archived_root_request_with_owner_only_acls() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let base_str = base.to_str().unwrap();
+        let live = base.join("example.test-2026-12-04");
+        fs::create_dir_all(&live).unwrap();
+        super::super::secure::restrict_to_user(&live, true).unwrap();
+        fs::write(live.join("request.csr"), b"csr").unwrap();
+        fs::write(live.join("private.key"), b"key").unwrap();
+        super::super::secure::restrict_to_user(&live.join("private.key"), false).unwrap();
+        let archived = archive(base_str, &live).unwrap();
+        eprintln!("archived to {archived}");
+        let target = base.join(NAME).join("example.test-2026-12-04");
+        delete_archived(base_str, &target).unwrap();
+        assert!(!target.exists());
+    }
+
     #[test]
     fn deletes_requests_and_projects_and_prunes_only_empty_parents() {
         let temp = tempfile::tempdir().unwrap();
