@@ -56,6 +56,8 @@ export function updateToolSettings(
 
 type ToolMessage =
   | { kind: "ready" }
+  | { kind: "draft-applied" }
+  | { kind: "draft-ignored" }
   | { kind: "settings"; patch: ToolSettingsPatch }
   | { kind: "reload-tunnels" }
   | { kind: "dock"; draft: ToolDraft | null };
@@ -123,8 +125,17 @@ export async function listenToolMessages(
   return () => { disposed = true; unlisten(); };
 }
 
-export function sendToTool(target: ToolLabel, message: MainMessage, generation?: string) {
-  return invoke<void>("tool_window_send", { target, message, ...(generation === undefined ? {} : { generation }) });
+/** Every message names the window generation it is meant for, so a newer window never receives it. */
+export function sendToTool(target: ToolLabel, message: MainMessage, generation: string) {
+  return invoke<void>("tool_window_send", { target, message, generation });
+}
+
+// Errors of tool_window_send (src-tauri/src/tool_windows.rs) when the target window no longer exists.
+const goneErrors = ["Tool window is closed", "Tool window has changed"];
+/** True when a send failed only because its window was closed or replaced in the meantime. */
+export function isToolWindowGone(reason: unknown) {
+  const text = typeof reason === "string" ? reason : reason instanceof Error ? reason.message : "";
+  return goneErrors.includes(text);
 }
 
 export function listenMainMessages(receive: (message: MainMessage) => void) {

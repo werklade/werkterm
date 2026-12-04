@@ -217,7 +217,7 @@ pub fn tool_window_send(
     window: WebviewWindow,
     state: tauri::State<'_, ToolWindows>,
     target: String,
-    generation: Option<String>,
+    generation: String,
     message: Value,
 ) -> Result<(), String> {
     if !allows_command(window.label(), "tool_window_send") {
@@ -226,7 +226,7 @@ pub fn tool_window_send(
     if !allows_command(&target, "tool_window_subscribe") {
         return Err("Expected tool window".into());
     }
-    state.send(&target, generation.as_deref(), message)
+    state.send(&target, Some(&generation), message)
 }
 
 #[tauri::command]
@@ -273,7 +273,8 @@ pub fn tool_window_message(
 
 fn validate_tool_message(source: &str, message: &Value, closing: bool) -> Result<(), String> {
     match (source, message.get("kind").and_then(Value::as_str)) {
-        (_, Some("ready")) | ("tool-tunnels", Some("reload-tunnels")) => {}
+        (_, Some("ready" | "draft-applied" | "draft-ignored"))
+        | ("tool-tunnels", Some("reload-tunnels")) => {}
         (_, Some("dock")) | ("tool-certificates", Some("settings")) => {
             if closing {
                 return Err("Windows are closing".into());
@@ -666,6 +667,12 @@ mod tests {
         assert!(validate_tool_message("tool-ascii", &dock, true).is_err());
         assert!(validate_tool_message("tool-ascii", &ready, true).is_ok());
         assert!(validate_tool_message("tool-ascii", &closed, false).is_err());
+        for kind in ["draft-applied", "draft-ignored"] {
+            let ack = serde_json::json!({ "kind": kind });
+            for tool in TOOLS {
+                assert!(validate_tool_message(&format!("tool-{tool}"), &ack, true).is_ok());
+            }
+        }
         assert!(validate_tool_message("tool-ascii", &oversized, false).is_err());
         let reload = serde_json::json!({ "kind": "reload-tunnels" });
         assert!(validate_tool_message("tool-tunnels", &reload, false).is_ok());

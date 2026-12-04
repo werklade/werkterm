@@ -49,11 +49,13 @@ vi.mock("@tauri-apps/api/core", () => ({
   Channel: class { constructor(public onmessage: (message: unknown) => void) {} },
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+const mainWindow = vi.hoisted(() => ({ destroyed: 0 }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
     label: "main",
     onCloseRequested: async () => () => undefined,
     setTitle: async () => undefined,
+    destroy: async () => { mainWindow.destroyed++; },
   }),
 }));
 
@@ -154,7 +156,9 @@ function fakeBackend(tool: ToolName = "ascii") {
       case "tool_window_pull": return queued.splice(0);
       case "tool_window_message": backend.fromWindow(payload.message); return;
       case "tool_window_send":
-        if (backend.window === null || (payload.generation !== undefined && payload.generation !== backend.window)) throw new Error("Tool window is closed");
+        // Same rejections as ToolWindows::send in tool_windows.rs.
+        if (backend.window === null) throw "Tool window is closed";
+        if (payload.generation !== backend.window) throw "Tool window has changed";
         if (backend.sendFails(payload.message)) throw new Error("Send failed");
         sent.push(payload.message);
         backend.receive?.(payload.message);
@@ -238,6 +242,7 @@ it("loads a draft before mounting the detached tool and returns edits to a new t
   ]));
   expect(backend.window).toMatch(/^transfer-/);
   expect(find(main.render(), ToolDraftProvider)).toBeUndefined();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("tool_window_message", { message: { kind: "draft-applied" } }));
 
   const detached = find(standalone.render(), ToolDraftProvider)!;
   expect(renderToStaticMarkup(detached)).toContain('value="space"');
@@ -319,11 +324,105 @@ it("ignores a late closed message of an older window", async () => {
   expect(find(main.render(), ToolDraftProvider)).toBeUndefined();
   backend.fromWindow({ kind: "ready" });
   await vi.waitFor(() => expect(backend.sent).toContainEqual({ kind: "draft", draft: asciiDraft("space") }));
-  // Delivered: closing the window now must not bring the tab back.
+  // Applied: closing the window now must not bring the tab back.
+  backend.fromWindow({ kind: "draft-applied" });
   backend.closeWindow();
   await settle();
   await settle();
   expect(find(main.render(), ToolDraftProvider)).toBeUndefined();
+});
+
+it("keeps the transfer until the window applied the draft", async () => {
+  const backend = fakeBackend();
+  const { main, detach } = await openAsciiTab();
+  detach();
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)).toBeUndefined());
+  backend.fromWindow({ kind: "ready" });
+  await vi.waitFor(() => expect(draftSends()).toBe(1));
+  // An acknowledgement of an older window does not count.
+  backend.fromWindow({ kind: "draft-applied" }, "transfer-older");
+  // The window rendered through its fallback and ignored the late draft.
+  backend.fromWindow({ kind: "draft-ignored" });
+  await settle();
+  backend.closeWindow();
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)?.props.instance.initial).toEqual({ query: "space" }));
+});
+
+it("docks a fallback-rendered window with the fields typed there while its transfer is pending", async () => {
+  const backend = fakeBackend();
+  const { main, detach } = await openAsciiTab();
+  detach();
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)).toBeUndefined());
+  backend.fromWindow({ kind: "dock", draft: asciiDraft("typed in window") });
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)?.props.instance.initial).toEqual({ query: "typed in window" }));
+  // The transfer is gone: the "closed" of the docked window adds nothing.
+  const docked = find(main.render(), ToolDraftProvider)!.props.instance;
+  await settle();
+  await settle();
+  expect(find(main.render(), ToolDraftProvider)!.props.instance).toBe(docked);
+  expect(invoke).toHaveBeenCalledWith("dock_tool_window", { tool: "ascii" });
+
+  // Without a usable window draft the pending transfer draft is used.
+  find(main.render(), ToolDraftProvider)!.props.instance.register("query", () => "from tab");
+  detach();
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)).toBeUndefined());
+  backend.fromWindow({ kind: "dock", draft: null });
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)?.props.instance.initial).toEqual({ query: "from tab" }));
+});
+
+it("sends snapshot and pending draft again on a repeated ready", async () => {
+  const backend = fakeBackend();
+  const { main, detach } = await openAsciiTab();
+  detach();
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)).toBeUndefined());
+  backend.fromWindow({ kind: "ready" });
+  await vi.waitFor(() => expect(draftSends()).toBe(1));
+  backend.fromWindow({ kind: "ready" });
+  await vi.waitFor(() => expect(draftSends()).toBe(2));
+  expect(backend.sent.filter(message => message.kind === "snapshot")).toHaveLength(2);
+  expect(backend.sent.filter(message => message.kind === "draft")).toEqual([
+    { kind: "draft", draft: asciiDraft("space") }, { kind: "draft", draft: asciiDraft("space") },
+  ]);
+  backend.fromWindow({ kind: "draft-applied" });
+  backend.fromWindow({ kind: "ready" });
+  await vi.waitFor(() => expect(draftSends()).toBe(3));
+  expect(backend.sent[backend.sent.length - 1]).toEqual({ kind: "draft", draft: null });
+});
+
+it("restores a pending transfer instead of opening the tool twice when its window is gone", async () => {
+  const backend = fakeBackend();
+  const { main, detach } = await openAsciiTab();
+  detach();
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)).toBeUndefined());
+  // Destroyed, but its "closed" is not processed yet.
+  const generation = backend.window!;
+  backend.window = null;
+  backend.open.mockClear();
+  find(main.render(), MenuBar)!.props.onAction("ascii");
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)?.props.instance.initial).toEqual({ query: "space" }));
+  expect(backend.open.mock.calls.map(([args]) => args.create)).toEqual([false]);
+  const tab = find(main.render(), ToolDraftProvider)!.props.instance;
+  backend.fromWindow({ kind: "closed" }, generation);
+  await settle();
+  await settle();
+  expect(find(main.render(), ToolDraftProvider)!.props.instance).toBe(tab);
+});
+
+it("closes the app when a tool window is already gone", async () => {
+  const backend = fakeBackend();
+  mainWindow.destroyed = 0;
+  const { main, detach } = await openAsciiTab();
+  detach();
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)).toBeUndefined());
+  backend.fromWindow({ kind: "ready" });
+  await vi.waitFor(() => expect(draftSends()).toBe(1));
+  backend.fromWindow({ kind: "draft-applied" });
+  await settle();
+  // Destroyed, but its "closed" is not processed yet: the "closing" broadcast fails for it.
+  backend.window = null;
+  find(main.render(), MenuBar)!.props.onAction("quit");
+  await vi.waitFor(() => expect(mainWindow.destroyed).toBe(1));
+  expect(renderToStaticMarkup(main.render())).not.toContain("Tool window is closed");
 });
 
 it("keeps pending drafts when closing the app is cancelled", async () => {
@@ -347,7 +446,8 @@ it("renders with an empty draft after the draft timeout and ignores a late draft
   backend.window = "plain";
   const standalone = mountWindow("ascii");
   await vi.advanceTimersByTimeAsync(0);
-  const readies = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === "tool_window_message").length;
+  const readies = () => vi.mocked(invoke).mock.calls.filter(([command, args]) =>
+    command === "tool_window_message" && (args as { message: Message }).message.kind === "ready").length;
   expect(readies()).toBe(1);
   await vi.advanceTimersByTimeAsync(1000);
   expect(readies()).toBe(2);
@@ -360,6 +460,9 @@ it("renders with an empty draft after the draft timeout and ignores a late draft
   backend.receive!({ kind: "draft", draft: asciiDraft("late") });
   expect(find(standalone.render(), ToolDraftProvider)!.props.instance).toBe(provider.props.instance);
   expect(renderToStaticMarkup(standalone.render())).not.toContain('value="late"');
+  // Main keeps the transfer: the ignored draft is not acknowledged as applied.
+  expect(invoke).toHaveBeenCalledWith("tool_window_message", { message: { kind: "draft-ignored" } });
+  expect(invoke).not.toHaveBeenCalledWith("tool_window_message", { message: { kind: "draft-applied" } });
 });
 
 it("rejects unknown and inherited tool IDs", () => {

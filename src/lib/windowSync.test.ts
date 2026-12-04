@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { listenMainMessages, listenToolMessages, rollbackToolSettings, sendToTool, sendToolMessage, toolSettingsPatch, toolSnapshotFor, updateToolSettings } from "./windowSync";
+import { isToolWindowGone, listenMainMessages, listenToolMessages, rollbackToolSettings, sendToTool, sendToolMessage, toolSettingsPatch, toolSnapshotFor, updateToolSettings } from "./windowSync";
 import { getDesign } from "./designs";
 import { defaultSettings } from "./settings";
 import type { NpmConnection } from "./npm";
@@ -29,14 +29,18 @@ it("delivers main messages through the subscribing window's IPC channel", async 
     (args as { channel: { onmessage: (message: unknown) => void } }).channel.onmessage(message);
   }
   expect(receive.mock.calls).toEqual(messages.map(message => [message]));
-  await sendToTool("tool-certificates", { kind: "closing" });
-  expect(invoke).toHaveBeenLastCalledWith("tool_window_send", {
-    target: "tool-certificates", message: { kind: "closing" },
-  });
   await sendToTool("tool-certificates", { kind: "closing" }, "transfer-1");
   expect(invoke).toHaveBeenLastCalledWith("tool_window_send", {
     target: "tool-certificates", message: { kind: "closing" }, generation: "transfer-1",
   });
+});
+
+it("recognizes only closed or replaced tool windows as gone", () => {
+  expect(isToolWindowGone("Tool window is closed")).toBe(true);
+  expect(isToolWindowGone(new Error("Tool window has changed"))).toBe(true);
+  expect(isToolWindowGone("Tool window is not subscribed")).toBe(false);
+  expect(isToolWindowGone("Channel closed")).toBe(false);
+  expect(isToolWindowGone(undefined)).toBe(false);
 });
 
 it("pulls queued tool messages on payload-free notifications and serializes overlapping pulls", async () => {
