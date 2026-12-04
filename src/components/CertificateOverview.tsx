@@ -386,7 +386,8 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
-  const [guide, setGuide] = useState(false);
+  // null: follow the default (open while the overview is empty); a click overrides it.
+  const [guide, setGuide] = useState<boolean | null>(null);
   const [exporting, setExporting] = useState<StoreEntry | null>(null);
 
   const load = async (includeArchive = archiveOpen || archiveRequested.current) => {
@@ -538,6 +539,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   const model = buildOverview(entries, view, query, now, list?.projects ?? []);
   // Only empty projects, shown as sections: those sections say it, an extra "nothing found" text would contradict them.
   const showEmpty = entries.length === 0 && !(view.group === "project" && (list?.projects.length ?? 0) > 0);
+  const guideOpen = guide ?? (!!list && showEmpty && !error);
   return <div className="cert-section">
     <div className="cert-row"><button type="button" onClick={() => setNpmDialog({ id: null })}>{t("npm.connections.open")}</button></div>
     {folder ? <>
@@ -545,13 +547,13 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
         <span className="cert-muted cert-source">{t("cert.overview.folder", { path: folder })}</span>
         <button type="button" className="cert-small-button" onClick={() => void changeFolder()}>{t("cert.overview.change")}</button>
         <button type="button" className="cert-small-button" disabled={loading} onClick={() => void load()}>{t("app.refresh")}</button>
-        <button type="button" className="cert-small-button" aria-expanded={guide} aria-controls="cert-overview-guide" onClick={() => setGuide(value => !value)}>{t("cert.overview.guide")}</button>
+        <button type="button" className="cert-small-button" aria-expanded={guideOpen} aria-controls="cert-overview-guide" onClick={() => setGuide(!guideOpen)}>{t("cert.overview.guide")}</button>
       </div>
-      {guide && <CertGuide id="cert-overview-guide" />}
+      {guideOpen && <CertGuide id="cert-overview-guide" />}
       {loading && <p role="status" className="cert-muted">{t("app.loading")}</p>}
       {error && <p className="cert-notice cert-notice-bad" role="alert">{error}</p>}
       {list?.truncated && <p className="cert-notice cert-notice-warn" role="status">{t("cert.overview.truncated")}</p>}
-      {list && showEmpty && !error && <><p className="cert-muted">{t("cert.overview.empty")}</p>{!guide && <CertGuide />}</>}
+      {list && showEmpty && !error && <p className="cert-muted">{t("cert.overview.empty")}</p>}
       {list && <>
         <OverviewToolbar view={view} query={query} copied={copied} copyDisabled={model.visible.length === 0} projectFormOpen={newProject}
           archiveOpen={archiveOpen} onToggleArchive={() => {
