@@ -76,16 +76,17 @@ const schema: Record<ToolName, Record<string, FieldReader>> = {
   },
 };
 
-function fits(draft: unknown) {
+function draftFits(draft: ToolDraft): boolean | null {
   try {
     return new TextEncoder().encode(JSON.stringify(draft)).length <= 64 * 1024;
-  } catch {
-    return false;
+  } catch (error) {
+    if (import.meta.env.DEV) console.error("Could not serialize tool draft", error);
+    return null;
   }
 }
 
-export function normalizeToolDraft(tool: ToolName, draft: unknown): ToolDraft | null {
-  if (!isRecord(draft) || draft.version !== 1 || draft.tool !== tool || !isRecord(draft.fields) || !fits(draft)) return null;
+function projectToolDraft(tool: ToolName, draft: unknown): ToolDraft | null {
+  if (!isRecord(draft) || draft.version !== 1 || draft.tool !== tool || !isRecord(draft.fields)) return null;
   const fields: DraftFields = {};
   for (const [key, read] of Object.entries(schema[tool])) {
     if (!Object.prototype.hasOwnProperty.call(draft.fields, key)) continue;
@@ -93,6 +94,11 @@ export function normalizeToolDraft(tool: ToolName, draft: unknown): ToolDraft | 
     if (value !== undefined) fields[key] = value;
   }
   return { version: 1, tool, fields };
+}
+
+export function normalizeToolDraft(tool: ToolName, draft: unknown): ToolDraft | null {
+  const projected = projectToolDraft(tool, draft);
+  return projected && draftFits(projected) ? projected : null;
 }
 
 interface ToolDraftState {
@@ -125,8 +131,20 @@ export function createToolDraft(initial: DraftFields = {}) {
   };
 }
 
+export class ToolDraftTooLarge extends Error {
+  constructor() {
+    super("TOOL_DRAFT_TOO_LARGE");
+  }
+}
+
 export function collectToolDraft(tool: ToolName, instance: ReturnType<typeof createToolDraft> | undefined) {
-  return instance ? normalizeToolDraft(tool, { version: 1, tool, fields: instance.collect() }) : null;
+  if (!instance) return null;
+  const draft = { version: 1, tool, fields: instance.collect() };
+  const projected = projectToolDraft(tool, draft);
+  if (!projected) return null;
+  const fits = draftFits(projected);
+  if (fits === false) throw new ToolDraftTooLarge();
+  return fits ? projected : null;
 }
 
 export function ToolDraftProvider({ instance, children }: { instance: ToolDraftState; children: ReactNode }) {

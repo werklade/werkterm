@@ -1,4 +1,4 @@
-import { collectToolDraft, createToolDraft, normalizeToolDraft, ToolDraftProvider } from "../lib/toolDraft";
+import { collectToolDraft, createToolDraft, normalizeToolDraft, ToolDraftProvider, type ToolDraft } from "../lib/toolDraft";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -150,11 +150,17 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
     destination: "tab" as const,
     run: () => {
       if (closingRef.current || pendingDock.current) return;
-      pendingDock.current = true;
-      setDocking(true);
       // An untouched fallback has nothing of its own; null lets main use the pending transfer draft.
       const current = draftRef.current;
-      const own = acknowledged.current || current?.edited ? collectToolDraft(tool, current) : null;
+      let own: ToolDraft | null;
+      try {
+        own = acknowledged.current || current?.edited ? collectToolDraft(tool, current) : null;
+      } catch (reason) {
+        reportError(reason);
+        return;
+      }
+      pendingDock.current = true;
+      setDocking(true);
       void sendToolMessage({ kind: "dock", draft: own }).catch(reason => {
         pendingDock.current = false;
         setDocking(false);

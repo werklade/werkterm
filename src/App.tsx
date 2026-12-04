@@ -1,4 +1,4 @@
-import { collectToolDraft, normalizeToolDraft, ToolDraftProvider, type ToolDraft } from "./lib/toolDraft";
+import { collectToolDraft, normalizeToolDraft, ToolDraftProvider, ToolDraftTooLarge, type ToolDraft } from "./lib/toolDraft";
 import { forgetToolTab, getOrOpenToolTab, isToolName, openToolInPreferredLocation, type ToolName, type ToolTab } from "./lib/toolTabs";
 import { isToolWindowGone, listenToolMessages, sendToTool, toolLabel, toolSettingsPatch, toolSnapshotFor, type ToolLabel, type ToolNotification } from "./lib/windowSync";
 import { activateIconSet, reloadIconSet } from "./lib/iconSets";
@@ -585,7 +585,17 @@ export default function App() {
     });
     // The tab stays until a new window exists. Its "ready" queues behind this operation, so the draft is registered first.
     if (!created || openTools.current.get(tool)?.id !== tab.id || closeCommitted.current) return;
-    pendingDrafts.current.set(tool, { generation, draft: collectToolDraft(tool, tab.draft), source, failures: 0 });
+    try {
+      pendingDrafts.current.set(tool, { generation, draft: collectToolDraft(tool, tab.draft), source, failures: 0 });
+    } catch (reason) {
+      if (!(reason instanceof ToolDraftTooLarge)) throw reason;
+      try {
+        await invoke("abort_tool_transfer", { tool, generation });
+      } catch (rollbackError) {
+        if (!isToolWindowGone(rollbackError)) throw rollbackError;
+      }
+      throw reason;
+    }
     removeTab(tab.id);
   });
   const restoreTransfer = (tool: ToolName, generation: string) => {
@@ -640,7 +650,11 @@ export default function App() {
             if (wasSynced && !gone && !syncedTools.current.has(source)) syncedTools.current.set(source, generation);
             // The first failure waits for the window's second "ready"; after that the tool returns as a tab.
             if (transfer && ++transfer.failures >= 2 && pendingDrafts.current.get(tool) === transfer) {
-              await invoke("dock_tool_window", { tool });
+              try {
+                await invoke("dock_tool_window", { tool, generation });
+              } catch (dockError) {
+                if (!isToolWindowGone(dockError)) throw dockError;
+              }
               restoreTransfer(tool, generation);
             }
             // A closed or replaced window is no error for the user; its "closed" message follows.
@@ -676,15 +690,16 @@ export default function App() {
         runToolOperation(tool, async () => {
           try {
             if (windowClosing.current) throw new Error(t("app.error.windowClosing"));
+            const request = await invoke<CertSource | null>("dock_tool_window", { tool, generation });
             const transfer = pendingDrafts.current.get(tool);
             const pending = transfer?.generation === generation ? transfer : undefined;
             // The window's own fields win: it may have rendered without the transfer draft and been edited.
             const draft = normalizeToolDraft(tool, message.draft) ?? pending?.draft ?? null;
-            const request = await invoke<CertSource | null>("dock_tool_window", { tool });
             if (pending) pendingDrafts.current.delete(tool);
             if (syncedTools.current.get(source) === generation) syncedTools.current.delete(source);
             if (!closeCommitted.current) showToolTab(tool, pending?.source ?? request, draft);
           } catch (reason) {
+            if (isToolWindowGone(reason)) return;
             void sendToTool(source, { kind: "dock-failed", error: errorText(reason) }, generation).catch(() => undefined);
             throw reason;
           }

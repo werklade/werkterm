@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { KEY_CHOICES } from "./certs";
-import { collectToolDraft, createToolDraft, normalizeToolDraft, seedToolDraft } from "./toolDraft";
+import { collectToolDraft, createToolDraft, normalizeToolDraft, seedToolDraft, ToolDraftTooLarge } from "./toolDraft";
 
 it("seeds matching types and honors custom validation", () => {
   const initial = { query: "", extended: "yes", bits: 2048, editing: null };
@@ -74,16 +74,34 @@ it("restores an incomplete tunnel editor with public bind approval cleared", () 
   expect(normalizeToolDraft("tunnels", { ...draft, fields: { editing: { ...editing, bind_port: "0" } } })?.fields).toEqual({});
 });
 
-it("drops the entire envelope above 64 KiB of UTF-8 JSON", () => {
+it("rejects collection above 64 KiB of UTF-8 JSON", () => {
   const instance = createToolDraft();
   const overhead = JSON.stringify({ version: 1, tool: "ascii", fields: { query: "" } }).length;
   let query = "x".repeat(64 * 1024 - overhead);
   instance.register("query", () => query);
+  const discarded = { huge: "x".repeat(64 * 1024), bigint: 1n };
+  instance.register("unknown", () => discarded);
   expect(collectToolDraft("ascii", instance)?.fields.query).toBe(query);
+  expect(normalizeToolDraft("ascii", { version: 1, tool: "ascii", fields: instance.collect() })?.fields).toEqual({ query });
   query += "x";
-  expect(collectToolDraft("ascii", instance)).toBeNull();
+  expect(() => collectToolDraft("ascii", instance)).toThrow(ToolDraftTooLarge);
   query = "é".repeat(32 * 1024);
-  expect(collectToolDraft("ascii", instance)).toBeNull();
+  expect(() => collectToolDraft("ascii", instance)).toThrow(ToolDraftTooLarge);
+});
+
+it("reports a serialization failure separately from an oversized draft", () => {
+  const instance = createToolDraft();
+  const names = Object.assign(["example.com"], {
+    toJSON() { throw new Error("Serialization failed"); },
+  });
+  instance.register("request.extraNames", () => names);
+  const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    expect(collectToolDraft("certificates", instance)).toBeNull();
+    expect(error).toHaveBeenCalledWith("Could not serialize tool draft", expect.any(Error));
+  } finally {
+    error.mockRestore();
+  }
 });
 
 it("excludes secret fields, including extra properties of allowlisted objects", () => {

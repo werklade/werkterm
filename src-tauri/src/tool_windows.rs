@@ -17,6 +17,143 @@ use tauri::{
 const TOOL_MESSAGE_EVENT: &str = "werkterm-tool-message";
 const TOOLS: [&str; 5] = ["ascii", "keygen", "certificates", "ports", "tunnels"];
 
+#[cfg(any(
+    target_os = "linux",
+    target_os = "dragonfly",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd"
+))]
+mod profiles {
+    use std::{
+        fs::{self, File, TryLockError},
+        io,
+        path::{Path, PathBuf},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    const LOCK_FILE: &str = "instance.lock";
+
+    pub(super) struct Instance {
+        pub(super) directory: PathBuf,
+        _lock: File,
+    }
+
+    pub(super) fn initialize(cache: &Path) -> io::Result<Instance> {
+        let root = profile_root(cache)?;
+        fs::create_dir_all(&root)?;
+        // Serialize startup so cleanup cannot see a new directory before its lock is held.
+        let startup_lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join("startup.lock"))?;
+        startup_lock.lock()?;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let directory = root.join(format!("{}-{nanos}", std::process::id()));
+        fs::create_dir(&directory)?;
+        let lock = File::create_new(directory.join(LOCK_FILE))?;
+        lock.try_lock()?;
+        if let Err(error) = cleanup(cache, &directory) {
+            eprintln!("Could not clean tool window web profiles: {error}");
+        }
+        Ok(Instance {
+            directory,
+            _lock: lock,
+        })
+    }
+
+    fn profile_root(cache: &Path) -> io::Result<PathBuf> {
+        if !cache.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Tool window cache path must be absolute",
+            ));
+        }
+        Ok(cache.join("tool-webviews"))
+    }
+
+    fn cleanup(cache: &Path, own_directory: &Path) -> io::Result<()> {
+        for entry in fs::read_dir(profile_root(cache)?)? {
+            // One unreadable or busy entry must not keep the other stale profiles on disk.
+            if let Err(error) = entry.and_then(|entry| remove_stale(&entry.path(), own_directory)) {
+                eprintln!("Could not clean a tool window web profile: {error}");
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_stale(directory: &Path, own_directory: &Path) -> io::Result<()> {
+        if directory == own_directory || !fs::symlink_metadata(directory)?.is_dir() {
+            return Ok(());
+        }
+        let lock = match File::options()
+            .read(true)
+            .write(true)
+            .open(directory.join(LOCK_FILE))
+        {
+            Ok(lock) => {
+                match lock.try_lock() {
+                    Ok(()) => {}
+                    Err(TryLockError::WouldBlock) => return Ok(()),
+                    Err(TryLockError::Error(error)) => return Err(error),
+                }
+                Some(lock)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        fs::remove_dir_all(directory)?;
+        drop(lock);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn cleanup_preserves_active_and_own_profiles() {
+            let cache = tempfile::Builder::new()
+                .prefix("werkterm-tool-cache-")
+                .tempdir()
+                .unwrap();
+            let root = profile_root(cache.path()).unwrap();
+            let own = root.join("own");
+            let active = root.join("active");
+            let stale = root.join("stale");
+            let legacy = root.join("tool-ascii");
+            for path in [&own, &active, &stale, &legacy] {
+                fs::create_dir_all(path).unwrap();
+            }
+            let lock = File::create_new(active.join(LOCK_FILE)).unwrap();
+            lock.try_lock().unwrap();
+            File::create_new(stale.join(LOCK_FILE)).unwrap();
+
+            cleanup(cache.path(), &own).unwrap();
+            assert!(active.is_dir());
+            assert!(own.is_dir());
+            assert!(!stale.exists());
+            assert!(!legacy.exists());
+
+            drop(lock);
+            cleanup(cache.path(), &own).unwrap();
+            assert!(!active.exists());
+        }
+
+        #[test]
+        fn cleanup_refuses_relative_cache() {
+            let error = cleanup(Path::new("relative"), Path::new("own")).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
+    }
+}
+
 fn tool_location(tool: &str) -> Result<(String, WebviewUrl), String> {
     if !TOOLS.contains(&tool) {
         return Err("Unknown tool".into());
@@ -28,12 +165,34 @@ fn tool_location(tool: &str) -> Result<(String, WebviewUrl), String> {
 }
 
 /// Generation of the window that owns a label, and its IPC channel once it subscribed.
-type ToolSubscription = (String, Option<Channel<Value>>);
+struct ToolSubscription {
+    generation: String,
+    channel: Option<Channel<Value>>,
+    aborting_transfer: bool,
+}
+
+impl ToolSubscription {
+    fn new(generation: String) -> Self {
+        Self {
+            generation,
+            channel: None,
+            aborting_transfer: false,
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct ToolWindows {
     pub(crate) closing: AtomicBool,
     channels: Mutex<HashMap<String, ToolSubscription>>,
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    ))]
+    profile: std::sync::OnceLock<profiles::Instance>,
     next_generation: AtomicU64,
     messages: Mutex<VecDeque<ToolNotification>>,
     certificate_source: Mutex<Option<CertificateRequest>>,
@@ -168,14 +327,77 @@ pub fn restrict(
     }
 }
 
+fn tool_subscription<'a>(
+    channels: &'a HashMap<String, ToolSubscription>,
+    label: &str,
+    generation: Option<&str>,
+) -> Result<&'a ToolSubscription, String> {
+    let subscription = channels.get(label).ok_or("Tool window is closed")?;
+    if generation.is_some_and(|generation| generation != subscription.generation) {
+        return Err("Tool window has changed".into());
+    }
+    Ok(subscription)
+}
+
 impl ToolWindows {
-    fn send(&self, target: &str, generation: Option<&str>, message: Value) -> Result<(), String> {
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    ))]
+    pub(crate) fn initialize_profile(&self, app: &AppHandle) -> Result<&std::path::Path, String> {
+        // A failed start (full cache, missing rights) is retried on the next open instead of
+        // disabling tool windows for the whole session.
+        if let Some(instance) = self.profile.get() {
+            return Ok(instance.directory.as_path());
+        }
+        let instance = app
+            .path()
+            .app_cache_dir()
+            .map_err(std::io::Error::other)
+            .and_then(|cache| profiles::initialize(&cache))
+            .map_err(|error| format!("Could not initialize tool window web profile: {error}"))?;
+        Ok(self.profile.get_or_init(|| instance).directory.as_path())
+    }
+
+    fn dock_target<T>(
+        &self,
+        label: &str,
+        generation: &str,
+        find_window: impl FnOnce() -> Option<T>,
+    ) -> Result<T, String> {
+        self.check_generation(label, generation)?;
+        let window = find_window().ok_or("Tool window is closed")?;
+        self.check_generation(label, generation)?;
+        Ok(window)
+    }
+
+    fn check_generation(&self, label: &str, generation: &str) -> Result<(), String> {
         let channels = self.channels.lock().map_err(|error| error.to_string())?;
-        let (current, channel) = channels.get(target).ok_or("Tool window is closed")?;
-        if generation.is_some_and(|generation| generation != current) {
+        tool_subscription(&channels, label, Some(generation)).map(|_| ())
+    }
+
+    fn set_aborting_transfer(
+        &self,
+        label: &str,
+        generation: &str,
+        aborting: bool,
+    ) -> Result<(), String> {
+        let mut channels = self.channels.lock().map_err(|error| error.to_string())?;
+        let subscription = channels.get_mut(label).ok_or("Tool window is closed")?;
+        if subscription.generation != generation {
             return Err("Tool window has changed".into());
         }
-        channel
+        subscription.aborting_transfer = aborting;
+        Ok(())
+    }
+
+    fn send(&self, target: &str, generation: Option<&str>, message: Value) -> Result<(), String> {
+        let channels = self.channels.lock().map_err(|error| error.to_string())?;
+        tool_subscription(&channels, target, generation)?
+            .channel
             .as_ref()
             .ok_or("Tool window is not subscribed")?
             .send(message)
@@ -207,8 +429,8 @@ pub fn tool_window_subscribe(
             .map_err(|error| error.to_string())?;
     }
     let mut channels = state.channels.lock().map_err(|error| error.to_string())?;
-    let (_, subscription) = channels.get_mut(label).ok_or("Tool window is closed")?;
-    *subscription = Some(channel);
+    let subscription = channels.get_mut(label).ok_or("Tool window is closed")?;
+    subscription.channel = Some(channel);
     Ok(())
 }
 
@@ -255,7 +477,7 @@ pub fn tool_window_message(
     let state = app.state::<ToolWindows>();
     validate_tool_message(source, &message, state.closing.load(Ordering::Acquire))?;
     let channels = state.channels.lock().map_err(|error| error.to_string())?;
-    let (generation, _) = channels.get(source).ok_or("Tool window is closed")?;
+    let generation = &tool_subscription(&channels, source, None)?.generation;
     let mut messages = state.messages.lock().map_err(|error| error.to_string())?;
     if messages.len() >= 256 {
         return Err("Tool message queue is full".into());
@@ -458,7 +680,7 @@ pub async fn open_tool_window(
             .channels
             .lock()
             .map_err(|error| error.to_string())?
-            .insert(label.clone(), (generation.clone(), None));
+            .insert(label.clone(), ToolSubscription::new(generation.clone()));
         let builder = WebviewWindowBuilder::new(&app, &label, url)
             .title("Werkterm")
             .theme(main.theme().ok())
@@ -468,7 +690,7 @@ pub async fn open_tool_window(
         // Tool windows keep their web storage apart from the main window. WebKitGTK ties the app's
         // custom protocol to the web context and Tauri registers it once per context, so an
         // incognito (ephemeral) context could not load the page ("The URL can't be shown").
-        // There, each tool window gets its own data directory and with it its own context.
+        // There, each tool window gets a data directory in this process's locked profile.
         #[cfg(any(
             target_os = "linux",
             target_os = "dragonfly",
@@ -476,8 +698,8 @@ pub async fn open_tool_window(
             target_os = "netbsd",
             target_os = "openbsd"
         ))]
-        let builder = match app.path().app_cache_dir() {
-            Ok(cache) => builder.data_directory(cache.join("tool-webviews").join(&label)),
+        let builder = match state.initialize_profile(&app) {
+            Ok(directory) => builder.data_directory(directory.join(&label)),
             Err(error) => {
                 remove_tool_subscription(&state, &label, &generation);
                 return Err(error.to_string());
@@ -550,9 +772,15 @@ pub async fn open_tool_window(
 }
 
 #[tauri::command]
-pub async fn dock_tool_window(app: AppHandle, tool: String) -> Result<Option<Value>, String> {
+pub async fn dock_tool_window(
+    app: AppHandle,
+    tool: String,
+    generation: String,
+) -> Result<Option<Value>, String> {
     let (label, _) = tool_location(&tool)?;
-    if app.state::<ToolWindows>().closing.load(Ordering::Acquire) {
+    let state = app.state::<ToolWindows>();
+    let window = state.dock_target(&label, &generation, || app.get_webview_window(&label))?;
+    if state.closing.load(Ordering::Acquire) {
         return Err("Windows are closing".into());
     }
     let main = app
@@ -568,27 +796,68 @@ pub async fn dock_tool_window(app: AppHandle, tool: String) -> Result<Option<Val
     } else {
         None
     };
-    if let Some(window) = app.get_webview_window(&label) {
-        let (send, receive) = tokio::sync::oneshot::channel();
-        let send = Mutex::new(Some(send));
-        window.on_window_event(move |event| {
-            if matches!(event, WindowEvent::Destroyed)
-                && let Ok(mut send) = send.lock()
-                && let Some(send) = send.take()
-            {
-                let _ = send.send(());
-            }
-        });
-        if app.get_webview_window(&label).is_some() {
-            window.destroy().map_err(|error| error.to_string())?;
-            tokio::time::timeout(std::time::Duration::from_secs(3), receive)
-                .await
-                .map_err(|_| "Tool window did not close")?
-                .map_err(|_| "Tool window did not close")?;
-        }
-    }
+    destroy_transfer_window(&state, &window, &label, &generation, false).await?;
     let _ = focus(&main);
     Ok(source)
+}
+
+#[tauri::command]
+pub async fn abort_tool_transfer(
+    app: AppHandle,
+    tool: String,
+    generation: String,
+) -> Result<(), String> {
+    let (label, _) = tool_location(&tool)?;
+    let state = app.state::<ToolWindows>();
+    let window = state.dock_target(&label, &generation, || app.get_webview_window(&label))?;
+    destroy_transfer_window(&state, &window, &label, &generation, true).await
+}
+
+async fn destroy_transfer_window(
+    state: &ToolWindows,
+    window: &WebviewWindow,
+    label: &str,
+    generation: &str,
+    aborting: bool,
+) -> Result<(), String> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let send = Mutex::new(Some(send));
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Destroyed)
+            && let Ok(mut send) = send.lock()
+            && let Some(send) = send.take()
+        {
+            let _ = send.send(());
+        }
+    });
+    let check_window = || {
+        state.check_generation(label, generation).map_err(|error| {
+            if error == "Tool window has changed" {
+                "Tool window is closed".into()
+            } else {
+                error
+            }
+        })
+    };
+    check_window()?;
+    if aborting {
+        state.set_aborting_transfer(label, generation, true)?;
+    }
+    if let Err(error) = window.destroy() {
+        if aborting {
+            let _ = state.set_aborting_transfer(label, generation, false);
+        }
+        check_window()?;
+        return Err(error.to_string());
+    }
+    if !matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(3), receive).await,
+        Ok(Ok(()))
+    ) {
+        check_window()?;
+        return Err("Tool window did not close".into());
+    }
+    Ok(())
 }
 
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
@@ -616,23 +885,21 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
     }
 }
 
-fn remove_tool_subscription(state: &ToolWindows, label: &str, generation: &str) -> bool {
-    let Ok(mut channels) = state.channels.lock() else {
-        return false;
-    };
-    if channels
-        .get(label)
-        .is_some_and(|(current, _)| current == generation)
-    {
-        channels.remove(label);
-        return true;
-    }
-    false
+fn remove_tool_subscription(
+    state: &ToolWindows,
+    label: &str,
+    generation: &str,
+) -> Option<ToolSubscription> {
+    let mut channels = state.channels.lock().ok()?;
+    tool_subscription(&channels, label, Some(generation)).ok()?;
+    channels.remove(label)
 }
 
 fn tool_destroyed(app: &AppHandle, label: &str, tool: &str, generation: &str) {
     let state = app.state::<ToolWindows>();
-    if remove_tool_subscription(&state, label, generation) {
+    if remove_tool_subscription(&state, label, generation)
+        .is_some_and(|subscription| !subscription.aborting_transfer)
+    {
         save_bounds(app, tool);
         if tool == "keygen" {
             app.state::<Arc<crate::keygen::KeygenState>>().clear();
@@ -707,11 +974,10 @@ mod tests {
     #[test]
     fn binds_messages_and_cleanup_to_the_window_generation() {
         let state = ToolWindows::default();
-        state
-            .channels
-            .lock()
-            .unwrap()
-            .insert("tool-ascii".into(), ("transfer-new".into(), None));
+        state.channels.lock().unwrap().insert(
+            "tool-ascii".into(),
+            ToolSubscription::new("transfer-new".into()),
+        );
         let message = serde_json::json!({ "kind": "closing" });
         assert_eq!(
             state.send("tool-ascii", Some("transfer-old"), message.clone()),
@@ -726,18 +992,56 @@ mod tests {
             Err("Tool window is closed".into())
         );
         // A late cleanup of an older window must not remove the newer one.
-        assert!(!remove_tool_subscription(
-            &state,
-            "tool-ascii",
-            "transfer-old"
-        ));
+        assert!(remove_tool_subscription(&state, "tool-ascii", "transfer-old").is_none());
         assert!(state.channels.lock().unwrap().contains_key("tool-ascii"));
-        assert!(remove_tool_subscription(
-            &state,
-            "tool-ascii",
-            "transfer-new"
-        ));
+        assert!(
+            !remove_tool_subscription(&state, "tool-ascii", "transfer-new")
+                .unwrap()
+                .aborting_transfer
+        );
         assert!(state.channels.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_dock_from_an_old_generation_without_touching_the_current_window() {
+        let state = ToolWindows::default();
+        let label = "tool-ascii";
+        state
+            .channels
+            .lock()
+            .unwrap()
+            .insert(label.into(), ToolSubscription::new("transfer-new".into()));
+        let result = state.dock_target::<()>(label, "transfer-old", || {
+            panic!("a stale dock must not acquire the current window")
+        });
+        assert_eq!(result, Err("Tool window has changed".into()));
+        assert_eq!(
+            state.dock_target(label, "transfer-new", || Some("current window")),
+            Ok("current window")
+        );
+        assert_eq!(
+            state.dock_target::<()>(label, "transfer-new", || None),
+            Err("Tool window is closed".into())
+        );
+    }
+
+    #[test]
+    fn marks_only_the_matching_generation_as_aborted() {
+        let state = ToolWindows::default();
+        let label = "tool-keygen";
+        state
+            .channels
+            .lock()
+            .unwrap()
+            .insert(label.into(), ToolSubscription::new("current".into()));
+        assert!(state.set_aborting_transfer(label, "old", true).is_err());
+        assert!(!state.channels.lock().unwrap()[label].aborting_transfer);
+        state.set_aborting_transfer(label, "current", true).unwrap();
+        assert!(
+            remove_tool_subscription(&state, label, "current")
+                .unwrap()
+                .aborting_transfer
+        );
     }
 
     #[test]
@@ -755,6 +1059,13 @@ mod tests {
     #[test]
     fn scopes_application_commands_to_each_tool() {
         assert!(allows_command("main", "settings_save"));
+        assert!(allows_command("main", "abort_tool_transfer"));
+        for tool in TOOLS {
+            assert!(!allows_command(
+                &format!("tool-{tool}"),
+                "abort_tool_transfer"
+            ));
+        }
         assert!(!allows_command("main", "tool_window_message"));
         assert!(!allows_command("main", "tool_window_subscribe"));
         assert!(allows_command("main", "tool_window_send"));

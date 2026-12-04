@@ -1,3 +1,4 @@
+import type { createToolDraft } from "../lib/toolDraft";
 import { afterEach, expect, it, vi, type Mock } from "vitest";
 import { Children, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -163,7 +164,10 @@ function fakeBackend(tool: ToolName = "ascii") {
         sent.push(payload.message);
         backend.receive?.(payload.message);
         return;
+      case "abort_tool_transfer":
       case "dock_tool_window":
+        if (backend.window === null) throw "Tool window is closed";
+        if (payload.generation !== backend.window) throw "Tool window has changed";
         if (backend.dockFails) throw new Error("Dock failed");
         backend.closeWindow();
         return null;
@@ -175,14 +179,14 @@ function fakeBackend(tool: ToolName = "ascii") {
   return backend;
 }
 
-async function openAsciiTab() {
+async function openAsciiTab(query = () => "space") {
   const main = harness(App);
   main.render();
   main.mount();
   find(main.render(), MenuBar)!.props.onAction("ascii");
   await vi.waitFor(() => expect(find(main.render(), ToolDialog)).toBeTruthy());
   const tab = find(main.render(), ToolDraftProvider)!;
-  tab.props.instance.register("query", () => "space");
+  tab.props.instance.register("query", query);
   const detach = () => find(tab.props.children, ToolDialog)!.props.relocate!.run();
   return { main, tab, detach };
 }
@@ -283,23 +287,142 @@ it("keeps the tab and its draft when the window fails to open or already exists"
   expect(backend.window).toBe("plain");
 });
 
+it("keeps oversized input in the tab without opening a window", async () => {
+  const backend = fakeBackend();
+  const oversized = "x".repeat(64 * 1024);
+  const { main, tab, detach } = await openAsciiTab(() => oversized);
+  backend.open.mockClear();
+  detach();
+
+  await vi.waitFor(() => expect(renderToStaticMarkup(main.render())).toContain("Eingaben zu groß"));
+  expect(backend.open).not.toHaveBeenCalled();
+  const instance = find(main.render(), ToolDraftProvider)!.props.instance;
+  expect(instance).toBe(tab.props.instance);
+  expect((instance as ReturnType<typeof createToolDraft>).collect().query).toBe(oversized);
+});
+
+it("keeps the tab when input exceeds the limit while its window opens", async () => {
+  const backend = fakeBackend();
+  let query = "space";
+  const { main, tab, detach } = await openAsciiTab(() => query);
+  let finishOpening!: () => void;
+  backend.open.mockImplementationOnce(async ({ transferId }) => {
+    backend.window = transferId!;
+    await new Promise<void>(resolve => { finishOpening = resolve; });
+    return true;
+  });
+  detach();
+  await vi.waitFor(() => expect(finishOpening).toBeDefined());
+  query = "x".repeat(64 * 1024);
+  finishOpening();
+
+  await vi.waitFor(() => expect(renderToStaticMarkup(main.render())).toContain("Eingaben zu groß"));
+  expect(invoke).toHaveBeenCalledWith("abort_tool_transfer", {
+    tool: "ascii", generation: expect.stringMatching(/^transfer-/),
+  });
+  expect(invoke).not.toHaveBeenCalledWith("dock_tool_window", expect.anything());
+  expect(backend.window).toBeNull();
+  const instance = find(main.render(), ToolDraftProvider)!.props.instance;
+  expect(instance).toBe(tab.props.instance);
+  expect((instance as ReturnType<typeof createToolDraft>).collect().query).toBe(query);
+});
+
+it("keeps oversized input in the standalone window and allows a retry", async () => {
+  const backend = fakeBackend();
+  backend.window = "plain";
+  const standalone = mountWindow("ascii");
+  await vi.waitFor(() => expect(backend.receive).toBeDefined());
+  backend.receive!({ kind: "draft", draft: null });
+  const oversized = "x".repeat(64 * 1024);
+  let query = oversized;
+  const draft = find(standalone.render(), ToolDraftProvider)!;
+  draft.props.instance.register("query", () => query);
+  const dock = find(draft.props.children, ToolDialog)!.props.relocate!.run;
+  dock();
+
+  expect(renderToStaticMarkup(standalone.render())).toContain("Eingaben zu groß");
+  expect(invoke).not.toHaveBeenCalledWith("tool_window_message", {
+    message: expect.objectContaining({ kind: "dock" }),
+  });
+  expect(backend.window).toBe("plain");
+  expect((standalone.render() as ReactElement<{ inert: boolean }>).props.inert).toBe(false);
+  const instance = find(standalone.render(), ToolDraftProvider)!.props.instance;
+  expect(instance).toBe(draft.props.instance);
+  expect((instance as ReturnType<typeof createToolDraft>).collect().query).toBe(oversized);
+
+  query = "space";
+  dock();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("tool_window_message", {
+    message: { kind: "dock", draft: asciiDraft(query) },
+  }));
+});
+
+it("ignores a queued dock from a destroyed generation after reopening", async () => {
+  const backend = fakeBackend();
+  const { main, detach } = await openAsciiTab();
+  detach();
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)).toBeUndefined());
+  const oldGeneration = backend.window!;
+  backend.closeWindow();
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)).toBeDefined());
+  find(main.render(), ToolDraftProvider)!.props.instance.register("query", () => "new draft");
+  detach();
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)).toBeUndefined());
+  const newGeneration = backend.window;
+  expect(newGeneration).toBeTruthy();
+  expect(newGeneration).not.toBe(oldGeneration);
+
+  backend.fromWindow({ kind: "dock", draft: asciiDraft("obsolete") }, oldGeneration);
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("dock_tool_window", {
+    tool: "ascii", generation: oldGeneration,
+  }));
+  await settle();
+  expect(backend.window).toBe(newGeneration);
+  expect(find(main.render(), ToolDraftProvider)).toBeUndefined();
+  expect(invoke).not.toHaveBeenCalledWith("tool_window_send", expect.objectContaining({
+    message: expect.objectContaining({ kind: "dock-failed" }),
+  }));
+
+  backend.fromWindow({ kind: "dock", draft: null });
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)?.props.instance.initial).toEqual({ query: "new draft" }));
+});
+
 it("retries a failed draft delivery once and then returns the tool as a tab", async () => {
   const backend = fakeBackend();
   backend.sendFails = message => message.kind === "draft";
   const { main, detach } = await openAsciiTab();
   detach();
   await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)).toBeUndefined());
+  const generation = backend.window;
   backend.fromWindow({ kind: "ready" });
   await vi.waitFor(() => expect(draftSends()).toBe(1));
   await settle();
   expect(find(main.render(), ToolDraftProvider)).toBeUndefined();
-  expect(invoke).not.toHaveBeenCalledWith("dock_tool_window", { tool: "ascii" });
+  expect(invoke).not.toHaveBeenCalledWith("dock_tool_window", expect.anything());
 
   backend.fromWindow({ kind: "ready" });
   await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)?.props.instance.initial).toEqual({ query: "space" }));
   expect(draftSends()).toBe(2);
-  expect(invoke).toHaveBeenCalledWith("dock_tool_window", { tool: "ascii" });
+  expect(invoke).toHaveBeenCalledWith("dock_tool_window", { tool: "ascii", generation });
   expect(backend.window).toBeNull();
+});
+
+it("quietly restores the draft when the retry finds the window already closed", async () => {
+  const backend = fakeBackend();
+  backend.sendFails = message => message.kind === "draft";
+  const { main, detach } = await openAsciiTab();
+  detach();
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)).toBeUndefined());
+  const generation = backend.window!;
+  backend.fromWindow({ kind: "ready" });
+  await vi.waitFor(() => expect(draftSends()).toBe(1));
+
+  // The retry was queued before the window closed, and the closed message has yet to arrive.
+  backend.window = null;
+  backend.fromWindow({ kind: "ready" }, generation);
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)?.props.instance.initial).toEqual({ query: "space" }));
+  expect(invoke).toHaveBeenCalledWith("dock_tool_window", { tool: "ascii", generation });
+  expect(renderToStaticMarkup(main.render())).not.toContain("Tool window is closed");
 });
 
 it("restores the tab when the window closes before the draft arrived", async () => {
@@ -353,6 +476,7 @@ it("docks a fallback-rendered window with the fields typed there while its trans
   const { main, detach } = await openAsciiTab();
   detach();
   await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)).toBeUndefined());
+  const generation = backend.window;
   backend.fromWindow({ kind: "dock", draft: asciiDraft("typed in window") });
   await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)?.props.instance.initial).toEqual({ query: "typed in window" }));
   // The transfer is gone: the "closed" of the docked window adds nothing.
@@ -360,7 +484,7 @@ it("docks a fallback-rendered window with the fields typed there while its trans
   await settle();
   await settle();
   expect(find(main.render(), ToolDraftProvider)!.props.instance).toBe(docked);
-  expect(invoke).toHaveBeenCalledWith("dock_tool_window", { tool: "ascii" });
+  expect(invoke).toHaveBeenCalledWith("dock_tool_window", { tool: "ascii", generation });
 
   // Without a usable window draft the pending transfer draft is used.
   find(main.render(), ToolDraftProvider)!.props.instance.register("query", () => "from tab");

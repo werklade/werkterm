@@ -242,6 +242,7 @@
   "tool.copyValue": "Copy value",
   "tool.openWindow": "Open in its own window",
   "tool.openTab": "Open as tab",
+  "error.TOOL_DRAFT_TOO_LARGE": "Tool could not be moved: inputs are too large",
   "tool.unknown": "Unknown tool",
   "tool.copied": "Copied.",
   "ascii.search.label": "Search ASCII",

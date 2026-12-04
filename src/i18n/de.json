@@ -242,6 +242,7 @@
   "tool.copyValue": "Wert kopieren",
   "tool.openWindow": "In eigenem Fenster öffnen",
   "tool.openTab": "Als Tab öffnen",
+  "error.TOOL_DRAFT_TOO_LARGE": "Werkzeug nicht verschoben: Eingaben zu groß",
   "tool.unknown": "Unbekanntes Werkzeug",
   "tool.copied": "Kopiert.",
   "ascii.search.label": "ASCII suchen",

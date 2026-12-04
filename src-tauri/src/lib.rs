@@ -75,6 +75,22 @@ pub fn run() {
         .manage(certs::watch::CertState::default())
         .manage(Arc::new(editor::EditorDocs::default()))
         .setup(|app| {
+            #[cfg(any(
+                target_os = "linux",
+                target_os = "dragonfly",
+                target_os = "freebsd",
+                target_os = "netbsd",
+                target_os = "openbsd"
+            ))]
+            {
+                use tauri::Manager;
+                if let Err(error) = app
+                    .state::<tool_windows::ToolWindows>()
+                    .initialize_profile(app.handle())
+                {
+                    eprintln!("{error}");
+                }
+            }
             // Dragging out is optional: without a staging folder the commands report an error.
             let _ = drag_out::init_cache(app.handle());
             editor::init_cache(app.handle()).map_err(std::io::Error::other)?;
@@ -104,6 +120,7 @@ pub fn run() {
             tool_windows::tool_window_pull,
             tunnels::set_tool_windows_closing,
             tool_windows::dock_tool_window,
+            tool_windows::abort_tool_transfer,
             npm::npm_fetch,
             npm::npm_upload_certificate,
             npm::npm_create_letsencrypt,
