@@ -812,9 +812,12 @@ mod tests {
             .arg(&junction)
             .arg(&live)
             .output();
-        if !output.is_ok_and(|output| output.status.success()) {
-            return;
-        }
+        // mklink /J needs no administrator rights: a failure is a test failure, not a skip.
+        assert!(
+            output.is_ok_and(|output| output.status.success()),
+            "mklink /J failed"
+        );
+        set_readonly(&archived, true);
         let base = base.to_str().unwrap();
         assert!(delete_archived(base, &junction).is_err());
         assert_eq!(json(remove_info(base, &archived).unwrap())["requests"], 1);

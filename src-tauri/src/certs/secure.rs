@@ -208,36 +208,46 @@ pub(super) mod win {
         if (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        if info.FileAttributes & FILE_ATTRIBUTE_READONLY != 0 {
-            let attributes = info.FileAttributes & !FILE_ATTRIBUTE_READONLY;
+        let original = info.FileAttributes;
+        let set_attributes = |attributes: u32| {
             let info = FILE_BASIC_INFO {
-                FileAttributes: if attributes == 0 {
-                    FILE_ATTRIBUTE_NORMAL
-                } else {
-                    attributes
-                },
+                FileAttributes: attributes,
                 ..Default::default()
             };
             // SAFETY: this updates attributes on the entry opened without following links.
-            if unsafe {
+            unsafe {
                 SetFileInformationByHandle(
                     file.as_raw_handle(),
                     FileBasicInfo,
                     (&info as *const FILE_BASIC_INFO).cast(),
                     size,
                 )
-            } == 0
-            {
+            }
+        };
+        let cleared = original & FILE_ATTRIBUTE_READONLY != 0;
+        if cleared {
+            let attributes = original & !FILE_ATTRIBUTE_READONLY;
+            let attributes = if attributes == 0 {
+                FILE_ATTRIBUTE_NORMAL
+            } else {
+                attributes
+            };
+            if set_attributes(attributes) == 0 {
                 return Err(io::Error::last_os_error());
             }
         }
-        drop(file);
-        // RemoveDirectoryW and DeleteFileW remove links themselves.
-        if directory {
+        // RemoveDirectoryW and DeleteFileW remove links themselves. The handle shares delete
+        // access, so it stays open to restore read-only if the removal fails (e.g. not empty).
+        let result = if directory {
             fs::remove_dir(path)
         } else {
             fs::remove_file(path)
+        };
+        if result.is_err() && cleared {
+            set_attributes(original);
         }
+        drop(file);
+        result
     }
 
     /// NUL-terminated wide path for Win32 calls without the MAX_PATH limit: made absolute
@@ -519,6 +529,31 @@ pub(super) mod tests {
         fs::set_permissions(&path, permissions).unwrap();
         win::delete_entry_legacy(&path, false).unwrap();
         assert!(!path.exists());
+
+        let empty = temp.path().join("empty");
+        let full = temp.path().join("full");
+        for dir in [&empty, &full] {
+            fs::create_dir(dir).unwrap();
+        }
+        fs::write(full.join("keep.txt"), b"keep").unwrap();
+        for dir in [&empty, &full] {
+            let mut permissions = fs::metadata(dir).unwrap().permissions();
+            permissions.set_readonly(true);
+            fs::set_permissions(dir, permissions).unwrap();
+        }
+        win::delete_entry_legacy(&empty, true).unwrap();
+        assert!(!empty.exists());
+        let error = win::delete_entry_legacy(&full, true).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(145)); // ERROR_DIR_NOT_EMPTY
+        assert!(full.join("keep.txt").exists());
+        let mut permissions = fs::metadata(&full).unwrap().permissions();
+        assert!(
+            permissions.readonly(),
+            "read-only must be restored after a failed removal"
+        );
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&full, permissions).unwrap();
     }
 
     #[test]
