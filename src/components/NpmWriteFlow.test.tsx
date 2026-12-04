@@ -2,7 +2,7 @@ import { Children, isValidElement, type ReactElement, type ReactNode } from "rea
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultOverviewView } from "../lib/certProject";
 import { listStore, type StoreEntry } from "../lib/certs";
-import { writeNpmCertificate, type NpmConnection, type NpmSnapshot } from "../lib/npm";
+import { writeNpmCertificate, type NpmConnection, type NpmSnapshot, type NpmWriteResult } from "../lib/npm";
 import { CertificateOverview, EntryCard, OverviewResults } from "./CertificateOverview";
 import { NpmConnections } from "./NpmConnections";
 import { NpmSection } from "./NpmSection";
@@ -14,9 +14,10 @@ vi.mock("react", async importOriginal => ({
   ...await importOriginal<typeof import("react")>(),
   useState: (initial: unknown) => {
     const index = hooks.index++;
-    if (!(index in hooks.slots)) hooks.slots[index] = typeof initial === "function" ? initial() : initial;
-    return [hooks.slots[index], (next: unknown) => {
-      hooks.slots[index] = typeof next === "function" ? next(hooks.slots[index]) : next;
+    const slots = hooks.slots;
+    if (!(index in slots)) slots[index] = typeof initial === "function" ? initial() : initial;
+    return [slots[index], (next: unknown) => {
+      slots[index] = typeof next === "function" ? next(slots[index]) : next;
     }];
   },
   useRef: (initial: unknown) => {
@@ -77,7 +78,9 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-function uploadForm(onWrite: Parameters<typeof NpmWriteDialog>[0]["onWrite"]) {
+type DialogProps = Parameters<typeof NpmWriteDialog>[0];
+
+function uploadForm(onWrite: DialogProps["onWrite"], props: Partial<DialogProps> = {}) {
   class Input {
     constructor(public value: string) {}
     focus = vi.fn();
@@ -93,9 +96,17 @@ function uploadForm(onWrite: Parameters<typeof NpmWriteDialog>[0]["onWrite"]) {
   });
   const onClose = vi.fn();
   const onConnectionError = vi.fn();
-  const view = () => render(() => NpmWriteDialog({
-    action, targets: [{ connection, snapshot }], onWrite, onClose, onConnectionError, onDetachedError: noop,
-  }));
+  const dialogSlots: unknown[] = [];
+  const view = () => {
+    const overviewSlots = hooks.slots;
+    hooks.slots = dialogSlots;
+    try {
+      return render(() => NpmWriteDialog({
+        action, targets: [{ connection, snapshot }], onWrite, onClose, onConnectionError,
+        onUncertain: noop, onDetachedError: noop, ...props,
+      }));
+    } finally { hooks.slots = overviewSlots; }
+  };
   const submit = () => {
     const form = find(view(), element => element.type === "form")!;
     (form.props.onSubmit as (event: unknown) => void)({
@@ -177,8 +188,8 @@ it("omits upload from the local card when the only loaded connection is read-onl
 it.each(["unchanged", "changed", "removed"])("preserves the other snapshot when the written connection is %s", async state => {
   const otherSnapshot = { ...snapshot, fetchedAt: 2 };
   const updated = { ...snapshot, fetchedAt: 3 };
-  let finish!: (value: NpmSnapshot) => void;
-  const pending = new Promise<NpmSnapshot>(resolve => { finish = resolve; });
+  let finish!: (value: NpmWriteResult) => void;
+  const pending = new Promise<NpmWriteResult>(resolve => { finish = resolve; });
   vi.mocked(writeNpmCertificate).mockReturnValue(pending);
   setSnapshot(connection, snapshot);
   setSnapshot(other, otherSnapshot);
@@ -194,8 +205,40 @@ it.each(["unchanged", "changed", "removed"])("preserves the other snapshot when 
   const current = state === "removed" ? [other]
     : [{ ...connection, host: state === "changed" ? "changed.test" : connection.host }, other];
   overview(current);
-  finish(updated);
+  finish({ snapshot: updated, refreshError: null });
   await writing;
   expect(section(overview(current), other).props.snapshot).toBe(otherSnapshot);
   expect(section(overview(), connection).props.snapshot).toBe(state === "unchanged" ? updated : undefined);
+});
+
+it.each(["refresh failed", "write uncertain"])("closes and reloads the section when the %s", async outcome => {
+  const write = vi.mocked(writeNpmCertificate);
+  if (outcome === "refresh failed") write.mockResolvedValue({ snapshot: null, refreshError: "NPM_UNREACHABLE" });
+  else write.mockRejectedValue("NPM_WRITE_UNCERTAIN");
+
+  setSnapshot(connection, snapshot);
+  setSnapshot(other, snapshot);
+  const initial = section(overview(), connection);
+  (initial.props.onAction as (action: NpmDialogAction) => void)(action);
+  const dialog = find(overview(), element => element.type === NpmWriteDialog)!;
+  const props = dialog.props as unknown as DialogProps;
+  const form = uploadForm(props.onWrite, props);
+  form.submit();
+
+  await vi.waitFor(() => expect(find(overview(), element => element.type === NpmWriteDialog)).toBeUndefined());
+  const tree = overview();
+  const reloading = section(tree, connection);
+  expect(reloading.key).not.toBe(initial.key);
+  expect(reloading.props.snapshot).toBeUndefined();
+  expect(section(tree, other).props.snapshot).toBe(snapshot);
+  const success = find(tree, element => element.props.className === "cert-notice cert-notice-good");
+  if (outcome === "refresh failed") {
+    expect(success?.props.children).toBeTruthy();
+    expect(reloading.props.notice).toBeUndefined();
+  } else {
+    expect(success).toBeUndefined();
+    expect(reloading.props.notice).toBe("Unklar, ob NPM den Eintrag angelegt hat. Liste neu laden und prüfen.");
+    form.submit();
+  }
+  expect(write).toHaveBeenCalledOnce();
 });

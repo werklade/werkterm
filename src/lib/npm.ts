@@ -144,9 +144,14 @@ const npmArgs = (connection: NpmConnection, onPrompt: Channel<SshPrompt>, storeB
 export const npmFetch = (...args: Parameters<typeof npmArgs>) =>
   invoke<NpmSnapshot>("npm_fetch", npmArgs(...args));
 
+export interface NpmWriteResult {
+  snapshot: NpmSnapshot | null;
+  refreshError: string | null;
+}
+
 const npmWrite = <Input>(command: string) =>
   (connection: NpmConnection, onPrompt: Channel<SshPrompt>, input: Input, storeBaseDir?: string, twoFactorCode?: string) =>
-    invoke<NpmSnapshot>(command, { ...npmArgs(connection, onPrompt, storeBaseDir, twoFactorCode), input });
+    invoke<NpmWriteResult>(command, { ...npmArgs(connection, onPrompt, storeBaseDir, twoFactorCode), input });
 
 export const npmUploadCertificate = npmWrite<NpmUploadInput>("npm_upload_certificate");
 export const npmCreateLetsEncrypt = npmWrite<NpmLetsEncryptInput>("npm_create_letsencrypt");
@@ -166,13 +171,14 @@ export function npmState(cert: Pick<NpmCertificate, "expiresOn">, now: number) {
 type NpmError =
   | { kind: "untrusted"; sha256: string; reason: string }
   | { kind: "changed"; sha256: string }
-  | { kind: "twoFactor" | "passwordMissing" | "authFailed" | "other" };
+  | { kind: "twoFactor" | "passwordMissing" | "authFailed" | "writeUncertain" | "other" };
 
 export function npmErrorKind(error: unknown): NpmError {
   const parsed = parseBackendError(error);
   if (!parsed) return { kind: "other" };
   const { code, args } = parsed;
   if (code === "NPM_2FA_REQUIRED" || code === "NPM_2FA_FAILED") return { kind: "twoFactor" };
+  if (code === "NPM_WRITE_UNCERTAIN") return { kind: "writeUncertain" };
   if (code === "NPM_AUTH_FAILED") return { kind: "authFailed" };
   if (code === "NPM_PASSWORD_MISSING") return { kind: "passwordMissing" };
   if (args.sha256 && validPin(args.sha256)) {

@@ -206,12 +206,31 @@ pub(super) struct Client<'a> {
 
 impl Client<'_> {
     async fn request(&self, call: &Call, token: Option<&Token>) -> Result<Response, String> {
-        tokio::time::timeout(call.timeout.duration(), self.exchange(call, token))
-            .await
-            .map_err(transport::unreachable)?
+        self.request_tracked(call, token, &mut false).await
     }
 
-    async fn exchange(&self, call: &Call, token: Option<&Token>) -> Result<Response, String> {
+    async fn request_tracked(
+        &self,
+        call: &Call,
+        token: Option<&Token>,
+        dispatched: &mut bool,
+    ) -> Result<Response, String> {
+        let response = tokio::time::timeout(
+            call.timeout.duration(),
+            self.exchange(call, token, dispatched),
+        )
+        .await
+        .map_err(transport::unreachable)??;
+        *dispatched = false;
+        Ok(response)
+    }
+
+    async fn exchange(
+        &self,
+        call: &Call,
+        token: Option<&Token>,
+        dispatched: &mut bool,
+    ) -> Result<Response, String> {
         let mut request = Request::builder()
             .method(&call.method)
             .uri(&call.path)
@@ -242,6 +261,7 @@ impl Client<'_> {
         let _driver = AbortOnDrop(tokio::spawn(async move {
             let _ = driver.await;
         }));
+        *dispatched = true;
         let response = sender.send_request(request).await.map_err(http_error)?;
         let (parts, mut incoming) = response.into_parts();
         let size_hint = incoming.size_hint();
@@ -401,7 +421,7 @@ where
         Ok(())
     }
 
-    async fn request(&mut self, call: Call) -> Result<Response, String> {
+    async fn request(&mut self, call: &Call, dispatched: &mut bool) -> Result<Response, String> {
         let first = std::mem::take(&mut self.first_request);
         if !self.token.as_ref().is_some_and(|token| {
             if first {
@@ -412,10 +432,16 @@ where
         }) {
             self.login().await?;
         }
-        let mut response = self.client.request(&call, self.token.as_ref()).await?;
+        let mut response = self
+            .client
+            .request_tracked(call, self.token.as_ref(), dispatched)
+            .await?;
         if response.status == StatusCode::UNAUTHORIZED {
             self.login().await?;
-            response = self.client.request(&call, self.token.as_ref()).await?;
+            response = self
+                .client
+                .request_tracked(call, self.token.as_ref(), dispatched)
+                .await?;
         }
         if response.status == StatusCode::UNAUTHORIZED {
             *self.token = None;
@@ -425,11 +451,46 @@ where
     }
 
     pub(super) async fn json<T: DeserializeOwned>(&mut self, call: Call) -> Result<T, String> {
-        self.request(call).await?.json(self.token.as_ref())
+        self.request(&call, &mut false)
+            .await?
+            .json(self.token.as_ref())
     }
 
     pub(super) async fn send(&mut self, call: Call) -> Result<(), String> {
-        self.request(call).await?.check(self.token.as_ref())
+        self.request(&call, &mut false)
+            .await?
+            .check(self.token.as_ref())
+    }
+
+    async fn create_response(&mut self, call: Call) -> Result<Response, String> {
+        let mut dispatched = false;
+        let result = tokio::time::timeout(
+            call.timeout.duration(),
+            self.request(&call, &mut dispatched),
+        )
+        .await
+        .map_err(transport::unreachable)
+        .and_then(|result| result);
+        result.map_err(|error| {
+            if dispatched {
+                ui_err("NPM_WRITE_UNCERTAIN").into()
+            } else {
+                error
+            }
+        })
+    }
+
+    pub(super) async fn create(&mut self, call: Call) -> Result<(), String> {
+        self.create_response(call).await?.check(self.token.as_ref())
+    }
+
+    pub(super) async fn create_json<T: DeserializeOwned>(
+        &mut self,
+        call: Call,
+    ) -> Result<T, String> {
+        let response = self.create_response(call).await?;
+        response.check(self.token.as_ref())?;
+        serde_json::from_slice(&response.body).map_err(|_| ui_err("NPM_WRITE_UNCERTAIN").into())
     }
 
     pub(super) async fn me(&mut self) -> Result<User, String> {

@@ -96,7 +96,7 @@ function NpmSectionError({ error, connection, retry, onEdit, onTrust }: {
   </div>;
 }
 
-export function NpmSectionView({ connection, state, query, onlyProblems, now, onRefresh, onRetry, onEdit, onTrust, onAction, paused }: {
+export function NpmSectionView({ connection, state, query, onlyProblems, now, onRefresh, onRetry, onEdit, onTrust, onAction, paused, notice }: {
   connection: NpmConnection;
   state: NpmLoadState;
   query: string;
@@ -108,6 +108,7 @@ export function NpmSectionView({ connection, state, query, onlyProblems, now, on
   onTrust(sha256: string): void;
   onAction?(action: NpmSectionAction): void;
   paused?: boolean;
+  notice?: string;
 }) {
   const t = useT();
   const [open, setOpen] = useState(true);
@@ -138,6 +139,7 @@ export function NpmSectionView({ connection, state, query, onlyProblems, now, on
         aria-label={t("npm.refresh", { name: connection.name })} onClick={onRefresh}>{t("app.refresh")}</button>
     </div>
     <p className="cert-muted cert-hint" role="status">{status}</p>
+    {notice && <p className="cert-notice cert-notice-warn" role="status">{notice}</p>}
     <div id={contentId} hidden={!open}>
       <div className="cert-section">
         {snapshot && !writable && <p className="cert-muted cert-hint">{t(hidden ? "npm.permissions.hiddenNote" : "npm.permissions.viewNote")}</p>}
@@ -151,7 +153,7 @@ export function NpmSectionView({ connection, state, query, onlyProblems, now, on
   </section>;
 }
 
-export function NpmSection({ connection, active, paused, folder, promptChannel, query, onlyProblems, onEdit, onUpdate, snapshot, onSnapshot, onAction }: {
+export function NpmSection({ connection, active, paused, folder, promptChannel, query, onlyProblems, onEdit, onUpdate, snapshot, onSnapshot, onAction, notice }: {
   connection: NpmConnection;
   active: boolean;
   paused: boolean;
@@ -162,6 +164,7 @@ export function NpmSection({ connection, active, paused, folder, promptChannel, 
   onEdit(): void;
   onUpdate(connection: NpmConnection): void;
   snapshot?: NpmSnapshot;
+  notice?: string;
   onSnapshot(snapshot: NpmSnapshot | null): void;
   onAction(action: NpmSectionAction): void;
 }) {
@@ -204,7 +207,7 @@ export function NpmSection({ connection, active, paused, folder, promptChannel, 
 
   return <NpmSectionView connection={connection} state={snapshot ? { kind: "data", snapshot } : state} query={query} onlyProblems={onlyProblems}
     now={Math.floor(Date.now() / 1000)} onRefresh={() => void load(connection)} onRetry={code => void load(connection, code)}
-    paused={paused} onAction={onAction} onEdit={onEdit} onTrust={sha256 => {
+    paused={paused} notice={notice} onAction={onAction} onEdit={onEdit} onTrust={sha256 => {
       const trusted = { ...connection, pinnedSha256: sha256 };
       onUpdate(trusted);
       void load(trusted);

@@ -25,6 +25,8 @@ struct Step {
     request_body: Option<Value>,
     multipart: Option<MultipartExpectation>,
     block_response: Option<tokio::sync::oneshot::Sender<()>>,
+    delay_response: Option<tokio::sync::oneshot::Receiver<()>>,
+    drop_response: bool,
 }
 
 fn step(path: &'static str, status: u16, body: Value) -> Step {
@@ -41,6 +43,8 @@ fn step(path: &'static str, status: u16, body: Value) -> Step {
         request_body: None,
         multipart: None,
         block_response: None,
+        delay_response: None,
+        drop_response: false,
     }
 }
 
@@ -209,7 +213,13 @@ async fn serve_exact(
                 }
             }
             let mut socket = socket.into_inner();
-            if let Some(started) = step.block_response {
+            if step.drop_response {
+                continue;
+            }
+            if let Some(release) = step.delay_response {
+                step.block_response.unwrap().send(()).unwrap();
+                release.await.unwrap();
+            } else if let Some(started) = step.block_response {
                 _blocked_socket = Some(socket);
                 started.send(()).unwrap();
                 continue;
@@ -259,7 +269,9 @@ async fn fetch(
     code: Option<&str>,
     store: Option<String>,
 ) -> Result<NpmSnapshot, String> {
-    run(manager, conn, code, store, write::Operation::Fetch).await
+    run(manager, conn, code, store, write::Operation::Fetch)
+        .await?
+        .into_snapshot()
 }
 
 async fn run(
@@ -268,7 +280,7 @@ async fn run(
     code: Option<&str>,
     store: Option<String>,
     operation: write::Operation,
-) -> Result<NpmSnapshot, String> {
+) -> Result<NpmWriteResult, String> {
     conn.validate()?;
     operation.validate()?;
     manager
@@ -947,7 +959,7 @@ async fn execute(
     steps: Vec<Step>,
     operation: write::Operation,
     store: Option<String>,
-) -> Result<NpmSnapshot, String> {
+) -> Result<NpmWriteResult, String> {
     let (conn, server) = serve_exact(steps, None, 0).await;
     let result = run(&NpmManager::default(), &conn, None, store, operation).await;
     finish(server).await;
@@ -990,6 +1002,8 @@ async fn snapshot_permissions_and_host_editability() {
             None,
         )
         .await
+        .unwrap()
+        .snapshot
         .unwrap();
         assert_eq!(snapshot.permissions.certificates, expected);
         if snapshot.permissions.admin {
@@ -1019,6 +1033,8 @@ async fn snapshot_permissions_and_host_editability() {
         None,
     )
     .await
+    .unwrap()
+    .snapshot
     .unwrap();
     assert_eq!(snapshot.permissions.proxy_hosts, Level::Hidden);
     assert!(snapshot.proxy_hosts.is_empty());
@@ -1035,6 +1051,8 @@ async fn snapshot_permissions_and_host_editability() {
         None,
     )
     .await
+    .unwrap()
+    .snapshot
     .unwrap();
     assert!(snapshot.truncated);
     assert_eq!(snapshot.proxy_hosts.len(), 2000);
@@ -1114,9 +1132,34 @@ async fn letsencrypt_create_renew_delete_and_assign_requests() {
         ),
     ] {
         steps.extend(refreshed("letsencrypt"));
-        let snapshot = execute(steps, operation, None).await.unwrap();
+        let snapshot = execute(steps, operation, None)
+            .await
+            .unwrap()
+            .snapshot
+            .unwrap();
         assert_eq!(snapshot.certificates[0].provider, "letsencrypt");
     }
+
+    let mut lost = create();
+    lost.drop_response = true;
+    let error = execute(
+        vec![login(LOGIN), me(), lost],
+        Operation::CreateLetsEncrypt(letsencrypt_input()),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error, "NPM_WRITE_UNCERTAIN");
+
+    let result = execute(
+        vec![login(LOGIN), me(), create(), step(VERSION, 403, json!({}))],
+        Operation::CreateLetsEncrypt(letsencrypt_input()),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(result.snapshot.is_none());
+    assert_eq!(result.refresh_error.as_deref(), Some("NPM_FORBIDDEN"));
 
     for succeeds in [true, false] {
         let mut rejected = create();
@@ -1228,7 +1271,7 @@ async fn upload_new_replace_and_rollback_on_failure_or_disconnect() {
         )
         .await;
         if succeeds {
-            assert_eq!(result.unwrap().certificates[0].id, 4);
+            assert_eq!(result.unwrap().snapshot.unwrap().certificates[0].id, 4);
         } else {
             let error = result.unwrap_err();
             assert_eq!(code_of(&error), Some("NPM_REJECTED"));
@@ -1236,50 +1279,83 @@ async fn upload_new_replace_and_rollback_on_failure_or_disconnect() {
         }
     }
 
-    let (upload_started, started) = tokio::sync::oneshot::channel();
-    let mut upload = multipart("/api/nginx/certificates/4/upload", 200, json!({}));
-    upload.block_response = Some(upload_started);
-    let (conn, server) = serve(
+    let create = || {
+        action(
+            "POST",
+            "/api/nginx/certificates",
+            Some(json!({"provider":"other","nice_name":"Custom"})),
+            201,
+            json!({"id":4}),
+        )
+    };
+    let prerequisites = || {
         vec![
             login(LOGIN),
             me(),
             multipart("/api/nginx/certificates/validate", 200, json!({})),
-            action(
-                "POST",
-                "/api/nginx/certificates",
-                Some(json!({"provider":"other","nice_name":"Custom"})),
-                201,
-                json!({"id":4}),
-            ),
-            upload,
-            action("DELETE", "/api/nginx/certificates/4", None, 200, json!({})),
-        ],
-        None,
-        0,
-    )
-    .await;
-    let manager = NpmManager::default();
-    let request = run(
-        &manager,
-        &conn,
-        None,
-        Some(base.path().to_str().unwrap().into()),
+        ]
+    };
+    let upload_new = || {
         write::Operation::Upload(upload_input(
             &folder,
             json!({"kind":"new","niceName":"Custom"}),
-        )),
-    );
-    let disconnect = async {
-        started.await.unwrap();
-        manager.disconnect(&conn.id).await;
+        ))
     };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(request, disconnect)
-    })
-    .await
-    .unwrap();
-    assert_eq!(code_of(&result.unwrap_err()), Some("NPM_DISCONNECTED"));
-    finish(server).await;
+    let store = || Some(base.path().to_str().unwrap().into());
+
+    let mut lost = create();
+    lost.drop_response = true;
+    let mut steps = prerequisites();
+    steps.push(lost);
+    let error = execute(steps, upload_new(), store()).await.unwrap_err();
+    assert_eq!(error, "NPM_WRITE_UNCERTAIN");
+
+    for disconnect_during_create in [false, true] {
+        let (request_started, started) = tokio::sync::oneshot::channel();
+        let mut steps = prerequisites();
+        let release = if disconnect_during_create {
+            let (release, delayed) = tokio::sync::oneshot::channel();
+            let mut create = create();
+            create.block_response = Some(request_started);
+            create.delay_response = Some(delayed);
+            steps.push(create);
+            Some(release)
+        } else {
+            steps.push(create());
+            let mut upload = multipart("/api/nginx/certificates/4/upload", 200, json!({}));
+            upload.block_response = Some(request_started);
+            steps.push(upload);
+            None
+        };
+        steps.push(action(
+            "DELETE",
+            "/api/nginx/certificates/4",
+            None,
+            200,
+            json!({}),
+        ));
+        let (conn, server) = serve(steps, None, 0).await;
+        let manager = NpmManager::default();
+        let mut cancel = manager.slot(&conn.id).cancel.subscribe();
+        let request = run(&manager, &conn, None, store(), upload_new());
+        let disconnect = async {
+            started.await.unwrap();
+            manager.disconnect(&conn.id).await;
+        };
+        let respond = async {
+            if let Some(release) = release {
+                drop(cancel.wait_for(|cancelled| *cancelled).await.unwrap());
+                release.send(()).unwrap();
+            }
+        };
+        let (result, (), ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(request, disconnect, respond)
+        })
+        .await
+        .unwrap();
+        assert_eq!(code_of(&result.unwrap_err()), Some("NPM_DISCONNECTED"));
+        finish(server).await;
+    }
 }
 
 #[tokio::test]

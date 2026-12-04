@@ -1084,6 +1084,7 @@
   "error.NPM_NOT_FOUND": "NPM entry not found.",
   "error.NPM_NOT_RENEWABLE": "Only Let’s Encrypt certificates can be renewed.",
   "error.NPM_NOT_REPLACEABLE": "Only custom certificates can be replaced.",
+  "error.NPM_WRITE_UNCERTAIN": "Unclear whether NPM created the entry. Reload the list and check.",
   "error.NPM_PASSWORD_MISSING": "The password for this NPM connection is missing.",
   "error.NPM_RATE_LIMITED": "Too many requests to NPM. Try again later.",
   "error.NPM_REJECTED": "NPM rejected the request. {message}",

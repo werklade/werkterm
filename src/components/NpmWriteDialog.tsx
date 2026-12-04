@@ -98,12 +98,13 @@ export function ReplaceCertificateField({ snapshot, names }: { snapshot: NpmSnap
   </label>;
 }
 
-export function NpmWriteDialog({ action, targets, onClose, onWrite, onConnectionError, onDetachedError }: {
+export function NpmWriteDialog({ action, targets, onClose, onWrite, onConnectionError, onUncertain, onDetachedError }: {
   action: NpmDialogAction;
   targets: NpmTarget[];
   onClose(): void;
   onWrite(connection: NpmConnection, action: NpmWriteInput, code?: string): Promise<void>;
   onConnectionError(id: string): void;
+  onUncertain(id: string, error: unknown): void;
   onDetachedError(error: unknown): void;
 }) {
   const t = useT();
@@ -236,14 +237,22 @@ export function NpmWriteDialog({ action, targets, onClose, onWrite, onConnection
       return;
     }
     lock.current = true;
+    let closing = false;
     setBusy(true);
     setError(null);
     try {
       if (write.kind === "upload") write.input.keyPassphrase = take("keyPassphrase") || undefined;
       await onWrite(target.connection, write, code);
+      closing = true;
       if (alive.current) onClose();
     } catch (reason) {
       const { kind } = npmErrorKind(reason);
+      if (kind === "writeUncertain") {
+        closing = true;
+        if (alive.current) onClose();
+        onUncertain(target.connection.id, reason);
+        return;
+      }
       if (kind === "untrusted" || kind === "changed" || kind === "passwordMissing" || kind === "authFailed") {
         if (alive.current) onClose();
         onConnectionError(target.connection.id);
@@ -254,8 +263,10 @@ export function NpmWriteDialog({ action, targets, onClose, onWrite, onConnection
       setNeedsCode(kind === "twoFactor");
       if (action.kind === "upload" && exportPassphraseProblem(reason)) setNeedsKey(true);
     } finally {
-      lock.current = false;
-      if (alive.current) setBusy(false);
+      if (!closing) {
+        lock.current = false;
+        if (alive.current) setBusy(false);
+      }
     }
   };
 

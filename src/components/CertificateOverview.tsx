@@ -381,6 +381,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   const [npmWriting, setNpmWriting] = useState<NpmWriteInput["kind"] | null>(null);
   const npmWriteLock = useRef(false);
   const [npmStatus, setNpmStatus] = useState<NpmWriteInput["kind"] | null>(null);
+  const [npmWriteNotice, setNpmWriteNotice] = useState<{ id: string; error: unknown } | null>(null);
   const [npmWriteError, setNpmWriteError] = useState<unknown>(null);
   const [npmDialog, setNpmDialog] = useState<{ id: string | null } | null>(null);
   const [npmRevisions, setNpmRevisions] = useState(() => new Map<string, number>());
@@ -433,7 +434,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   useEffect(() => { guard.invalidate(); setList(null); setLoading(false); setError(""); setMoving(null); setNewProject(false); setCollapsed(new Set());
     archiveRequested.current = false;
     setArchived(null); setArchiveError(""); setRemoving(null); setActionError(""); setStatus("");
-    setExporting(null); setNpmSnapshots(new Map()); setNpmAction(null); setNpmStatus(null); setNpmWriteError(null);
+    setExporting(null); setNpmSnapshots(new Map()); setNpmAction(null); setNpmStatus(null); setNpmWriteError(null); setNpmWriteNotice(null);
   }, [folder]);
   useEffect(() => { if (folder && active) void loadRef.current(); }, [folder, active]);
   useEffect(() => {
@@ -559,17 +560,19 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
     setNpmAction({ action, connectionId });
     setNpmStatus(null);
     setNpmWriteError(null);
+    setNpmWriteNotice(null);
   };
   const writeNpm = async (connection: NpmConnection, action: NpmWriteInput, code?: string) => {
     npmWriteLock.current = true;
     setNpmWriting(action.kind);
     try {
-      const snapshot = await writeNpmCertificate(connection, npmPromptChannel(), action, folder, code);
+      const { snapshot } = await writeNpmCertificate(connection, npmPromptChannel(), action, folder, code);
       if (currentFolder()) {
         const current = npmConnectionsRef.current.find(item => item.id === connection.id);
         const unchanged = current && (Object.keys(connection) as (keyof NpmConnection)[])
           .every(key => current[key] === connection[key]);
-        updateNpmSnapshot(connection.id, unchanged ? snapshot : null);
+        if (unchanged && !snapshot) reloadNpmSection(connection.id);
+        else updateNpmSnapshot(connection.id, unchanged ? snapshot : null);
         setNpmStatus(action.kind);
       }
     } finally {
@@ -667,12 +670,18 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
     {npmConnections.map(connection => <NpmSection key={`${folder}:${connection.id}:${npmRevisions.get(connection.id) ?? 0}`}
       connection={connection} active={active} paused={!!(npmDialog || npmAction || npmWriting)} folder={folder} promptChannel={npmPromptChannel}
       query={query} onlyProblems={view.onlyProblems} onEdit={() => openNpmConnections(connection.id)} onUpdate={upsertNpm}
+      notice={npmWriteNotice?.id === connection.id ? errorText(npmWriteNotice.error) : undefined}
       snapshot={npmSnapshots.get(connection.id)} onSnapshot={snapshot => updateNpmSnapshot(connection.id, snapshot)}
       onAction={action => openNpmAction(action, connection.id)} />)}
     {npmAction && <NpmWriteDialog action={npmAction.action}
       targets={npmAction.connectionId ? npmTargets.filter(item => item.connection.id === npmAction.connectionId) : npmTargets}
       onWrite={writeNpm} onClose={() => setNpmAction(null)}
       onConnectionError={id => { if (currentFolder()) reloadNpmSection(id); }}
+      onUncertain={(id, error) => {
+        if (!currentFolder()) return;
+        setNpmWriteNotice({ id, error });
+        reloadNpmSection(id);
+      }}
       onDetachedError={reason => { if (currentFolder()) setNpmWriteError(reason); }} />}
     {npmDialog && <NpmConnections connections={npmConnections} sessions={sessions} initialId={npmDialog.id}
       onUpsert={upsertNpm} onDelete={id => {

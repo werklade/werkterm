@@ -216,6 +216,22 @@ pub struct NpmSnapshot {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NpmWriteResult {
+    snapshot: Option<NpmSnapshot>,
+    refresh_error: Option<String>,
+}
+
+impl NpmWriteResult {
+    fn into_snapshot(self) -> Result<NpmSnapshot, String> {
+        self.snapshot.ok_or_else(|| {
+            self.refresh_error
+                .expect("a refresh without a snapshot has an error")
+        })
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct NpmCertificate {
     id: i64,
     nice_name: String,
@@ -350,11 +366,11 @@ impl NpmManager {
 
 struct OperationCancellation {
     signal: watch::Receiver<bool>,
-    finishing_upload: AtomicBool,
+    finishing_write: AtomicBool,
 }
 
 impl Slot {
-    async fn run(
+    async fn run<T>(
         self: &Arc<Self>,
         manager: &NpmManager,
         ssh_context: Option<(tauri::AppHandle, Channel<SshPrompt>)>,
@@ -363,12 +379,12 @@ impl Slot {
             &Client<'_>,
             &mut Option<Token>,
             &OperationCancellation,
-        ) -> Result<NpmSnapshot, String>,
-    ) -> Result<NpmSnapshot, String> {
+        ) -> Result<T, String>,
+    ) -> Result<T, String> {
         let mut cancel = self.cancel.subscribe();
         let cancellation = OperationCancellation {
             signal: cancel.clone(),
-            finishing_upload: AtomicBool::new(false),
+            finishing_write: AtomicBool::new(false),
         };
         let run = async {
             let mut state = self.state.lock().await;
@@ -432,8 +448,8 @@ impl Slot {
         tokio::select! {
             biased;
             () = async { drop(cancel.wait_for(|cancelled| *cancelled).await) } => {
-                if cancellation.finishing_upload.load(Ordering::Relaxed) {
-                    let _ = run.await;
+                if cancellation.finishing_write.load(Ordering::Relaxed) {
+                    return run.await;
                 }
                 Err(ui_err("NPM_DISCONNECTED").into())
             }
@@ -460,7 +476,8 @@ pub async fn npm_fetch(
         store_base_dir,
         write::Operation::Fetch,
     )
-    .await
+    .await?
+    .into_snapshot()
 }
 
 async fn run_command(
@@ -471,7 +488,7 @@ async fn run_command(
     two_factor_code: Option<String>,
     store_base_dir: Option<String>,
     operation: write::Operation,
-) -> Result<NpmSnapshot, String> {
+) -> Result<NpmWriteResult, String> {
     let code = two_factor_code.map(Zeroizing::new);
     connection.validate()?;
     operation.validate()?;
@@ -574,7 +591,7 @@ pub async fn npm_upload_certificate(
     two_factor_code: Option<String>,
     store_base_dir: Option<String>,
     input: UploadInput,
-) -> Result<NpmSnapshot, String> {
+) -> Result<NpmWriteResult, String> {
     run_command(
         &state,
         app,
@@ -596,7 +613,7 @@ pub async fn npm_create_letsencrypt(
     two_factor_code: Option<String>,
     store_base_dir: Option<String>,
     input: LetsEncryptInput,
-) -> Result<NpmSnapshot, String> {
+) -> Result<NpmWriteResult, String> {
     run_command(
         &state,
         app,
@@ -618,7 +635,7 @@ pub async fn npm_renew_certificate(
     two_factor_code: Option<String>,
     store_base_dir: Option<String>,
     input: CertificateInput,
-) -> Result<NpmSnapshot, String> {
+) -> Result<NpmWriteResult, String> {
     run_command(
         &state,
         app,
@@ -640,7 +657,7 @@ pub async fn npm_delete_certificate(
     two_factor_code: Option<String>,
     store_base_dir: Option<String>,
     input: CertificateInput,
-) -> Result<NpmSnapshot, String> {
+) -> Result<NpmWriteResult, String> {
     run_command(
         &state,
         app,
@@ -662,7 +679,7 @@ pub async fn npm_assign_certificate(
     two_factor_code: Option<String>,
     store_base_dir: Option<String>,
     input: AssignInput,
-) -> Result<NpmSnapshot, String> {
+) -> Result<NpmWriteResult, String> {
     run_command(
         &state,
         app,

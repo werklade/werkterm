@@ -187,7 +187,7 @@ const entry: StoreEntry = {
 };
 const renderDialog = (action: NpmDialogAction, current = snapshot) =>
   renderToStaticMarkup(<NpmWriteDialog action={action} targets={[{ connection, snapshot: current }]}
-    onClose={noop} onWrite={async () => undefined} onConnectionError={noop} onDetachedError={noop} />);
+    onClose={noop} onWrite={async () => undefined} onConnectionError={noop} onUncertain={noop} onDetachedError={noop} />);
 
 describe("NPM write dialogs", () => {
   it("lists editable hosts and disables hosts already using the certificate", () => {

@@ -1084,6 +1084,7 @@
   "error.NPM_NOT_FOUND": "Eintrag in NPM nicht gefunden.",
   "error.NPM_NOT_RENEWABLE": "Nur Let’s-Encrypt-Zertifikate lassen sich erneuern.",
   "error.NPM_NOT_REPLACEABLE": "Nur eigene Zertifikate lassen sich ersetzen.",
+  "error.NPM_WRITE_UNCERTAIN": "Unklar, ob NPM den Eintrag angelegt hat. Liste neu laden und prüfen.",
   "error.NPM_PASSWORD_MISSING": "Das Passwort für diese NPM-Verbindung fehlt.",
   "error.NPM_RATE_LIMITED": "Zu viele Anfragen an NPM. Später erneut versuchen.",
   "error.NPM_REJECTED": "NPM hat die Anfrage abgelehnt. {message}",

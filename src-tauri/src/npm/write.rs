@@ -1,5 +1,5 @@
 use super::{
-    Level, NpmSnapshot, OperationCancellation,
+    Level, NpmWriteResult, OperationCancellation,
     client::{Authenticated, CERTIFICATES, Call, Payload},
 };
 use crate::{
@@ -107,13 +107,16 @@ impl Operation {
         auth: &mut Authenticated<'_, F>,
         store: Option<String>,
         cancellation: &OperationCancellation,
-    ) -> Result<NpmSnapshot, String>
+    ) -> Result<NpmWriteResult, String>
     where
         F: Fn() -> P,
         P: Future<Output = Result<Zeroizing<String>, String>>,
     {
         if matches!(self, Self::Fetch) {
-            return auth.fetch(store).await;
+            return Ok(NpmWriteResult {
+                snapshot: Some(auth.fetch(store).await?),
+                refresh_error: None,
+            });
         }
         let user = auth.me().await?;
         let permissions = user.permissions();
@@ -125,7 +128,7 @@ impl Operation {
             Self::Fetch => unreachable!(),
             Self::Upload(input) => upload(auth, store.as_deref(), input, cancellation).await?,
             Self::CreateLetsEncrypt(input) => {
-                auth.send(create_letsencrypt_call(&input)?).await?;
+                auth.create(create_letsencrypt_call(&input)?).await?;
             }
             Self::Renew(input) => {
                 let id = input.certificate_id;
@@ -160,7 +163,24 @@ impl Operation {
                 .await?;
             }
         }
-        auth.fetch(store).await
+        // Preserve the successful write if a disconnect interrupts the refresh.
+        cancellation.finishing_write.store(true, Ordering::Relaxed);
+        let mut cancel = cancellation.signal.clone();
+        let refresh = tokio::select! {
+            biased;
+            _ = cancel.wait_for(|cancelled| *cancelled) => Err(ui_err("NPM_DISCONNECTED").into()),
+            result = auth.fetch(store) => result,
+        };
+        Ok(match refresh {
+            Ok(snapshot) => NpmWriteResult {
+                snapshot: Some(snapshot),
+                refresh_error: None,
+            },
+            Err(error) => NpmWriteResult {
+                snapshot: None,
+                refresh_error: Some(error),
+            },
+        })
     }
 }
 
@@ -267,23 +287,21 @@ where
         id: i64,
     }
 
-    let id = match target {
-        UploadTarget::New { nice_name } => {
-            let created: Created = auth
-                .json(Call::new(Method::POST, CERTIFICATES).json(&json!({
-                    "provider": "other", "nice_name": nice_name
-                }))?)
-                .await?;
-            positive_id(created.id)?;
-            created.id
-        }
+    let create = match target {
+        UploadTarget::New { nice_name } => Call::new(Method::POST, CERTIFICATES).json(&json!({
+            "provider": "other", "nice_name": nice_name
+        }))?,
         UploadTarget::Replace { certificate_id } => {
             return auth.send(upload_call(certificate_id, payload)).await;
         }
     };
 
-    // Slot::run keeps the slot locked while this upload or its rollback is pending.
-    cancellation.finishing_upload.store(true, Ordering::Relaxed);
+    // Slot::run keeps the slot locked through create, upload and any rollback.
+    cancellation.finishing_write.store(true, Ordering::Relaxed);
+    let Created { id } = auth.create_json(create).await?;
+    if id <= 0 {
+        return Err(ui_err("NPM_WRITE_UNCERTAIN").into());
+    }
     let mut cancel = cancellation.signal.clone();
     let result = tokio::select! {
         biased;
@@ -296,9 +314,6 @@ where
     if result.is_err() || disconnected {
         let _ = tokio::time::timeout(Duration::from_secs(10), auth.send(delete_call(id))).await;
     }
-    cancellation
-        .finishing_upload
-        .store(false, Ordering::Relaxed);
     if disconnected || *cancel.borrow() {
         return Err(ui_err("NPM_DISCONNECTED").into());
     }
