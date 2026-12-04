@@ -110,17 +110,26 @@ pub(super) mod win {
     }
 
     /// Deletes the opened entry, clearing read-only on legacy filesystems if needed.
-    pub(in super::super) fn delete_file(path: &Path) -> io::Result<()> {
-        use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+    pub(in super::super) fn delete_entry(path: &Path, directory: bool) -> io::Result<()> {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
         use windows_sys::Win32::Storage::FileSystem::{
             DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
-            FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX,
-            FILE_FLAG_OPEN_REPARSE_POINT, FileDispositionInfoEx, SetFileInformationByHandle,
+            FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_READ_ATTRIBUTES,
+            FILE_WRITE_ATTRIBUTES, FileDispositionInfoEx, SetFileInformationByHandle,
         };
-        let file = OpenOptions::new()
-            .access_mode(DELETE)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
+        // IGNORE_READONLY_ATTRIBUTE also needs FILE_WRITE_ATTRIBUTES on the handle (MS-FSA).
+        let file = open_delete_entry(
+            path,
+            directory,
+            DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+        )?;
+        // BACKUP_SEMANTICS opens files too: check the type of the entry actually opened, so a
+        // folder swapped for a file (or the reverse) is refused instead of deleted.
+        // The attribute, not is_dir(): a junction opened as a reparse point reports a symlink.
+        if (file.metadata()?.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0) != directory {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let info = FILE_DISPOSITION_INFO_EX {
             Flags: FILE_DISPOSITION_FLAG_DELETE
                 | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
@@ -141,7 +150,7 @@ pub(super) mod win {
                 return Err(error);
             }
             drop(file);
-            return delete_file_legacy(path);
+            return delete_entry_legacy(path, directory);
         }
         Ok(())
     }
@@ -153,17 +162,35 @@ pub(super) mod win {
         })
     }
 
-    pub(super) fn delete_file_legacy(path: &Path) -> io::Result<()> {
-        use std::{fs, os::windows::fs::OpenOptionsExt};
+    fn open_delete_entry(path: &Path, directory: bool, access: u32) -> io::Result<std::fs::File> {
+        use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
         use windows_sys::Win32::Storage::FileSystem::{
-            FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_BASIC_INFO,
-            FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES,
-            FileBasicInfo, GetFileInformationByHandleEx, SetFileInformationByHandle,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE,
         };
-        let file = fs::OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
+        let mut flags = FILE_FLAG_OPEN_REPARSE_POINT;
+        if directory {
+            flags |= FILE_FLAG_BACKUP_SEMANTICS;
+        }
+        OpenOptions::new()
+            .access_mode(access)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(flags)
+            .open(path)
+    }
+
+    pub(super) fn delete_entry_legacy(path: &Path, directory: bool) -> io::Result<()> {
+        use std::fs;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+            FILE_BASIC_INFO, FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES, FileBasicInfo,
+            GetFileInformationByHandleEx, SetFileInformationByHandle,
+        };
+        let file = open_delete_entry(
+            path,
+            directory,
+            FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+        )?;
         let mut info = FILE_BASIC_INFO::default();
         let size = size_of::<FILE_BASIC_INFO>() as u32;
         // SAFETY: the live file handle and buffer match the FileBasicInfo class.
@@ -178,30 +205,39 @@ pub(super) mod win {
         {
             return Err(io::Error::last_os_error());
         }
-        let attributes = info.FileAttributes & !FILE_ATTRIBUTE_READONLY;
-        let info = FILE_BASIC_INFO {
-            FileAttributes: if attributes == 0 {
-                FILE_ATTRIBUTE_NORMAL
-            } else {
-                attributes
-            },
-            ..Default::default()
-        };
-        // SAFETY: this updates attributes on the entry opened without following links.
-        if unsafe {
-            SetFileInformationByHandle(
-                file.as_raw_handle(),
-                FileBasicInfo,
-                (&info as *const FILE_BASIC_INFO).cast(),
-                size,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
+        if (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) != directory {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if info.FileAttributes & FILE_ATTRIBUTE_READONLY != 0 {
+            let attributes = info.FileAttributes & !FILE_ATTRIBUTE_READONLY;
+            let info = FILE_BASIC_INFO {
+                FileAttributes: if attributes == 0 {
+                    FILE_ATTRIBUTE_NORMAL
+                } else {
+                    attributes
+                },
+                ..Default::default()
+            };
+            // SAFETY: this updates attributes on the entry opened without following links.
+            if unsafe {
+                SetFileInformationByHandle(
+                    file.as_raw_handle(),
+                    FileBasicInfo,
+                    (&info as *const FILE_BASIC_INFO).cast(),
+                    size,
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
         }
         drop(file);
-        // On Windows remove_file uses DeleteFileW, which deletes the link itself.
-        fs::remove_file(path)
+        // RemoveDirectoryW and DeleteFileW remove links themselves.
+        if directory {
+            fs::remove_dir(path)
+        } else {
+            fs::remove_file(path)
+        }
     }
 
     /// NUL-terminated wide path for Win32 calls without the MAX_PATH limit: made absolute
@@ -481,7 +517,7 @@ pub(super) mod tests {
         let mut permissions = fs::metadata(&path).unwrap().permissions();
         permissions.set_readonly(true);
         fs::set_permissions(&path, permissions).unwrap();
-        win::delete_file_legacy(&path).unwrap();
+        win::delete_entry_legacy(&path, false).unwrap();
         assert!(!path.exists());
     }
 

@@ -196,7 +196,7 @@ fn move_with_suffix(from: &Path, parent: &Path) -> Result<String, String> {
 fn move_to_parent(path: &Path, parent: &Path, created_parent: bool) -> Result<String, String> {
     let result = move_with_suffix(path, parent);
     if result.is_err() && created_parent {
-        let _ = fs::remove_dir(parent);
+        let _ = remove_empty_dir(parent);
     }
     result
 }
@@ -232,7 +232,7 @@ fn clean_parent(root: &Path, path: &Path) {
         && parent != root
     {
         // A nonempty project remains untouched.
-        let _ = fs::remove_dir(parent);
+        let _ = remove_empty_dir(parent);
     }
 }
 
@@ -473,7 +473,7 @@ fn delete_entries(dir: &OpenDirectory, plan: Vec<DeleteEntry>) -> io::Result<()>
                 let child = OpenDirectory::open(&path)?;
                 delete_entries(&child, children)?;
             }
-            fs::remove_dir(path)?;
+            remove_empty_dir(&path)?;
         } else {
             let metadata = fs::symlink_metadata(&path)?;
             if real_dir(&path, &metadata)? {
@@ -507,12 +507,23 @@ fn delete_archived(base_dir: &str, path: &Path) -> Result<(), String> {
         // Secure overwrite is unreliable on SSDs. Remove directory entries only.
         delete_entries(&dir, plan).map_err(file_error)?;
     }
-    fs::remove_dir(target).map_err(file_error)?;
+    remove_empty_dir(&target).map_err(file_error)?;
     drop(project_dir);
     if let Some(parent) = parent {
-        let _ = fs::remove_dir(archive_dir.path.join(parent));
+        let _ = remove_empty_dir(&archive_dir.path.join(parent));
     }
     Ok(())
+}
+
+fn remove_empty_dir(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        super::secure::win::delete_entry(path, true)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::remove_dir(path)
+    }
 }
 
 fn unlink(path: &Path, metadata: &fs::Metadata) -> io::Result<()> {
@@ -520,13 +531,9 @@ fn unlink(path: &Path, metadata: &fs::Metadata) -> io::Result<()> {
     {
         use std::os::windows::fs::FileTypeExt;
         if metadata.file_type().is_symlink_dir() || metadata.is_dir() {
-            return fs::remove_dir(path);
+            return remove_empty_dir(path);
         }
-        if metadata.permissions().readonly() && metadata.is_file() {
-            super::secure::win::delete_file(path)
-        } else {
-            fs::remove_file(path)
-        }
+        super::secure::win::delete_entry(path, false)
     }
     #[cfg(not(windows))]
     {
@@ -658,7 +665,7 @@ mod tests {
             archive(base_str, &nested).unwrap(),
             archived_nested.to_str().unwrap()
         );
-        fs::remove_dir(&project).unwrap();
+        remove_empty_dir(&project).unwrap();
         assert_eq!(
             restore(base_str, &archived_nested).unwrap(),
             nested.to_str().unwrap()
@@ -954,6 +961,77 @@ mod tests {
         let target = base.join(NAME).join("example.test-2026-12-04");
         delete_archived(base_str, &target).unwrap();
         assert!(!target.exists());
+    }
+
+    #[cfg(windows)]
+    fn set_readonly(path: &Path, readonly: bool) {
+        let mut permissions = fs::metadata(path).unwrap().permissions();
+        permissions.set_readonly(readonly);
+        fs::set_permissions(path, permissions).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn deletes_readonly_archived_requests_and_prunes_the_readonly_project() {
+        for relative in ["root-request", "project/request"] {
+            let temp = tempfile::tempdir().unwrap();
+            let base = temp.path();
+            let base_str = base.to_str().unwrap();
+            let root = base.join(NAME);
+            let live = base.join(relative);
+            let target = root.join(relative);
+            let project = root.join("project");
+            request(&live);
+            fs::create_dir(&root).unwrap();
+
+            set_readonly(&root, true);
+            let archived = archive(base_str, &live);
+            set_readonly(&root, false);
+            archived.unwrap();
+
+            let nested = target.join("nested");
+            fs::create_dir(&nested).unwrap();
+            let file = nested.join("readonly.key");
+            fs::write(&file, b"key").unwrap();
+            let paths = [&root, &project, &target, &nested, &file];
+            for path in paths.into_iter().filter(|path| path.exists()) {
+                set_readonly(path, true);
+            }
+            let result = delete_archived(base_str, &target);
+            for path in paths.into_iter().filter(|path| path.exists()) {
+                set_readonly(path, false);
+            }
+
+            result.unwrap();
+            assert!(!live.exists());
+            assert!(!target.exists());
+            assert!(!project.exists());
+            assert!(base.is_dir());
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+            temp.close().unwrap();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn refuses_to_delete_a_nonempty_readonly_directory() {
+        use windows_sys::Win32::Foundation::ERROR_DIR_NOT_EMPTY;
+
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("request");
+        request(&directory);
+        set_readonly(&directory, true);
+        let result = remove_empty_dir(&directory);
+        if directory.exists() {
+            set_readonly(&directory, false);
+        }
+
+        assert_eq!(
+            result.unwrap_err().raw_os_error(),
+            Some(ERROR_DIR_NOT_EMPTY as i32)
+        );
+        assert_eq!(fs::read(directory.join("request.csr")).unwrap(), b"csr");
+        temp.close().unwrap();
     }
 
     #[test]
