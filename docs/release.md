@@ -10,7 +10,7 @@ Den GitHub-Release legt der Veröffentlichende per `gh` an (Abschnitt 4).
 | 2 | GitHub Actions | Workflow `Release build` (`.github/workflows/release.yml`) baut und bündelt |
 | 3 | Veröffentlichungsrechner | Artefakt `werkterm-<version>` prüfen |
 | 4 | Veröffentlichungsrechner | Release per `gh` anlegen |
-| 5 | Veröffentlichungsrechner | `npm run publish-pkg` erst `test`, dann `stable` |
+| 5 | Veröffentlichungsrechner | `npm run publish-pkg`: Testbuilds nach `test`, stabile Versionen (x.y.0) direkt nach `stable` |
 
 ## Voraussetzungen
 
@@ -169,11 +169,12 @@ Eine vorhandene gleichnamige Sicherung mit anderem Inhalt wird nicht überschrie
 
 ```bash
 # Git Bash oder PowerShell, im Repo
-npm run publish-pkg -- 0.1.9 --channel test --run <run-id> --dry-run   # zeigt nur die Befehle
-npm run publish-pkg -- 0.1.9 --channel test --run <run-id>
-# Test-Kanal mit einer Testinstallation prüfen (Updates-Test-Kanal), dann:
+npm run publish-pkg -- 0.1.9 --channel stable --run <run-id> --dry-run   # zeigt nur die Befehle
 npm run publish-pkg -- 0.1.9 --channel stable --run <run-id>
 ```
+
+Stabile Versionen (x.y.0) gehen direkt in den Kanal `stable`, nicht vorher in `test`: ihr Inhalt ist mit den
+Testbuilds davor schon geprüft. Der Kanal `test` ist nur für Testbuilds (`--channel test`).
 
 Mit bereits heruntergeladenem Ordner statt `--run`: `--from ../werkterm-release-0.1.9`. Ohne `--from` lädt das
 Skript per `gh run download` in einen temporären Unterordner und benennt ihn erst nach Erfolg in
