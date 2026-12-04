@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- "Beim Start nach Updates suchen" (Settings > Updates) is on by default: new installations and settings files without this setting check https://pkg.werklade.de once at startup; no data is transmitted and a found update is only marked in the Help menu. A setting already saved as off stays off (issue #69).
+
 ## [1.7.0] – 2026-12-04
 
 ### Added

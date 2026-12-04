@@ -5,7 +5,7 @@ import {
   updateStartNote, restartHints, withStoppedNote, isRestartRequired, restartRequiredMessage, transfersMessage, aptRepoNote, guardLate, startCheckEnabled, installRequest, markerVersion, skippedManifest, skippedNote, channelNotes, type UpdateCheck, type UpdateEvent, type UpdateInfo, type UpdateState,
 } from "./updateState";
 import { createMenus } from "./actions";
-import { defaultSettings, normalizeSettings, serializeSettings } from "./settings";
+import { defaultSettings, interpretLoaded, normalizeSettings, serializeSettings } from "./settings";
 
 const info = (over: Partial<UpdateInfo> = {}): UpdateInfo => ({ currentVersion: "0.3.0", installKind: "appimage", selfUpdate: true, channel: "stable", configured: true, canInstall: true, blockedReason: null, ...over });
 const available = (over: Partial<UpdateCheck> = {}): UpdateCheck => ({ available: true, version: "0.4.0", notes: "Neu: Update-Prüfung", pubDate: "2026-11-10T12:00:00Z", ...over });
@@ -232,16 +232,37 @@ describe("start check (no connection without consent)", () => {
   it("setting off: update_check is not called at start (and not update_info either)", async () => {
     const d = deps();
     const checker = createStartupChecker(d);
-    expect(await checker.run(defaultSettings.updateCheckOnStart, true)).toBeNull();
+    expect(await checker.run(false, true)).toBeNull();
     expect(d.check).not.toHaveBeenCalled();
     expect(d.info).not.toHaveBeenCalled();
   });
-  it("is off by default and in every unusable settings value", () => {
-    expect(defaultSettings.updateCheckOnStart).toBe(false);
-    expect(normalizeSettings(null).updateCheckOnStart).toBe(false);
-    expect(normalizeSettings({ updateCheckOnStart: "ja" }).updateCheckOnStart).toBe(false);
-    expect(normalizeSettings({ updateCheckOnStart: 1 }).updateCheckOnStart).toBe(false);
+  it("is on by default, for a missing key and for unusable values (#69)", () => {
+    expect(defaultSettings.updateCheckOnStart).toBe(true);
+    expect(normalizeSettings(null).updateCheckOnStart).toBe(true);
+    expect(normalizeSettings({}).updateCheckOnStart).toBe(true);
+    expect(normalizeSettings({ updateCheckOnStart: "ja" }).updateCheckOnStart).toBe(true);
+    expect(normalizeSettings({ updateCheckOnStart: 1 }).updateCheckOnStart).toBe(true);
     expect(normalizeSettings({ updateCheckOnStart: true }).updateCheckOnStart).toBe(true);
+  });
+  it("keeps a stored false: an existing settings file that says off stays off (#69)", () => {
+    expect(normalizeSettings({ updateCheckOnStart: false }).updateCheckOnStart).toBe(false);
+    expect(interpretLoaded(JSON.stringify({ updateCheckOnStart: false }), null)).toMatchObject({ ok: true, settings: { updateCheckOnStart: false } });
+    expect(JSON.parse(serializeSettings({ ...defaultSettings, updateCheckOnStart: false }))).toMatchObject({ updateCheckOnStart: false });
+  });
+  it("a settings file without the key and a fresh start without a file both check (#69)", () => {
+    expect(interpretLoaded(JSON.stringify({ compact: true }), null)).toMatchObject({ ok: true, settings: { updateCheckOnStart: true } });
+    expect(interpretLoaded(null, null)).toMatchObject({ ok: true, settings: { updateCheckOnStart: true } });
+  });
+  it("without settings.json the cache decides only to keep a stored false (#69)", () => {
+    const result = (cache: string | null, migrate: boolean) => { const r = interpretLoaded(null, cache, migrate); if (!r.ok) throw new Error(r.error); return r.settings.updateCheckOnStart; };
+    expect(result('{"updateCheckOnStart":false}', true)).toBe(false);
+    expect(result('{"updateCheckOnStart":false}', false)).toBe(false);
+    expect(result("{}", true)).toBe(true);
+    expect(result("{}", false)).toBe(true);
+    expect(result('{"updateCheckOnStart":true}', false)).toBe(true);
+    expect(result("not json", false)).toBe(true);
+    // a present settings.json wins over the cache
+    expect(interpretLoaded(JSON.stringify({ updateCheckOnStart: true }), '{"updateCheckOnStart":false}')).toMatchObject({ ok: true, settings: { updateCheckOnStart: true } });
   });
   it("is a shared setting (written to settings.json)", () => {
     expect(JSON.parse(serializeSettings({ ...defaultSettings, updateCheckOnStart: true }))).toMatchObject({ updateCheckOnStart: true });
