@@ -7,6 +7,9 @@ mod keys;
 pub mod project;
 pub mod request;
 mod secure;
+// used by the server certificate commands (#67)
+#[allow(dead_code)]
+pub(crate) mod server;
 pub mod store;
 pub mod view;
 pub mod watch;
