@@ -37,3 +37,21 @@ export function getOrOpenToolTab(
   openTabs.set(tool, next);
   return next;
 }
+
+export function isToolName(value: unknown): value is ToolName {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(toolIcons, value);
+}
+
+interface ToolOpenTargets {
+  hasTab(tool: ToolName): boolean;
+  showTab(tool: ToolName, source: CertSource | null): void;
+  // Returns false only when there is no window and creation was not requested.
+  showWindow(tool: ToolName, create: boolean, source: CertSource | null): Promise<boolean>;
+}
+
+export async function openToolInPreferredLocation(
+  targets: ToolOpenTargets, tool: ToolName, preference: "tab" | "window", source: CertSource | null,
+) {
+  if (!targets.hasTab(tool) && await targets.showWindow(tool, preference === "window", source)) return;
+  targets.showTab(tool, source);
+}

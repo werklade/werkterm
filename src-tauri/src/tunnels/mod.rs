@@ -637,7 +637,7 @@ impl TunnelManager {
     async fn start(
         self: &Arc<Self>,
         app: tauri::AppHandle,
-        t: Tunnel,
+        id: &str,
         allow_public: bool,
         prompter: Arc<dyn crate::ssh::Prompter>,
     ) -> Result<(), String> {
@@ -645,7 +645,7 @@ impl TunnelManager {
         let t = tunnels_list(app.clone())
             .await?
             .into_iter()
-            .find(|saved| saved.id == t.id)
+            .find(|saved| saved.id == id)
             .ok_or(ui_code("TUNNEL_NOT_FOUND"))?;
         if !is_loopback(&t.bind_address) && !allow_public {
             return Err(ui_err("TUNNEL_PUBLIC_CONFIRM").into());
@@ -910,19 +910,27 @@ pub async fn tunnel_start(
     allow_public: bool,
     on_prompt: tauri::ipc::Channel<crate::commands::SshPrompt>,
 ) -> Result<(), String> {
-    let t = tunnels_list(app.clone())
-        .await?
-        .into_iter()
-        .find(|t| t.id == id)
-        .ok_or(ui_code("TUNNEL_NOT_FOUND"))?;
-    manager
-        .start(
-            app.clone(),
-            t,
-            allow_public,
-            prompter(app.clone(), pending.inner().clone(), on_prompt),
-        )
-        .await
+    let prompt = prompter(app.clone(), pending.inner().clone(), on_prompt);
+    manager.start(app, &id, allow_public, prompt).await
+}
+
+#[tauri::command]
+pub async fn tool_tunnel_start(
+    app: tauri::AppHandle,
+    manager: State<'_, Arc<TunnelManager>>,
+    pending: State<'_, Arc<crate::commands::PendingPrompts>>,
+    id: String,
+    allow_public: bool,
+) -> Result<(), String> {
+    // Reconnects may need authentication after the standalone window has closed.
+    let handle = app.clone();
+    let prompt = Arc::new(crate::commands::TauriPrompter {
+        closed: Some(handle.clone()),
+        connect_token: u32::MAX,
+        pending: pending.inner().clone(),
+        send: Arc::new(move |prompt| crate::tool_windows::send_tunnel_prompt(&handle, prompt)),
+    });
+    manager.start(app, &id, allow_public, prompt).await
 }
 #[tauri::command]
 pub async fn tunnel_stop(manager: State<'_, Arc<TunnelManager>>, id: String) -> Result<(), String> {
@@ -972,7 +980,7 @@ pub async fn tunnel_autostart(
         if let Err(error) = manager
             .start(
                 app.clone(),
-                t,
+                &t.id,
                 allowed,
                 prompter(app.clone(), pending.inner().clone(), on_prompt.clone()),
             )

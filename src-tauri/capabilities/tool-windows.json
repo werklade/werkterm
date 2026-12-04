@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "tool-windows",
+  "description": "Events, title and zoom for standalone tool windows",
+  "windows": [
+    "tool-*"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:event:allow-emit-to",
+    "core:window:allow-set-title",
+    "core:webview:allow-set-webview-zoom"
+  ]
+}

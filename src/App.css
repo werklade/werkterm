@@ -234,7 +234,11 @@ input::placeholder { color: var(--fg-muted); }
 .split-divider-y { left: 0; right: 0; height: 6px; transform: translateY(-3px); cursor: row-resize; }
 .split-divider:focus-visible { outline: 2px solid var(--accent); }
 .ssh-dialog.tool-dialog { width: min(900px, 92vw); max-height: 90vh; }
-.tool-tabpanel { height: 100%; }
+.tool-tabpanel, .tool-window { height: 100%; }
+.tool-window { display: flex; flex-direction: column; }
+.tool-window-error { margin: 0; padding: 8px 12px; color: var(--danger); }
+.tool-page-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.tool-page-header button { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px; }
 .tool-page {
   box-sizing: border-box;
   height: 100%;

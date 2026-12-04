@@ -92,8 +92,7 @@ export function CertificateTool({ source, settings, sessions = [], npmPromptChan
     choose(tabs[index].id);
     document.getElementById(`cert-tab-${tabs[index].id}`)?.focus();
   };
-  return <ToolFrame className="tool-dialog cert-dialog" titleId="cert-title" {...presentation}>
-    <h2 id="cert-title">{t("menu.tools.certificates")}</h2>
+  return <ToolFrame className="tool-dialog cert-dialog" titleId="cert-title" title={t("menu.tools.certificates")} {...presentation}>
     <div className="cert-tabs" role="tablist" aria-label={t("cert.tabs.label")} onKeyDown={onKeyDown}>
       {tabs.map(item => <button key={item.id} id={`cert-tab-${item.id}`} type="button" role="tab" aria-selected={tab === item.id} aria-controls={`cert-panel-${item.id}`} tabIndex={tab === item.id ? 0 : -1} data-autofocus={item.id === initialTab ? "" : undefined} onClick={() => choose(item.id)}>{t(item.label)}</button>)}
     </div>

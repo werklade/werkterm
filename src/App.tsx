@@ -1,4 +1,5 @@
-import { getOrOpenToolTab, type ToolName, type ToolTab } from "./lib/toolTabs";
+import { getOrOpenToolTab, isToolName, openToolInPreferredLocation, type ToolName, type ToolTab } from "./lib/toolTabs";
+import { listenWindowMessages, sendWindowMessage, toolLabel, toolSettingsPatch, type SyncMessage, type ToolLabel, type ToolSnapshot, type WindowLabel } from "./lib/windowSync";
 import { activateIconSet, reloadIconSet } from "./lib/iconSets";
 import { errorCode, errorText } from "./lib/backendError";
 import { isLinuxDesktop } from "./lib/platform";
@@ -206,7 +207,19 @@ export default function App() {
   const [tunnelStatuses, setTunnelStatuses] = useState<TunnelStatus[]>([]);
   const tunnelAutostart = useRef(false);
   const activeTunnels = tunnelStatuses.filter(s => ["running", "connecting", "reconnecting"].includes(s.state)).length;
-  const reloadTunnels = async () => { setTunnels(await invoke<Tunnel[]>("tunnels_list")); setTunnelStatuses(await invoke<TunnelStatus[]>("tunnel_list_status")); };
+  const tunnelStatusEvents = useRef(new Map<string, TunnelStatus>());
+  const reloadTunnels = async () => {
+    const before = new Map(tunnelStatusEvents.current);
+    const [definitions, statuses] = await Promise.all([
+      invoke<Tunnel[]>("tunnels_list"), invoke<TunnelStatus[]>("tunnel_list_status"),
+    ]);
+    const latest = new Map(statuses.map(status => [status.id, status]));
+    for (const [id, status] of tunnelStatusEvents.current) {
+      if (before.get(id) !== status && definitions.some(tunnel => tunnel.id === id)) latest.set(id, status);
+    }
+    setTunnels(definitions);
+    setTunnelStatuses([...latest.values()]);
+  };
   const tunnelPromptChannel = () => { const channel = new Channel<SshPrompt>(); channel.onmessage = prompt => queuePrompt(-1, prompt); return channel; };
   const startTunnel = async (t: Tunnel) => {
     const allowPublic = !isLoopback(t.bind_address) ? await new Promise<boolean>(resolve => setTunnelConfirmation(() => resolve)) : false;
@@ -216,7 +229,11 @@ export default function App() {
   useEffect(() => {
     if (!dataReady) return;
     let disposed = false;
-    const subscription = listen<TunnelStatus>("tunnel-status", event => { if (!disposed) setTunnelStatuses(current => [...current.filter(s => s.id !== event.payload.id), event.payload]); });
+    const subscription = listen<TunnelStatus>("tunnel-status", event => {
+      if (disposed) return;
+      tunnelStatusEvents.current.set(event.payload.id, event.payload);
+      setTunnelStatuses(current => [...current.filter(s => s.id !== event.payload.id), event.payload]);
+    });
     void subscription.then(async () => {
       if (disposed) return;
       await reloadTunnels();
@@ -495,7 +512,7 @@ export default function App() {
     setPrompts([...promptQueue.current]);
     for (const item of removed) void declinePrompt(item.prompt).catch(() => undefined);
   }, []);
-  const openTool = (tool: ToolName, source: CertSource | null = null) => {
+  const showToolTab = (tool: ToolName, source: CertSource | null) => {
     const existing = openTools.current.get(tool);
     const tab = getOrOpenToolTab(openTools.current, tool, () => nextId.current++, source);
     if (!existing) setTabs(current => [...current, tab]);
@@ -503,6 +520,89 @@ export default function App() {
     setActiveId(tab.id);
     if (tool === "tunnels") void reloadTunnels().catch(reason => setStatus(errorText(reason)));
   };
+  const toolOperations = useRef(new Map<ToolName, Promise<void>>());
+  const runToolOperation = (tool: ToolName, operation: () => Promise<void>) => {
+    const queue = toolOperations.current;
+    const next = (queue.get(tool) ?? Promise.resolve()).then(operation).catch(reason => setStatus(errorText(reason)));
+    queue.set(tool, next);
+    void next.then(() => { if (queue.get(tool) === next) queue.delete(tool); });
+  };
+  const showToolWindow = (tool: ToolName, create: boolean, source: CertSource | null) =>
+    invoke<boolean>("open_tool_window", { tool, create, source });
+  const openTool = (tool: ToolName, source: CertSource | null = null) => runToolOperation(tool, async () => {
+    if (windowClosing.current) return;
+    await openToolInPreferredLocation({
+      hasTab: name => openTools.current.has(name),
+      showTab: (name, request) => { if (!windowClosing.current) showToolTab(name, request); },
+      showWindow: showToolWindow,
+    }, tool, settingsRef.current.toolOpening, source);
+  });
+  const detachTool = (tool: ToolName) => runToolOperation(tool, async () => {
+    if (windowClosing.current) return;
+    const tab = openTools.current.get(tool);
+    if (!tab) return;
+    removeTab(tab.id);
+    const source = tab.certificateRequest?.source ?? null;
+    try {
+      await showToolWindow(tool, true, source);
+    } catch (reason) {
+      if (!windowClosing.current) showToolTab(tool, source);
+      throw reason;
+    }
+  });
+  const syncedTools = useRef(new Set<ToolLabel>());
+  const snapshotRevision = useRef(0);
+  const toolSnapshot = useRef<ToolSnapshot | null>(null);
+  const publishToolSnapshot = (label: ToolLabel) => {
+    if (!toolSnapshot.current) return;
+    void sendWindowMessage("main", label, {
+      kind: "snapshot", revision: ++snapshotRevision.current, snapshot: toolSnapshot.current,
+    }).catch(reason => setStatus(errorText(reason)));
+  };
+  useEffect(() => {
+    toolSnapshot.current = { settings, design: getDesign(settings.design), sessions: savedSessions, tunnels, tunnelStatuses };
+    for (const label of syncedTools.current) publishToolSnapshot(label);
+  }, [settings, designRevision, savedSessions, tunnels, tunnelStatuses]);
+
+  const receiveToolMessage = useRef<(message: SyncMessage, source: WindowLabel) => void>(() => {});
+  receiveToolMessage.current = (message, source) => {
+    if (typeof source !== "string" || !source.startsWith("tool-")) return;
+    const tool = source.slice(5);
+    if (!isToolName(tool)) return;
+    switch (message.kind) {
+      case "ready":
+        syncedTools.current.add(toolLabel(tool));
+        publishToolSnapshot(toolLabel(tool));
+        break;
+      case "settings": {
+        if (tool !== "certificates") break;
+        const base = settingsRef.current;
+        const patch = toolSettingsPatch(base, normalizeSettings({ ...base, ...message.patch }));
+        if (Object.keys(patch).length) changeSettings({ ...base, ...patch });
+        break;
+      }
+      case "reload-tunnels":
+        if (tool === "tunnels") void reloadTunnels().catch(reason => setStatus(errorText(reason)));
+        break;
+      case "dock":
+        runToolOperation(tool, async () => {
+          try {
+            if (windowClosing.current) throw new Error(t("app.error.windowClosing"));
+            const request = await invoke<CertSource | null>("dock_tool_window", { tool });
+            if (!windowClosing.current) showToolTab(tool, request);
+          } catch (reason) {
+            void sendWindowMessage("main", toolLabel(tool), { kind: "dock-failed", error: errorText(reason) }).catch(() => undefined);
+            throw reason;
+          }
+        });
+        break;
+    }
+  };
+  useEffect(() => {
+    const subscription = listenWindowMessages("main", (message, source) => receiveToolMessage.current(message, source));
+    void subscription.catch(reason => setStatus(errorText(reason)));
+    return () => { void subscription.then(unlisten => unlisten()).catch(() => undefined); };
+  }, []);
   const openCertificate = (source: CertSource) => openTool("certificates", source);
   const openTab = (kind: ShellKind, startCommand?: import("./lib/pty").StartCommand, profile?: string) => {
     if (windowClosing.current) return;
@@ -823,6 +923,13 @@ export default function App() {
     });
     return () => { void subscription.then(unlisten => unlisten()); };
   }, []);
+  useEffect(() => {
+    const subscription = listen<SshPrompt>("werkterm-tool-tunnel-prompt", event => queuePrompt(-1, event.payload), {
+      target: { kind: "WebviewWindow", label: "main" },
+    });
+    void subscription.catch(reason => setStatus(errorText(reason)));
+    return () => { void subscription.then(unlisten => unlisten()).catch(() => undefined); };
+  }, [queuePrompt]);
   const currentPrompt = prompts[0];
   const activeTab = tabs.find(tab => tab.id === activeId) ?? null;
   const activeEditor = activeId === null ? undefined : editors[activeId];
@@ -1068,11 +1175,15 @@ export default function App() {
           {splitVisible && <SplitLayout mode={settings.splitMode} panes={panes} terminals={terminals.map(tab => ({ id: tab.id, title: displayTitle(tab) }))} focusedIndex={activeId !== null && panes.includes(activeId) ? panes.indexOf(activeId) : focusedPane} ratios={ratios} onRatios={setRatios} onAssign={assignSplit}
             onFocus={index => { setFocusedPane(index); setActiveId(panes[index] ?? null); }}
             onNew={index => { setFocusedPane(index); const id = nextId.current; openTab("local"); setPanes(current => assignPane(current, index, id)); }} />}
-          {tabs.map(({ id, tool, certificateRequest }) => tool && <div key={id} id={`tool-${id}`} className="tool-tabpanel" role="tabpanel" aria-labelledby={`tab-${id}`} hidden={activeId !== id}>
-            {tool === "certificates" ? <CertificateTool variant="page" requestKey={certificateRequest?.key} source={certificateRequest?.source} settings={settings} sessions={savedSessions} npmPromptChannel={tunnelPromptChannel} onSettingsChange={changeSettings} />
-              : tool === "tunnels" ? <TunnelDialog variant="page" sessions={savedSessions} tunnels={tunnels} statuses={tunnelStatuses} reload={reloadTunnels} start={startTunnel} />
-              : <ToolDialog variant="page" kind={tool} />}
-          </div>)}
+          {tabs.map(({ id, tool, certificateRequest }) => {
+            if (!tool) return null;
+            const relocate = { destination: "window" as const, run: () => detachTool(tool) };
+            return <div key={id} id={`tool-${id}`} className="tool-tabpanel" role="tabpanel" aria-labelledby={`tab-${id}`} hidden={activeId !== id}>
+              {tool === "certificates" ? <CertificateTool variant="page" relocate={relocate} requestKey={certificateRequest?.key} source={certificateRequest?.source} settings={settings} sessions={savedSessions} npmPromptChannel={tunnelPromptChannel} onSettingsChange={changeSettings} />
+                : tool === "tunnels" ? <TunnelDialog variant="page" relocate={relocate} sessions={savedSessions} tunnels={tunnels} statuses={tunnelStatuses} reload={reloadTunnels} start={startTunnel} />
+                : <ToolDialog variant="page" relocate={relocate} kind={tool} />}
+            </div>;
+          })}
           {Object.entries(folderDiffs).map(([key, pair]) => <div key={key} id={`folderDiff-${key}`} role="tabpanel" aria-labelledby={`tab-${key}`} hidden={activeId !== Number(key)} style={{ height: "100%" }}><FolderDiffView initial={pair} onOpen={compareFiles} onTitle={sources => setTabs(current => current.map(tab => tab.id === Number(key) ? { ...tab, ...folderDiffTitle(sources) } : tab))} /></div>)}
           <Suspense fallback={null}>{Object.entries(diffs).map(([key, pair]) => <div key={key} id={`diff-${key}`} role="tabpanel" aria-labelledby={`tab-${key}`} hidden={activeId !== Number(key)} style={{ height: "100%" }}><DiffView pair={pair} settings={settings} onOpen={source => openEditor(source.tab, source.path)} /></div>)}</Suspense>
           <Suspense fallback={<div className="terminal-empty">{t("app.status.editorLoading")}</div>}>{Object.entries(editors).map(([key, editor]) => {

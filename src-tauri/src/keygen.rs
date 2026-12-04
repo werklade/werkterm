@@ -50,6 +50,12 @@ pub struct KeygenState {
 }
 
 impl KeygenState {
+    pub(crate) fn clear(&self) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.clear();
+        }
+    }
+
     fn begin(&self) -> Result<u64, String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let mut entries = self.entries.lock().map_err(|_| FAILED)?;

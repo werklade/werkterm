@@ -366,14 +366,24 @@ impl NpmManager {
         }
     }
 
-    async fn disconnect_all(&self) {
+    fn cancel_all(&self) -> impl Future<Output = ()> + use<> {
         let slots = std::mem::take(&mut *self.slots.lock().unwrap());
         for slot in slots.values() {
             slot.cancel.send_replace(true);
         }
-        for slot in slots.into_values() {
-            *slot.state.lock().await = Cached::default();
+        async move {
+            for slot in slots.into_values() {
+                *slot.state.lock().await = Cached::default();
+            }
         }
+    }
+
+    async fn disconnect_all(&self) {
+        self.cancel_all().await;
+    }
+
+    pub(crate) fn close_tool_window(&self) {
+        tauri::async_runtime::spawn(self.cancel_all());
     }
 }
 

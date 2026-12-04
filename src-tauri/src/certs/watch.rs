@@ -15,15 +15,35 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, State, async_runtime::spawn_blocking};
+use tauri::{AppHandle, Emitter, State, WebviewWindow, async_runtime::spawn_blocking};
 
 const INTERVAL: Duration = Duration::from_millis(500);
 /// Project and request folders that get their own (non-recursive) watch besides the base
 /// folder: everything the overview can list, taken from its limits.
 const MAX_WATCHED_FOLDERS: usize = store::LIMITS.projects + store::LIMITS.requests;
 
-#[derive(Clone, Default)]
-pub struct CertState(Arc<Latest<StoreWatcher>>);
+#[derive(Default)]
+pub struct CertState {
+    main: Arc<Latest<StoreWatcher>>,
+    window: Mutex<Option<Arc<Latest<StoreWatcher>>>>,
+}
+
+impl CertState {
+    fn watcher(&self, window: &WebviewWindow) -> Result<Arc<Latest<StoreWatcher>>, String> {
+        if window.label() == "main" {
+            return Ok(Arc::clone(&self.main));
+        }
+        let mut slot = self.window.lock().map_err(|_| FAILED)?;
+        Ok(Arc::clone(slot.get_or_insert_with(Default::default)))
+    }
+
+    pub(crate) fn close_tool_window(&self) {
+        if let Ok(mut slot) = self.window.lock() {
+            let removed = slot.take();
+            spawn_blocking(move || drop(removed));
+        }
+    }
+}
 
 /// Holds the value of the most recent request. Each request takes a generation first;
 /// a slow request that finishes after a newer one has started is discarded.
@@ -443,10 +463,11 @@ fn watch_error(error: notify::Error) -> String {
 pub async fn cert_store_watch(
     app: AppHandle,
     state: State<'_, CertState>,
+    window: WebviewWindow,
     base_dir: String,
 ) -> Result<(), String> {
-    let state = state.inner().clone();
-    let generation = state.0.begin();
+    let state = state.watcher(&window)?;
+    let generation = state.begin();
     spawn_blocking(move || {
         let started =
             base_directory(&base_dir).and_then(|path| StoreWatcher::start(app, path, base_dir));
@@ -456,7 +477,7 @@ pub async fn cert_store_watch(
             Err(error) => (None, Err(error)),
         };
         // The previous or rejected watcher stops and joins here, outside the state lock.
-        let finished = state.0.finish(generation, watcher, |current| {
+        let finished = state.finish(generation, watcher, |current| {
             current.wake.update(|signal| signal.active = true);
         })?;
         drop(finished);
@@ -467,11 +488,14 @@ pub async fn cert_store_watch(
 }
 
 #[tauri::command]
-pub async fn cert_store_unwatch(state: State<'_, CertState>) -> Result<(), String> {
-    let state = state.inner().clone();
-    let generation = state.0.begin();
+pub async fn cert_store_unwatch(
+    state: State<'_, CertState>,
+    window: WebviewWindow,
+) -> Result<(), String> {
+    let state = state.watcher(&window)?;
+    let generation = state.begin();
     // Drop and join outside the state mutex and off the async runtime.
-    spawn_blocking(move || state.0.finish(generation, None, |_| {}).map(drop))
+    spawn_blocking(move || state.finish(generation, None, |_| {}).map(drop))
         .await
         .map_err(|_| FAILED)?
 }

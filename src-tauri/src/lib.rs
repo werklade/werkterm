@@ -28,6 +28,7 @@ pub mod shells;
 pub mod ssh;
 pub mod telnet;
 mod terminal_colors;
+mod tool_windows;
 mod transfer_tree;
 pub mod tunnels;
 pub mod ui_error;
@@ -67,6 +68,7 @@ fn updater_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(tool_windows::ToolWindows::default())
         .manage(Arc::new(tunnels::TunnelManager::default()))
         .manage(npm::NpmManager::default())
         .manage(Arc::new(keygen::KeygenState::default()))
@@ -81,6 +83,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            tool_windows::on_window_event(window, event);
             if dnd_debug::enabled() {
                 dnd_debug::log(window, event);
             }
@@ -93,7 +96,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(updater_plugin())
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(tool_windows::restrict(tauri::generate_handler![
+            tool_windows::open_tool_window,
+            tool_windows::dock_tool_window,
+            tool_windows::get_certificate_source,
             npm::npm_fetch,
             npm::npm_upload_certificate,
             npm::npm_create_letsencrypt,
@@ -161,6 +167,7 @@ pub fn run() {
             tunnels::tunnel_save,
             tunnels::tunnel_delete,
             tunnels::tunnel_start,
+            tunnels::tool_tunnel_start,
             tunnels::tunnel_stop,
             tunnels::tunnel_list_status,
             tunnels::tunnel_autostart,
@@ -256,7 +263,7 @@ pub fn run() {
             sessions::sessions_import_default_path,
             sessions::sessions_import_preview,
             sessions::sessions_import_commit
-        ])
+        ]))
         .build(tauri::generate_context!())
         .unwrap_or_else(|error| {
             eprintln!("error while running tauri application: {error}");
@@ -264,6 +271,7 @@ pub fn run() {
         })
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                tool_windows::save_all_bounds(app);
                 shutdown(app);
             }
         });
