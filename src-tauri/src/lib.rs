@@ -17,6 +17,7 @@ mod local_ports;
 mod macros;
 mod monitor;
 mod npm;
+use certs::server;
 #[cfg(any(target_os = "linux", test))]
 mod pinch;
 pub mod pty;
@@ -55,6 +56,9 @@ fn shutdown(app: &tauri::AppHandle) {
     let manager = app.state::<Arc<tunnels::TunnelManager>>();
     tauri::async_runtime::block_on(manager.stop_all());
     let _ = tauri::async_runtime::block_on(npm::npm_disconnect_all(app.state::<npm::NpmManager>()));
+    let _ = tauri::async_runtime::block_on(server::server_certs_disconnect_all(
+        app.state::<server::ServerCertsManager>(),
+    ));
     app.state::<Arc<monitor::local::LocalMonitors>>().stop_all();
     telnet::stop_all();
     session_log::stop_all();
@@ -87,6 +91,7 @@ pub fn run() {
         .manage(tool_windows::ToolWindows::default())
         .manage(Arc::new(tunnels::TunnelManager::default()))
         .manage(npm::NpmManager::default())
+        .manage(server::ServerCertsManager::default())
         .manage(Arc::new(keygen::KeygenState::default()))
         .manage(certs::watch::CertState::default())
         .manage(Arc::new(editor::EditorDocs::default()))
@@ -148,6 +153,12 @@ pub fn run() {
             npm::npm_set_password,
             npm::npm_has_password,
             npm::npm_delete_password,
+            server::server_certs_scan,
+            server::server_certs_disconnect,
+            server::server_certs_disconnect_all,
+            server::server_certs_set_password,
+            server::server_certs_has_password,
+            server::server_certs_delete_password,
             drag_out::drag_out_check_names,
             drag_out::drag_out_prepare,
             drag_out::drag_out_discard,

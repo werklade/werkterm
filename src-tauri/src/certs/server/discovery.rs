@@ -1,0 +1,687 @@
+use super::{
+    ServerConfig, error,
+    exec::{ExecOutput, MAX_BYTES, PasswordSource},
+    parse::{
+        SchemeDir, VhostRef, VhostTls, parse_scheme_dir, parse_vhost_block, parse_vhosts_dump,
+        validate_remote_path,
+    },
+};
+use crate::{
+    certs::{
+        keys,
+        store::same_public_key,
+        view::{CertInfo, view_bytes},
+    },
+    ui_error::code_of,
+};
+use der::Document;
+use serde::Serialize;
+use std::{
+    collections::{HashMap, HashSet},
+    net::IpAddr,
+};
+use x509_parser::prelude::{FromDer, X509Name};
+use zeroize::Zeroizing;
+
+const DUMP: &str = r#"LC_ALL=C PATH="$PATH:/usr/sbin:/sbin"; for c in apache2ctl apachectl httpd; do if command -v "$c" >/dev/null 2>&1; then exec "$c" -S 2>&1; fi; done; exit 127"#;
+const MAX_READS: usize = 500;
+pub(super) const MAX_ENTRIES: usize = 5000;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ReadError {
+    NotFound,
+    Denied,
+    TooLarge,
+    Other,
+    InvalidPath,
+    Limit,
+}
+
+impl ReadError {
+    fn code(self) -> &'static str {
+        match self {
+            Self::NotFound => "SERVER_CERTS_FILE_MISSING",
+            Self::Denied => "SERVER_CERTS_FILE_DENIED",
+            Self::TooLarge => "SERVER_CERTS_TOO_LARGE",
+            Self::Other => "SERVER_CERTS_READ_FAILED",
+            Self::InvalidPath => "SERVER_CERTS_INVALID_PATH",
+            Self::Limit => "SERVER_CERTS_READ_LIMIT",
+        }
+    }
+}
+
+pub(super) trait Remote {
+    async fn exec(&mut self, command: &str) -> Result<ExecOutput, String>;
+    async fn elevated_dump(
+        &mut self,
+        action: &str,
+        get_password: &PasswordSource<'_>,
+    ) -> Result<(SudoStatus, ExecOutput), SudoStatus>;
+    async fn enable_sftp(
+        &mut self,
+        get_password: &PasswordSource<'_>,
+    ) -> Result<SudoStatus, SudoStatus>;
+    async fn read_file(
+        &mut self,
+        path: &str,
+        max_bytes: usize,
+        elevated: bool,
+    ) -> Result<Vec<u8>, ReadError>;
+    async fn list_dir(&mut self, path: &str, elevated: bool) -> Result<Vec<String>, ReadError>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum SudoStatus {
+    Off,
+    NotNeeded,
+    Nopasswd,
+    Password,
+    PasswordMissing,
+    WrongPassword,
+    Denied,
+    Failed,
+}
+
+impl SudoStatus {
+    fn blocks_elevation(self) -> bool {
+        matches!(
+            self,
+            Self::Off | Self::WrongPassword | Self::PasswordMissing | Self::Denied
+        )
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerScan {
+    server_id: String,
+    scanned_at: i64,
+    status: ScanStatus,
+    apache_found: bool,
+    server_root: Option<String>,
+    sudo_status: SudoStatus,
+    vhosts: Vec<ScannedVhost>,
+    folders: Vec<SchemeFolderEntry>,
+    warnings: Vec<&'static str>,
+    skipped: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ScanStatus {
+    Ok,
+    ApacheNotFound,
+    DumpUnavailable,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScannedVhost {
+    #[serde(flatten)]
+    reference: VhostRef,
+    tls: VhostTls,
+    certificates: Vec<CertificateSummary>,
+    certificate_error: Option<&'static str>,
+    chain: ChainStatus,
+    key: KeyStatus,
+    keys: Vec<KeyStatus>,
+    san_covers_name: bool,
+    expiry_state: Option<ExpiryState>,
+    warnings: Vec<&'static str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CertificateSummary {
+    subject_cn: Option<String>,
+    sans: Vec<String>,
+    issuer: String,
+    not_before: i64,
+    not_after: i64,
+    fingerprint_sha256: String,
+    days_left: i64,
+}
+
+impl CertificateSummary {
+    fn new(info: &CertInfo, remaining: i64) -> Self {
+        let subject_cn = X509Name::from_der(&info.subject_der)
+            .ok()
+            .and_then(|(_, subject)| {
+                subject
+                    .iter_common_name()
+                    .find_map(|cn| cn.as_str().ok())
+                    .map(crate::certs::view::escape_ui)
+            });
+        Self {
+            subject_cn,
+            sans: info.sans.clone(),
+            issuer: info.issuer.clone(),
+            not_before: info.not_before,
+            not_after: info.not_after,
+            fingerprint_sha256: info.sha256.clone(),
+            days_left: remaining.div_euclid(86400),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ExpiryState {
+    Ok,
+    Warn,
+    Expired,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase", tag = "status")]
+enum ChainStatus {
+    Present { count: usize },
+    Missing,
+    Unreadable,
+    Invalid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase", tag = "status")]
+enum KeyStatus {
+    Match,
+    Missing,
+    Mismatch,
+    Encrypted,
+    Invalid,
+    NotReadable {
+        #[serde(rename = "sudoNeeded")]
+        sudo_needed: bool,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SchemeFolderEntry {
+    name: String,
+    used: bool,
+    #[serde(flatten)]
+    kind: FolderKind,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+enum FolderKind {
+    Scheme {
+        #[serde(flatten)]
+        scheme: SchemeDir,
+    },
+    Other,
+}
+
+struct Discovery<'a, R> {
+    remote: &'a mut R,
+    sudo_status: &'a mut SudoStatus,
+    get_password: &'a PasswordSource<'a>,
+    sftp_failed: bool,
+    file_reads: usize,
+    hit_read_limit: bool,
+    certs: HashMap<String, Result<Vec<CertInfo>, &'static str>>,
+    keys: HashMap<String, Result<Document, KeyStatus>>,
+    embedded_keys: HashMap<String, Result<Document, KeyStatus>>,
+}
+
+impl<R: Remote> Discovery<'_, R> {
+    fn record_sudo(&mut self, status: SudoStatus) {
+        if *self.sudo_status == SudoStatus::NotNeeded || status.blocks_elevation() {
+            *self.sudo_status = status;
+        }
+    }
+
+    async fn elevated(&mut self) -> bool {
+        if self.sudo_status.blocks_elevation() || self.sftp_failed {
+            return false;
+        }
+        let result = self.remote.enable_sftp(self.get_password).await;
+        self.record_sudo(match result {
+            Ok(status) | Err(status) => status,
+        });
+        self.sftp_failed = result.is_err();
+        !self.sftp_failed
+    }
+
+    async fn read(&mut self, path: &str, elevated: bool) -> Result<Zeroizing<Vec<u8>>, ReadError> {
+        if self.file_reads >= MAX_READS {
+            self.hit_read_limit = true;
+            return Err(ReadError::Limit);
+        }
+        self.file_reads += 1;
+        let bytes = Zeroizing::new(self.remote.read_file(path, MAX_BYTES, elevated).await?);
+        if bytes.len() > MAX_BYTES {
+            return Err(ReadError::TooLarge);
+        }
+        Ok(bytes)
+    }
+
+    async fn file(&mut self, path: &str) -> Result<Zeroizing<Vec<u8>>, ReadError> {
+        validate_remote_path(path).map_err(|_| ReadError::InvalidPath)?;
+        // Variables in Apache directives need Apache's expansion context.
+        if path.contains("${") {
+            return Err(ReadError::InvalidPath);
+        }
+        match self.read(path, false).await {
+            Err(ReadError::Denied) if self.file_reads < MAX_READS && self.elevated().await => {
+                self.read(path, true).await
+            }
+            result => result,
+        }
+    }
+
+    async fn load_cert(&mut self, path: &str, now: i64) {
+        if !self.certs.contains_key(path) {
+            let result = match self.file(path).await {
+                Ok(bytes) => {
+                    if has_private_key(&bytes) {
+                        self.embedded_keys
+                            .insert(path.to_owned(), decode_key(&bytes));
+                    }
+                    view_bytes(&bytes, None, now)
+                        .ok()
+                        .map(|view| view.certificates)
+                        .filter(|certs| {
+                            !certs.is_empty() && certs.iter().all(|cert| !cert.parse_error)
+                        })
+                        .ok_or("SERVER_CERTS_INVALID_CERTIFICATE")
+                }
+                Err(error) => {
+                    self.embedded_keys
+                        .insert(path.to_owned(), Err(key_read_error(error)));
+                    Err(error.code())
+                }
+            };
+            self.certs.insert(path.to_owned(), result);
+        }
+    }
+
+    async fn load_key(&mut self, path: &str) {
+        if !self.keys.contains_key(path) {
+            let result = match self.file(path).await {
+                Ok(bytes) => decode_key(&bytes),
+                Err(error) => Err(key_read_error(error)),
+            };
+            self.keys.insert(path.to_owned(), result);
+        }
+    }
+
+    async fn scan_vhost(&mut self, vhost: &mut ScannedVhost, now: i64, warn_days: u16) {
+        let tls = &vhost.tls;
+        for path in tls
+            .certificate_files
+            .iter()
+            .chain(&tls.certificate_chain_files)
+        {
+            self.load_cert(path, now).await;
+        }
+        for path in tls
+            .certificate_key_files
+            .iter()
+            .take(tls.certificate_files.len())
+        {
+            self.load_key(path).await;
+        }
+
+        for path in tls_paths(tls) {
+            if validate_remote_path(path).is_err() || path.contains("${") {
+                warn_once(&mut vhost.warnings, ReadError::InvalidPath.code());
+            }
+        }
+        let name = tls
+            .server_name
+            .as_deref()
+            .unwrap_or(&vhost.reference.server_name);
+        let names = std::iter::once(name).chain(
+            tls.aliases
+                .iter()
+                .chain(&vhost.reference.aliases)
+                .map(String::as_str),
+        );
+        vhost.san_covers_name = !tls.certificate_files.is_empty();
+        for (index, path) in tls.certificate_files.iter().enumerate() {
+            let leaf = self.leaf(path);
+            if let Some(leaf) = leaf {
+                let remaining = leaf.not_after.saturating_sub(now);
+                vhost
+                    .certificates
+                    .push(CertificateSummary::new(leaf, remaining));
+                let expiry = if remaining < 0 {
+                    ExpiryState::Expired
+                } else if remaining <= i64::from(warn_days) * 86400 {
+                    ExpiryState::Warn
+                } else {
+                    ExpiryState::Ok
+                };
+                vhost.expiry_state = std::cmp::max(vhost.expiry_state.take(), Some(expiry));
+                vhost.san_covers_name &= names
+                    .clone()
+                    .all(|name| leaf.sans.iter().any(|san| san_covers(san, name)));
+            } else {
+                vhost.san_covers_name = false;
+                if let Err(code) = self.certs[path] {
+                    vhost.certificate_error.get_or_insert(code);
+                }
+            }
+            let key = match tls.certificate_key_files.get(index) {
+                Some(path) => self.keys.get(path),
+                None => self.embedded_keys.get(path),
+            };
+            vhost.keys.push(match key {
+                Some(Ok(public)) => match leaf {
+                    Some(cert) if same_public_key(public.as_bytes(), &cert.spki) => {
+                        KeyStatus::Match
+                    }
+                    Some(_) => KeyStatus::Mismatch,
+                    None => KeyStatus::Invalid,
+                },
+                Some(Err(status)) => *status,
+                None => KeyStatus::Missing,
+            });
+        }
+        let mut count = 0;
+        let mut chain_status = None;
+        let mut distinct = HashSet::new();
+        for path in &tls.certificate_chain_files {
+            if distinct.insert(path) {
+                match &self.certs[path] {
+                    Ok(certs) => count += certs.len(),
+                    Err("SERVER_CERTS_FILE_MISSING") => {
+                        chain_status.get_or_insert(ChainStatus::Missing);
+                    }
+                    Err("SERVER_CERTS_INVALID_CERTIFICATE" | "SERVER_CERTS_INVALID_PATH") => {
+                        chain_status.get_or_insert(ChainStatus::Invalid);
+                    }
+                    Err(_) => {
+                        chain_status.get_or_insert(ChainStatus::Unreadable);
+                    }
+                }
+            }
+        }
+        if tls.certificate_chain_files.is_empty() {
+            count = tls
+                .certificate_files
+                .first()
+                .and_then(|path| self.certs[path].as_ref().ok())
+                .map_or(0, |certs| certs.len() - 1);
+        }
+        vhost.chain = chain_status.unwrap_or(if count == 0 {
+            ChainStatus::Missing
+        } else {
+            ChainStatus::Present { count }
+        });
+        vhost.key = vhost
+            .keys
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(KeyStatus::Missing);
+    }
+
+    fn leaf(&self, path: &str) -> Option<&CertInfo> {
+        self.certs[path].as_ref().ok()?.first()
+    }
+
+    async fn folders(
+        &mut self,
+        folder: &str,
+        vhosts: &[ScannedVhost],
+    ) -> Result<Vec<SchemeFolderEntry>, ReadError> {
+        let names = match self.remote.list_dir(folder, false).await {
+            Err(ReadError::Denied) if self.elevated().await => {
+                self.remote.list_dir(folder, true).await
+            }
+            result => result,
+        }?;
+        if names.len() > MAX_ENTRIES {
+            return Err(ReadError::TooLarge);
+        }
+        let prefix = format!("{}/", folder.trim_end_matches('/'));
+        let used: HashSet<_> = vhosts
+            .iter()
+            .flat_map(|vhost| tls_paths(&vhost.tls))
+            .filter_map(|path| {
+                path.strip_prefix(&prefix)?
+                    .split_once('/')
+                    .map(|(entry, _)| entry)
+            })
+            .collect();
+        let mut entries: Vec<_> = names
+            .into_iter()
+            .map(|name| SchemeFolderEntry {
+                used: used.contains(name.as_str()),
+                kind: parse_scheme_dir(&name)
+                    .map_or(FolderKind::Other, |scheme| FolderKind::Scheme { scheme }),
+                name,
+            })
+            .collect();
+        entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        Ok(entries)
+    }
+}
+
+fn tls_paths(tls: &VhostTls) -> impl Iterator<Item = &String> {
+    tls.certificate_files
+        .iter()
+        .chain(&tls.certificate_key_files)
+        .chain(&tls.certificate_chain_files)
+}
+
+fn warn_once(warnings: &mut Vec<&'static str>, code: &'static str) {
+    if !warnings.contains(&code) {
+        warnings.push(code);
+    }
+}
+
+fn key_read_error(error: ReadError) -> KeyStatus {
+    match error {
+        ReadError::NotFound => KeyStatus::Missing,
+        ReadError::InvalidPath | ReadError::TooLarge => KeyStatus::Invalid,
+        error => KeyStatus::NotReadable {
+            sudo_needed: error == ReadError::Denied,
+        },
+    }
+}
+
+fn has_private_key(bytes: &[u8]) -> bool {
+    bytes.split(|&byte| byte == b'\n').any(|line| {
+        line.strip_suffix(b"\r")
+            .unwrap_or(line)
+            .strip_prefix(b"-----BEGIN ")
+            .is_some_and(|label| label.ends_with(b"PRIVATE KEY-----"))
+    })
+}
+
+fn decode_key(bytes: &[u8]) -> Result<Document, KeyStatus> {
+    match keys::decode(bytes, None) {
+        Ok((_, info)) => Document::from_pem(&info.public_key_pem)
+            .map(|(_, document)| document)
+            .map_err(|_| KeyStatus::Invalid),
+        Err(error) => Err(match code_of(&error) {
+            Some("CERT_KEY_PASSPHRASE_REQUIRED" | "CERT_KEY_LEGACY_ENCRYPTED") => {
+                KeyStatus::Encrypted
+            }
+            _ => KeyStatus::Invalid,
+        }),
+    }
+}
+
+fn apache_hostname(name: &str) -> &str {
+    let name = name.split_once("://").map_or(name, |(_, host)| host);
+    if let Some((ip, _)) = name.strip_prefix('[').and_then(|host| host.split_once(']')) {
+        return ip;
+    }
+    if let Some((host, port)) = name.split_once(':')
+        && port.parse::<u16>().is_ok()
+    {
+        return host;
+    }
+    name
+}
+
+fn san_covers(san: &str, name: &str) -> bool {
+    let name = apache_hostname(name);
+    if let Ok(ip) = name.parse::<IpAddr>() {
+        return san.strip_prefix("IP:").and_then(|san| san.parse().ok()) == Some(ip);
+    }
+    let Some(san) = san.strip_prefix("DNS:") else {
+        return false;
+    };
+    if name.contains(['*', '?'])
+        && !name
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case(san.trim_end_matches('.'))
+    {
+        return false;
+    }
+    crate::certs::fetch::dns_matches(san, name)
+}
+
+fn has_vhosts(output: &ExecOutput) -> bool {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|line| line.trim() == "VirtualHost configuration:")
+}
+
+pub(super) async fn discover<'a>(
+    remote: &'a mut impl Remote,
+    config: &ServerConfig,
+    now: i64,
+    get_password: &'a PasswordSource<'a>,
+    sudo_status: &'a mut SudoStatus,
+) -> Result<ServerScan, String> {
+    let mut discovery = Discovery {
+        remote,
+        sudo_status,
+        get_password,
+        sftp_failed: false,
+        file_reads: 0,
+        hit_read_limit: false,
+        certs: HashMap::new(),
+        keys: HashMap::new(),
+        embedded_keys: HashMap::new(),
+    };
+    let mut output = discovery.remote.exec(DUMP).await?;
+    if !discovery.sudo_status.blocks_elevation() && output.exit != Some(127) && !has_vhosts(&output)
+    {
+        match discovery
+            .remote
+            .elevated_dump(DUMP, discovery.get_password)
+            .await
+        {
+            Ok((status, elevated)) => {
+                discovery.record_sudo(status);
+                output = elevated;
+            }
+            Err(status) => discovery.record_sudo(status),
+        }
+    }
+    let apache_found = output.exit != Some(127);
+    let status = if !apache_found {
+        ScanStatus::ApacheNotFound
+    } else if !has_vhosts(&output) {
+        ScanStatus::DumpUnavailable
+    } else {
+        ScanStatus::Ok
+    };
+    let mut warnings = Vec::new();
+    if matches!(status, ScanStatus::DumpUnavailable) {
+        warnings.push("SERVER_CERTS_DUMP_UNAVAILABLE");
+    }
+    if apache_found && output.exit.is_some_and(|code| code != 0) {
+        warnings.push("SERVER_CERTS_DUMP_FAILED");
+    }
+    let dump = if apache_found {
+        parse_vhosts_dump(&String::from_utf8_lossy(&output.stdout)).map_err(|e| error(e.code()))?
+    } else {
+        Default::default()
+    };
+    let mut groups = Vec::<Vec<usize>>::new();
+    let mut config_indices = HashMap::new();
+    let mut vhosts: Vec<_> = dump
+        .vhosts
+        .into_iter()
+        .enumerate()
+        .map(|(index, reference)| {
+            let group = *config_indices
+                .entry(reference.file.clone())
+                .or_insert_with(|| {
+                    groups.push(Vec::new());
+                    groups.len() - 1
+                });
+            groups[group].push(index);
+            ScannedVhost {
+                reference,
+                tls: VhostTls::default(),
+                certificates: Vec::new(),
+                certificate_error: None,
+                chain: ChainStatus::Missing,
+                key: KeyStatus::Missing,
+                keys: Vec::new(),
+                san_covers_name: false,
+                expiry_state: None,
+                warnings: Vec::new(),
+            }
+        })
+        .collect();
+    for indices in groups {
+        let path = &vhosts[indices[0]].reference.file;
+        let bytes = discovery.file(path).await;
+        for index in indices {
+            tokio::task::yield_now().await;
+            let vhost = &mut vhosts[index];
+            match &bytes {
+                Ok(bytes) => match parse_vhost_block(
+                    &String::from_utf8_lossy(bytes),
+                    vhost.reference.line,
+                    dump.server_root.as_deref().unwrap_or_default(),
+                ) {
+                    Ok(tls) => vhost.tls = tls,
+                    Err(error) => vhost.warnings.push(error.code()),
+                },
+                Err(error) => {
+                    vhost.warnings.push(error.code());
+                    vhost.certificate_error = Some(error.code());
+                    vhost.chain = ChainStatus::Unreadable;
+                    vhost.key = KeyStatus::NotReadable {
+                        sudo_needed: *error == ReadError::Denied,
+                    };
+                }
+            }
+        }
+    }
+    for vhost in &mut vhosts {
+        tokio::task::yield_now().await;
+        if vhost.certificate_error.is_none() {
+            discovery.scan_vhost(vhost, now, config.warn_days).await;
+        }
+    }
+    let folders = match &config.scheme_folder {
+        Some(folder) => discovery
+            .folders(folder, &vhosts)
+            .await
+            .unwrap_or_else(|error| {
+                warnings.push(error.code());
+                Vec::new()
+            }),
+        None => Vec::new(),
+    };
+    if discovery.hit_read_limit {
+        warn_once(&mut warnings, ReadError::Limit.code());
+    }
+    Ok(ServerScan {
+        server_id: config.id.clone(),
+        scanned_at: now,
+        status,
+        apache_found,
+        server_root: dump.server_root,
+        sudo_status: *discovery.sudo_status,
+        vhosts,
+        folders,
+        warnings,
+        skipped: dump.skipped,
+    })
+}

@@ -23,7 +23,20 @@ impl Drop for PendingChannel {
 }
 
 const FAILED: &str = ui_code("SUDO_FAILED");
-pub(super) const SEARCH: &str = "for p in /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/sftp-server /usr/lib/sftp-server /usr/sbin/sftp-server; do if [ -x \"$p\" ]; then printf '%s\\n' \"$p\"; exit 0; fi; done; exit 1";
+pub(crate) const SEARCH: &str = "for p in /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/sftp-server /usr/lib/sftp-server /usr/sbin/sftp-server; do if [ -x \"$p\" ]; then printf '%s\\n' \"$p\"; exit 0; fi; done; exit 1";
+
+// Only accept fixed candidates before using the path in a shell command.
+pub(crate) fn allowed_server(path: &str) -> bool {
+    [
+        "/usr/lib/openssh/sftp-server",
+        "/usr/libexec/openssh/sftp-server",
+        "/usr/lib/ssh/sftp-server",
+        "/usr/libexec/sftp-server",
+        "/usr/lib/sftp-server",
+        "/usr/sbin/sftp-server",
+    ]
+    .contains(&path)
+}
 
 // No Debug implementation: this buffer must never enter diagnostics.
 struct Secret(Vec<u8>);
@@ -33,7 +46,7 @@ impl Drop for Secret {
         std::hint::black_box(&mut self.0);
     }
 }
-fn denied(output: &[u8]) -> bool {
+pub(crate) fn denied(output: &[u8]) -> bool {
     let text = String::from_utf8_lossy(output).to_ascii_lowercase();
     [
         "not in the sudoers",
@@ -108,17 +121,7 @@ impl SshManager {
                 .await
                 .map_err(|_| ui_code("SUDO_NO_SFTP"))?;
             let path = path.trim();
-            // Only accept the fixed candidates; never execute arbitrary stdout.
-            if ![
-                "/usr/lib/openssh/sftp-server",
-                "/usr/libexec/openssh/sftp-server",
-                "/usr/lib/ssh/sftp-server",
-                "/usr/libexec/sftp-server",
-                "/usr/lib/sftp-server",
-                "/usr/sbin/sftp-server",
-            ]
-            .contains(&path)
-            {
+            if !allowed_server(path) {
                 return Err(ui_code("SUDO_NO_SFTP"));
             }
             let channel = session

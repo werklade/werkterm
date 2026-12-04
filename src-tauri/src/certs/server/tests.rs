@@ -1,0 +1,857 @@
+use super::{
+    discovery::{ReadError, Remote, SudoStatus, discover},
+    exec::{
+        ExecChannel, ExecOutput, MAX_BYTES, PasswordSource, SUDO_PROMPT, SUDO_READY, collect,
+        exec_capped, negotiate_sudo, sudo_command,
+    },
+    *,
+};
+use rcgen::{CertificateParams, DnType, KeyPair};
+use russh::ChannelMsg;
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use time::OffsetDateTime;
+
+const NOW: i64 = 1_800_000_000;
+const PASSWORD: &str = "fake secret with spaces";
+const FOLDER: &str = "/certs";
+
+fn config() -> ServerConfig {
+    serde_json::from_value(json!({
+        "id": "test-1", "name": "Apache", "sessionId": "saved", "sudo": false,
+        "schemeFolder": FOLDER,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn validates_server_config() {
+    let valid = config();
+    assert_eq!(valid.warn_days, 30);
+    assert!(valid.validate().is_ok());
+    for id in ["", "has space", "é", "x/y", &"a".repeat(65)] {
+        let config = ServerConfig {
+            id: id.into(),
+            ..valid.clone()
+        };
+        assert_eq!(config.validate().unwrap_err(), INVALID_CONFIG);
+    }
+    for days in [0, 366] {
+        assert!(
+            ServerConfig {
+                warn_days: days,
+                ..valid.clone()
+            }
+            .validate()
+            .is_err()
+        );
+    }
+    for name in ["", "Invalid\n", &"é".repeat(201)] {
+        assert!(
+            ServerConfig {
+                name: name.into(),
+                ..valid.clone()
+            }
+            .validate()
+            .is_err()
+        );
+    }
+    assert!(
+        ServerConfig {
+            name: "é".repeat(200),
+            ..valid.clone()
+        }
+        .validate()
+        .is_ok()
+    );
+    assert!(
+        ServerConfig {
+            scheme_folder: Some("relative".into()),
+            ..valid
+        }
+        .validate()
+        .is_err()
+    );
+}
+
+#[derive(Default)]
+struct FakeExec {
+    messages: VecDeque<ChannelMsg>,
+    input: Vec<u8>,
+    writes_after_reads: Vec<usize>,
+    reads: usize,
+    closed: bool,
+    stall: bool,
+}
+
+impl ExecChannel for FakeExec {
+    async fn start(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    async fn write(&mut self, input: &[u8]) -> Result<(), String> {
+        self.input.extend_from_slice(input);
+        self.writes_after_reads.push(self.reads);
+        Ok(())
+    }
+    async fn eof(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    async fn receive(&mut self) -> Option<ChannelMsg> {
+        self.reads += 1;
+        if self.stall {
+            std::future::pending().await
+        } else {
+            self.messages.pop_front()
+        }
+    }
+    async fn close(&mut self) {
+        self.closed = true;
+    }
+}
+
+#[tokio::test]
+async fn exec_caps_output_and_closes() {
+    let mut channel = FakeExec {
+        messages: [
+            ChannelMsg::Data {
+                data: vec![b'a'; MAX_BYTES].into(),
+            },
+            ChannelMsg::ExtendedData {
+                data: vec![b'b'; 65 * 1024].into(),
+                ext: 1,
+            },
+            ChannelMsg::ExitStatus { exit_status: 127 },
+        ]
+        .into(),
+        ..FakeExec::default()
+    };
+    let output = exec_capped(&mut channel, "fixed", PHASE).await.unwrap();
+    assert_eq!(output.stdout.len(), MAX_BYTES);
+    assert_eq!(output.stderr, vec![b'b'; 64 * 1024]);
+    assert_eq!(output.exit, Some(127));
+    assert!(channel.input.is_empty());
+    assert!(channel.closed);
+
+    let mut channel = FakeExec {
+        messages: [
+            ChannelMsg::Data {
+                data: vec![0; MAX_BYTES].into(),
+            },
+            ChannelMsg::Data {
+                data: vec![0].into(),
+            },
+        ]
+        .into(),
+        ..FakeExec::default()
+    };
+    assert_eq!(
+        exec_capped(&mut channel, "fixed", PHASE)
+            .await
+            .err()
+            .unwrap(),
+        "SERVER_CERTS_TOO_LARGE"
+    );
+    assert!(channel.closed);
+}
+
+#[tokio::test]
+async fn exec_timeout_closes() {
+    let mut channel = FakeExec {
+        stall: true,
+        ..FakeExec::default()
+    };
+    assert_eq!(
+        exec_capped(&mut channel, "fixed", Duration::from_millis(5))
+            .await
+            .err()
+            .unwrap(),
+        "SERVER_CERTS_TIMEOUT"
+    );
+    assert!(channel.closed);
+}
+
+#[derive(Default)]
+struct FakeRemote {
+    files: HashMap<String, (Vec<u8>, bool)>,
+    reads: Vec<(String, bool)>,
+    commands: Vec<String>,
+    entries: Vec<String>,
+    dump: String,
+    apache_missing: bool,
+    protected_dump: bool,
+    protected_folder: bool,
+    nopasswd: bool,
+    wrong_password: bool,
+    password_writes: usize,
+    elevated: bool,
+}
+
+impl Remote for FakeRemote {
+    async fn exec(&mut self, command: &str) -> Result<ExecOutput, String> {
+        self.commands.push(command.into());
+        let (exit, stdout) = if self.apache_missing {
+            (127, "")
+        } else if self.protected_dump {
+            (1, "")
+        } else {
+            (0, self.dump.as_str())
+        };
+        Ok(ExecOutput {
+            stdout: stdout.as_bytes().to_vec(),
+            exit: Some(exit),
+            ..ExecOutput::default()
+        })
+    }
+
+    async fn elevated_dump(
+        &mut self,
+        action: &str,
+        get_password: &PasswordSource<'_>,
+    ) -> Result<(SudoStatus, ExecOutput), SudoStatus> {
+        let status = self.sudo(action, get_password).await?;
+        Ok((
+            status,
+            ExecOutput {
+                stdout: self.dump.as_bytes().to_vec(),
+                exit: Some(0),
+                ..ExecOutput::default()
+            },
+        ))
+    }
+
+    async fn enable_sftp(
+        &mut self,
+        get_password: &PasswordSource<'_>,
+    ) -> Result<SudoStatus, SudoStatus> {
+        let status = self
+            .sudo("exec /usr/lib/openssh/sftp-server", get_password)
+            .await?;
+        self.elevated = true;
+        Ok(status)
+    }
+
+    async fn read_file(
+        &mut self,
+        path: &str,
+        max_bytes: usize,
+        elevated: bool,
+    ) -> Result<Vec<u8>, ReadError> {
+        self.reads.push((path.into(), elevated));
+        assert!(!path.contains("${"));
+        let (bytes, protected) = self.files.get(path).ok_or(ReadError::NotFound)?;
+        if *protected && !elevated {
+            return Err(ReadError::Denied);
+        }
+        if bytes.len() > max_bytes {
+            return Err(ReadError::TooLarge);
+        }
+        assert!(!elevated || self.elevated);
+        Ok(bytes.clone())
+    }
+
+    async fn list_dir(&mut self, path: &str, elevated: bool) -> Result<Vec<String>, ReadError> {
+        assert_eq!(path, FOLDER);
+        if self.protected_folder && !elevated {
+            return Err(ReadError::Denied);
+        }
+        Ok(self.entries.clone())
+    }
+}
+
+fn certificate(names: &[&str], days: i64, key: &KeyPair) -> String {
+    let mut params = CertificateParams::new(
+        names
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    params.distinguished_name.push(DnType::CommonName, names[0]);
+    params.not_before = OffsetDateTime::from_unix_timestamp(NOW - 90 * 86400).unwrap();
+    params.not_after = OffsetDateTime::from_unix_timestamp(NOW + days * 86400).unwrap();
+    params.self_signed(key).unwrap().pem()
+}
+
+impl FakeRemote {
+    async fn sudo(
+        &mut self,
+        action: &str,
+        get_password: &PasswordSource<'_>,
+    ) -> Result<SudoStatus, SudoStatus> {
+        let command = sudo_command(action);
+        self.commands.push(command.clone());
+        let mut channel = FakeExec::default();
+        if !self.nopasswd {
+            channel.messages.push_back(stderr(SUDO_PROMPT));
+        }
+        let ready = format!("{SUDO_READY}\n");
+        channel.messages.push_back(stderr(if self.wrong_password {
+            SUDO_PROMPT
+        } else {
+            &ready
+        }));
+        let result = negotiate_sudo(&mut channel, &command, get_password, PHASE).await;
+        self.password_writes += channel.writes_after_reads.len();
+        result.map(|(status, _)| status)
+    }
+
+    fn file(&mut self, path: impl Into<String>, text: String, protected: bool) {
+        self.files
+            .insert(path.into(), (text.into_bytes(), protected));
+    }
+
+    fn test_bed() -> Self {
+        let mut remote = Self {
+            dump: "VirtualHost configuration:\n".into(),
+            ..Self::default()
+        };
+        let key = KeyPair::generate().unwrap();
+        let other_key = KeyPair::generate().unwrap();
+        let mut conf = String::new();
+        for (host, days) in [
+            ("alpha", 60),
+            ("beta", 10),
+            ("gamma", -1),
+            ("delta", 60),
+            ("epsilon", 60),
+            ("eta", 60),
+            ("theta", 60),
+            ("iota", 60),
+        ] {
+            let name = format!("{host}.example.test");
+            let cert_host = if host == "epsilon" {
+                "delta.example.test"
+            } else {
+                &name
+            };
+            let entry = if host == "eta" {
+                format!("{cert_host}-current")
+            } else {
+                format!("{cert_host}-2026.01-2027.11")
+            };
+            let base = format!("{FOLDER}/{entry}");
+            let cert_path = if host == "iota" {
+                "${UNRESOLVED}/cert.pem".into()
+            } else {
+                format!("{base}/cert.pem")
+            };
+            let key_path = format!("{base}/key.pem");
+            let chain_path = format!("{base}/chain.pem");
+            if host == "eta" {
+                conf.push_str("<IfModule mod_ssl.c>\n");
+            }
+            let line = conf.lines().count() + 1;
+            remote
+                .dump
+                .push_str(&format!("192.0.2.1:443 {name} (/sites.conf:{line})\n"));
+            conf.push_str(&format!("<VirtualHost *:443>\nServerName {name}\nSSLCertificateFile {cert_path}\nSSLCertificateKeyFile {key_path}\n"));
+            if host == "alpha" {
+                conf.push_str(&format!(
+                    "ServerAlias www.alpha.example.test\nSSLCertificateChainFile {chain_path}\n"
+                ));
+            }
+            conf.push_str("</VirtualHost>\n");
+            if host == "eta" {
+                conf.push_str("</IfModule>\n");
+            }
+            if host != "epsilon" && host != "iota" {
+                remote.entries.push(entry);
+                let mut names = vec![name.as_str()];
+                if host == "delta" {
+                    names.push("epsilon.example.test");
+                }
+                if host == "alpha" {
+                    names.push("*.alpha.example.test");
+                }
+                remote.file(cert_path, certificate(&names, days, &key), false);
+                remote.file(
+                    key_path,
+                    if host == "gamma" {
+                        other_key.serialize_pem()
+                    } else {
+                        key.serialize_pem()
+                    },
+                    host == "eta",
+                );
+            }
+            if host == "alpha" {
+                remote.file(
+                    chain_path,
+                    certificate(&["ca.example.test"], 90, &other_key),
+                    false,
+                );
+            }
+        }
+        remote
+            .entries
+            .push("orphan.example.test-2026.01-2027.11".into());
+        remote.dump.push_str("ServerRoot: \"/etc/apache2\"\n");
+        remote.file("/sites.conf", conf, false);
+        remote
+    }
+}
+
+async fn scan(remote: &mut FakeRemote, config: &ServerConfig, password: Option<&str>) -> Value {
+    let password = password.map(str::to_owned);
+    let manager = ServerCertsManager::default();
+    let mut sudo = manager.sudo_scan(config, 0);
+    let result = discover(
+        remote,
+        config,
+        NOW,
+        &move || {
+            let password = password.clone().map(Zeroizing::new);
+            Box::pin(async move { Ok(password) })
+        },
+        &mut sudo.status,
+    )
+    .await;
+    if let Err(error) = &result {
+        assert!(!error.contains(PASSWORD));
+    }
+    let json = serde_json::to_value(result.unwrap()).unwrap();
+    assert!(!json.to_string().contains(PASSWORD));
+    assert!(!json.to_string().contains("PRIVATE KEY"));
+    json
+}
+
+#[tokio::test]
+async fn discovers_vhosts_and_scheme_folders_with_and_without_sudo() {
+    let mut remote = FakeRemote::test_bed();
+    let mut config = config();
+    let result = scan(&mut remote, &config, None).await;
+    assert_eq!(result["status"], "ok");
+    assert_eq!(result["sudoStatus"], "off");
+    assert_eq!(remote.commands.len(), 1);
+    assert!(
+        remote
+            .commands
+            .iter()
+            .all(|command| !command.contains("sudo"))
+    );
+    let hosts = result["vhosts"].as_array().unwrap();
+    assert_eq!(hosts.len(), 8);
+    assert_eq!(hosts[0]["expiryState"], "ok");
+    assert_eq!(hosts[0]["chain"], json!({"status": "present", "count": 1}));
+    assert_eq!(hosts[0]["sanCoversName"], true);
+    assert_eq!(
+        hosts[0]["certificates"][0]["subjectCn"],
+        "alpha.example.test"
+    );
+    assert_eq!(hosts[1]["expiryState"], "warn");
+    assert_eq!(hosts[1]["certificates"][0]["daysLeft"], 10);
+    assert_eq!(hosts[2]["expiryState"], "expired");
+    assert_eq!(hosts[2]["key"]["status"], "mismatch");
+    assert_eq!(hosts[3]["certificates"], hosts[4]["certificates"]);
+    assert_eq!(hosts[4]["sanCoversName"], true);
+    assert_eq!(hosts[5]["tls"]["conditional"], true);
+    assert_eq!(
+        hosts[5]["key"],
+        json!({"status": "notReadable", "sudoNeeded": true})
+    );
+    assert_eq!(hosts[6]["chain"]["status"], "missing");
+    assert_eq!(hosts[7]["warnings"], json!(["SERVER_CERTS_INVALID_PATH"]));
+    assert_eq!(
+        remote
+            .reads
+            .iter()
+            .filter(|(path, _)| path == "/sites.conf")
+            .count(),
+        1
+    );
+    assert_eq!(
+        remote
+            .reads
+            .iter()
+            .filter(|(path, _)| path.contains("/delta.") && path.ends_with("cert.pem"))
+            .count(),
+        1
+    );
+
+    let folders = result["folders"].as_array().unwrap();
+    assert!(
+        folders
+            .iter()
+            .any(|entry| entry["name"] == "eta.example.test-current"
+                && entry["kind"] == "other"
+                && entry["used"] == true)
+    );
+    assert!(
+        folders
+            .iter()
+            .any(|entry| entry["fqdn"] == "orphan.example.test"
+                && entry["kind"] == "scheme"
+                && entry["used"] == false)
+    );
+
+    config.sudo = true;
+    remote.nopasswd = true;
+    remote.protected_dump = true;
+    remote.files.get_mut("/sites.conf").unwrap().1 = true;
+    let result = scan(&mut remote, &config, None).await;
+    assert_eq!(result["sudoStatus"], "nopasswd");
+    assert_eq!(result["vhosts"][5]["key"]["status"], "match");
+    assert!(remote.commands.iter().any(|cmd| {
+        cmd.starts_with("LC_ALL=C command -p sudo -k -S -p '[werkterm-sudo-prompt]' sh -c '")
+    }));
+}
+
+#[tokio::test]
+async fn apache_missing_and_sudo_password_outcomes() {
+    let mut remote = FakeRemote {
+        apache_missing: true,
+        ..FakeRemote::default()
+    };
+    let mut config = config();
+    let missing = scan(&mut remote, &config, None).await;
+    assert_eq!(missing["status"], "apacheNotFound");
+    assert_eq!(missing["apacheFound"], false);
+    assert!(remote.reads.is_empty());
+
+    let mut remote = FakeRemote::test_bed();
+    config.sudo = true;
+    let result = scan(&mut remote, &config, None).await;
+    assert_eq!(result["sudoStatus"], "passwordMissing");
+    assert_eq!(result["vhosts"][5]["key"]["sudoNeeded"], true);
+
+    remote.protected_dump = true;
+    let result = scan(&mut remote, &config, Some(PASSWORD)).await;
+    assert_eq!(result["sudoStatus"], "password");
+    assert_eq!(result["vhosts"][5]["key"]["status"], "match");
+    assert!(remote.commands.iter().any(|cmd| {
+        cmd.starts_with("LC_ALL=C command -p sudo -k -S -p '[werkterm-sudo-prompt]' sh -c '")
+    }));
+
+    remote.wrong_password = true;
+    remote.protected_folder = true;
+    remote.password_writes = 0;
+    remote.commands.clear();
+    let result = scan(&mut remote, &config, Some(PASSWORD)).await;
+    assert_eq!(result["sudoStatus"], "wrongPassword");
+    assert_eq!(result["status"], "dumpUnavailable");
+    assert_eq!(remote.password_writes, 1);
+    assert_eq!(remote.commands.len(), 2);
+    assert!(
+        remote
+            .commands
+            .iter()
+            .all(|command| !command.contains(PASSWORD))
+    );
+}
+
+#[tokio::test]
+async fn respects_scan_read_limit() {
+    let mut remote = FakeRemote {
+        dump: "VirtualHost configuration:\n".into(),
+        ..FakeRemote::default()
+    };
+    for index in 0..501 {
+        remote
+            .dump
+            .push_str(&format!("192.0.2.1:443 example.test (/conf/{index}:1)\n"));
+    }
+    let result = scan(&mut remote, &config(), None).await;
+    assert_eq!(remote.reads.len(), 500);
+    assert_eq!(result["warnings"], json!(["SERVER_CERTS_READ_LIMIT"]));
+    assert_eq!(
+        result["vhosts"][500]["warnings"],
+        json!(["SERVER_CERTS_READ_LIMIT"])
+    );
+}
+
+fn stderr(text: &str) -> ChannelMsg {
+    ChannelMsg::ExtendedData {
+        data: text.as_bytes().to_vec().into(),
+        ext: 1,
+    }
+}
+
+#[tokio::test]
+async fn sudo_negotiation_writes_only_once_after_a_prompt() {
+    let ready = format!("{SUDO_READY}\n");
+    let cases = [
+        (
+            vec![ready.as_str()],
+            Some(PASSWORD),
+            Ok(SudoStatus::Nopasswd),
+            None,
+        ),
+        (
+            vec!["[werkterm-", "sudo-prompt]", ready.as_str()],
+            Some(PASSWORD),
+            Ok(SudoStatus::Password),
+            Some(2),
+        ),
+        (
+            vec![SUDO_PROMPT, "Sorry, try again.\n", SUDO_PROMPT],
+            Some(PASSWORD),
+            Err(SudoStatus::WrongPassword),
+            Some(1),
+        ),
+        (
+            // passwd_tries=1 or pam_faillock: sudo exits after one wrong password.
+            vec![
+                SUDO_PROMPT,
+                "sudo: 1 incorrect password attempt
+",
+            ],
+            Some(PASSWORD),
+            Err(SudoStatus::WrongPassword),
+            Some(1),
+        ),
+        (
+            vec![SUDO_PROMPT],
+            None,
+            Err(SudoStatus::PasswordMissing),
+            None,
+        ),
+        (
+            vec!["sample is not in the sudoers file.\n"],
+            Some(PASSWORD),
+            Err(SudoStatus::Denied),
+            None,
+        ),
+        (
+            vec!["sudo: command unavailable\n"],
+            Some(PASSWORD),
+            Err(SudoStatus::Failed),
+            None,
+        ),
+    ];
+    for (messages, password, expected, write_after) in cases {
+        let mut channel = FakeExec {
+            messages: messages
+                .into_iter()
+                .map(stderr)
+                .chain([ChannelMsg::ExitStatus { exit_status: 1 }])
+                .collect(),
+            ..FakeExec::default()
+        };
+        let result = negotiate_sudo(
+            &mut channel,
+            &sudo_command("true"),
+            &move || {
+                Box::pin(async move { Ok(password.map(|value| Zeroizing::new(value.to_owned()))) })
+            },
+            PHASE,
+        )
+        .await;
+        assert_eq!(result.map(|(status, _)| status), expected);
+        assert_eq!(
+            channel.writes_after_reads,
+            write_after.into_iter().collect::<Vec<_>>()
+        );
+        let expected_input = if write_after.is_some() {
+            format!("{PASSWORD}\n")
+        } else {
+            String::new()
+        };
+        assert_eq!(channel.input, expected_input.as_bytes());
+    }
+}
+
+#[tokio::test]
+async fn reports_not_needed_when_all_files_are_readable() {
+    let mut remote = FakeRemote::test_bed();
+    for (_, protected) in remote.files.values_mut() {
+        *protected = false;
+    }
+    let config = ServerConfig {
+        sudo: true,
+        ..config()
+    };
+    let mut status = SudoStatus::NotNeeded;
+    let result = discover(
+        &mut remote,
+        &config,
+        NOW,
+        &|| panic!("no password lookup needed"),
+        &mut status,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(result).unwrap()["sudoStatus"],
+        "notNeeded"
+    );
+    assert_eq!(remote.commands.len(), 1);
+    assert!(!remote.commands[0].contains("sudo"));
+}
+
+#[tokio::test]
+async fn scans_each_leaf_and_pairs_keys_by_position_with_embedded_fallback() {
+    let names = ["dual.example.test", "alias.example.test"];
+    let mut remote = FakeRemote {
+        dump: "VirtualHost configuration:\n192.0.2.1:443 dual.example.test (/dual.conf:1)\n".into(),
+        ..FakeRemote::default()
+    };
+    let config_text = "<VirtualHost *:443>\nServerName dual.example.test\nServerAlias alias.example.test\nSSLCertificateFile /first.pem\nSSLCertificateFile /second.pem\n";
+    let first = KeyPair::generate().unwrap();
+    let second = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+    remote.file("/first.pem", certificate(&names, 60, &first), false);
+    remote.file(
+        "/second.pem",
+        format!(
+            "{}{}",
+            certificate(&names[..1], -1, &second),
+            second.serialize_pem()
+        ),
+        false,
+    );
+    remote.file("/first.key", first.serialize_pem(), false);
+    remote.file("/second.key", second.serialize_pem(), false);
+
+    remote.file("/dual.conf", format!("{config_text}SSLCertificateKeyFile /second.key\nSSLCertificateKeyFile /first.key\n</VirtualHost>\n"), false);
+    let result = scan(&mut remote, &config(), None).await;
+    let host = &result["vhosts"][0];
+    assert_eq!(host["certificates"].as_array().unwrap().len(), 2);
+    assert_eq!(host["certificates"][0]["daysLeft"], 60);
+    assert_eq!(host["certificates"][1]["daysLeft"], -1);
+    assert_eq!(host["expiryState"], "expired");
+    assert_eq!(host["sanCoversName"], false);
+    assert_eq!(
+        host["keys"],
+        json!([{"status": "mismatch"}, {"status": "mismatch"}])
+    );
+    assert_eq!(host["key"]["status"], "mismatch");
+
+    remote.file(
+        "/dual.conf",
+        format!("{config_text}SSLCertificateKeyFile /first.key\n</VirtualHost>\n"),
+        false,
+    );
+    let result = scan(&mut remote, &config(), None).await;
+    assert_eq!(
+        result["vhosts"][0]["keys"],
+        json!([{"status": "match"}, {"status": "match"}])
+    );
+    assert_eq!(result["vhosts"][0]["key"]["status"], "match");
+
+    remote.file(
+        "/dual.conf",
+        format!("{config_text}</VirtualHost>\n"),
+        false,
+    );
+    let result = scan(&mut remote, &config(), None).await;
+    assert_eq!(
+        result["vhosts"][0]["keys"],
+        json!([{"status": "missing"}, {"status": "match"}])
+    );
+    assert_eq!(result["vhosts"][0]["key"]["status"], "missing");
+}
+
+#[tokio::test]
+async fn sudo_stdout_before_ready_is_collected() {
+    let mut channel = FakeExec {
+        messages: [
+            ChannelMsg::Data {
+                data: b"first line\n".to_vec().into(),
+            },
+            stderr(&format!("{SUDO_READY}\nwarning\n")),
+            ChannelMsg::Data {
+                data: b"second line\n".to_vec().into(),
+            },
+            ChannelMsg::ExitStatus { exit_status: 0 },
+        ]
+        .into(),
+        ..FakeExec::default()
+    };
+    let (status, buffered) = negotiate_sudo(
+        &mut channel,
+        &sudo_command("true"),
+        &|| panic!("unexpected password lookup"),
+        PHASE,
+    )
+    .await
+    .unwrap();
+    let output = collect(&mut channel, buffered).await.unwrap();
+    assert_eq!(status, SudoStatus::Nopasswd);
+    assert_eq!(output.stdout, b"first line\nsecond line\n");
+    assert_eq!(output.stderr, b"warning\n");
+    assert_eq!(output.exit, Some(0));
+}
+
+#[tokio::test]
+async fn rejected_password_is_suppressed_until_reset_or_fingerprint_change() {
+    let manager = ServerCertsManager::default();
+    let config = ServerConfig {
+        sudo: true,
+        ..config()
+    };
+    let mut remote = FakeRemote::test_bed();
+    remote.wrong_password = true;
+    for (fingerprint, reset, expected_writes) in
+        [(1, false, 1), (1, false, 0), (1, true, 1), (2, false, 1)]
+    {
+        if reset {
+            manager.reset_password_state(&config.id).await;
+        }
+        remote.commands.clear();
+        remote.password_writes = 0;
+        let mut sudo = manager.sudo_scan(&config, fingerprint);
+        let result = discover(
+            &mut remote,
+            &config,
+            NOW,
+            &|| Box::pin(async { Ok(Some(Zeroizing::new(PASSWORD.into()))) }),
+            &mut sudo.status,
+        )
+        .await
+        .unwrap();
+        let result = serde_json::to_value(result).unwrap();
+        assert_eq!(result["sudoStatus"], "wrongPassword");
+        assert_eq!(result["vhosts"][5]["key"]["status"], "notReadable");
+        assert_eq!(remote.password_writes, expected_writes);
+        assert_eq!(remote.commands.len(), 1 + expected_writes);
+    }
+}
+
+#[tokio::test]
+async fn mismatched_or_missing_binding_never_reads_or_sends_password() {
+    let manager = ServerCertsManager::default();
+    let config = ServerConfig {
+        sudo: true,
+        ..config()
+    };
+    let mut remote = FakeRemote::test_bed();
+    for stored in [None, Some(session_binding("different session"))] {
+        let stored = stored.as_deref();
+        let config_ref = &config;
+        let password: &PasswordSource<'_> = &move || {
+            Box::pin(async move {
+                bound_password(&config_ref.id, &config_ref.session_id, |account| {
+                    assert_eq!(account, binding_account(&config_ref.id));
+                    std::future::ready(Ok(stored.map(|value| Zeroizing::new(value.into()))))
+                })
+                .await
+            })
+        };
+        let mut sudo = manager.sudo_scan(&config, 1);
+        let result = discover(&mut remote, &config, NOW, password, &mut sudo.status)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(result).unwrap()["sudoStatus"],
+            "passwordMissing"
+        );
+        assert_eq!(remote.password_writes, 0);
+    }
+}
+
+#[test]
+fn idle_slot_cleanup_preserves_active_and_replacement_slots() {
+    let manager = ServerCertsManager::default();
+    let slot = manager.slot("server");
+    let scan = Arc::clone(&slot);
+    let state = scan.state.try_lock().unwrap();
+    remove_idle_slot(&manager.slots, "server", slot);
+    assert!(Arc::ptr_eq(&scan, &manager.slot("server")));
+    drop(state);
+
+    manager.slots.lock().unwrap().remove("server");
+    let replacement = manager.slot("server");
+    remove_idle_slot(&manager.slots, "server", scan);
+    assert!(Arc::ptr_eq(&replacement, &manager.slot("server")));
+    remove_idle_slot(&manager.slots, "server", replacement);
+    assert!(manager.slots.lock().unwrap().is_empty());
+}

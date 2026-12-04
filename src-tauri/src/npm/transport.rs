@@ -218,13 +218,13 @@ async fn tcp(connection: &NpmConnection) -> Result<Box<dyn Stream>, String> {
     Ok(Box::new(stream))
 }
 
-pub(super) struct Route<'a> {
+pub(crate) struct Route<'a> {
     session: &'a SavedSession,
     jumps: Vec<&'a SavedSession>,
 }
 
 impl<'a> Route<'a> {
-    pub(super) fn lookup(id: Option<&str>, sessions: &'a [SavedSession]) -> Result<Self, String> {
+    pub(crate) fn lookup(id: Option<&str>, sessions: &'a [SavedSession]) -> Result<Self, String> {
         let session = sessions
             .iter()
             .find(|session| Some(session.id.as_str()) == id && session.kind == "ssh")
@@ -239,14 +239,14 @@ impl<'a> Route<'a> {
         Ok(Self { session, jumps })
     }
 
-    pub(super) fn fingerprint(&self, hasher: &RandomState) -> u64 {
+    pub(crate) fn fingerprint(&self, hasher: &RandomState) -> u64 {
         // SavedSession is the existing serialized settings representation and contains no passwords.
         hasher.hash_one(
             serde_json::to_vec(&(self.session, &self.jumps)).expect("serializable session"),
         )
     }
 
-    pub(super) async fn connect(
+    pub(crate) async fn connect(
         self,
         prompter: Arc<dyn Prompter>,
         cancel: watch::Receiver<bool>,
@@ -267,15 +267,26 @@ impl<'a> Route<'a> {
     }
 }
 
-pub(super) struct SshTransport {
+pub(crate) struct SshTransport {
     handle: Arc<TunnelHandle>,
     _jumps: Vec<TunnelHandle>,
     _socket: SetupSocket,
 }
 
 impl SshTransport {
-    pub(super) fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         self.handle.is_closed()
+    }
+
+    pub(crate) async fn open_session(&self) -> Result<russh::Channel<russh::client::Msg>, String> {
+        let handle = self.handle.clone();
+        let (send, receive) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            if let Err(Ok(channel)) = send.send(handle.channel_open_session().await) {
+                let _ = tokio::time::timeout(Duration::from_secs(30), channel.close()).await;
+            }
+        });
+        receive.await.map_err(ssh_error)?.map_err(ssh_error)
     }
 
     async fn open(&self, connection: &NpmConnection) -> Result<Box<dyn Stream>, String> {
@@ -295,14 +306,14 @@ impl SshTransport {
     }
 }
 
-pub(super) struct IdleDeadline(Instant);
+pub(crate) struct IdleDeadline(Instant);
 
 impl IdleDeadline {
-    pub(super) fn after_use(now: Instant) -> Self {
+    pub(crate) fn after_use(now: Instant) -> Self {
         Self(now + Duration::from_secs(600))
     }
 
-    pub(super) fn remaining(&self, now: Instant) -> Duration {
+    pub(crate) fn remaining(&self, now: Instant) -> Duration {
         self.0.saturating_duration_since(now)
     }
 }

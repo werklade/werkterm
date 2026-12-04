@@ -42,7 +42,7 @@ pub struct CertInfo {
     pub(crate) subject: String,
     pub(crate) issuer: String,
     #[serde(skip)]
-    subject_der: Vec<u8>,
+    pub(super) subject_der: Vec<u8>,
     #[serde(skip)]
     issuer_der: Vec<u8>,
     #[serde(skip)]
