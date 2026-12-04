@@ -491,14 +491,15 @@ export function summaryText(summary: EntrySummary): string {
   return parts.join(" · ");
 }
 
+// A leading formula character (or tab/CR/LF) needs an apostrophe to paste as plain text in spreadsheets.
+export const expiryListCell = (value: string) => (/^[=+\-@\t\r\n]/.test(value) ? `'${value}` : value).replace(/[\t\r\n]+/g, " ");
+
 /** Tab-separated list for the clipboard (pastes into spreadsheets): header, then one line per entry in the given order. */
 export function expiryListText(entries: readonly StoreEntry[], nowSeconds: number, locale: string = currentLocale()): string {
-  // A leading = + - @ (or tab/CR/LF) would be evaluated as a formula by spreadsheets: an apostrophe makes it plain text.
-  const cell = (value: string) => (/^[=+\-@\t\r\n]/.test(value) ? `'${value}` : value).replace(/[\t\r\n]+/g, " ");
   const lines = [[t("cert.req.domain"), t("cert.project.label"), t("cert.overview.validUntil"), t("cert.list.state")].join("\t")];
   for (const entry of entries) {
     const until = entry.certificate ? new Date(entry.certificate.notAfter * 1000).toLocaleDateString(locale) : "";
-    lines.push([cell(entry.domain), cell(entry.project ?? ""), until, t(`cert.state.${entryState(entry, nowSeconds).kind}` as TextKey)].join("\t"));
+    lines.push([expiryListCell(entry.domain), expiryListCell(entry.project ?? ""), until, t(`cert.state.${entryState(entry, nowSeconds).kind}` as TextKey)].join("\t"));
   }
   return lines.join("\n");
 }

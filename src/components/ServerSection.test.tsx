@@ -1,0 +1,187 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it } from "vitest";
+import { setLanguage } from "../i18n";
+import en from "../i18n/en.json";
+import de from "../i18n/de.json";
+import { formatDate } from "../lib/certs";
+import { getDesign } from "../lib/designs";
+import {
+  isTlsVhost, normalizeServerConnections, serverErrorText, serverExpiryLines, sudoStatusText, vhostState,
+  type ServerConnection, type ServerScan, type ScannedVhost, type SudoStatus,
+} from "../lib/servers";
+import { defaultSettings, interpretLoaded, localOnlyKeys, mergeSettings, normalizeSettings, serializeSettings } from "../lib/settings";
+import { toolSettingsPatch, toolSnapshotFor, updateToolSettings } from "../lib/windowSync";
+import { ServerSectionView } from "./ServerSection";
+
+const noop = () => undefined;
+const now = 1_800_000_000;
+const day = 86400;
+const connection: ServerConnection = {
+  id: "apache-1", name: "apache.example.test", sessionId: "ssh-1", sudo: true, schemeFolder: "/etc/apache2/cer",
+};
+const host = (label: string, daysLeft: number, patch: Partial<ScannedVhost> = {}): ScannedVhost => {
+  const name = `${label}.example.test`;
+  return {
+    address: "*", port: 443, serverName: name, aliases: [], file: "/etc/apache2/sites-enabled/secure.conf", line: 12, isDefault: false,
+    tls: {
+      serverName: null, aliases: [], sslEngine: "on", certificateFiles: ["/certs/leaf.pem"], certificateKeyFiles: ["/certs/key.pem"],
+      certificateChainFiles: [], caCertificateFiles: [], macroUses: [], conditional: label === "protected", unresolved: label === "protected",
+    },
+    certificates: [{ subjectCn: name, sans: [name], issuer: "ca.example.test", notBefore: now - 90 * day,
+      notAfter: now + daysLeft * day, fingerprintSha256: "ab".repeat(32), daysLeft }],
+    certificateError: null, chain: { status: "present", count: 2 }, key: { status: "match" }, keys: [{ status: "match" }],
+    sanCoversName: true, expiryState: daysLeft < 0 ? "expired" : daysLeft <= 30 ? "warn" : "ok", warnings: [], ...patch,
+  };
+};
+const scan: ServerScan = {
+  serverId: connection.id, scannedAt: now, status: "ok", apacheFound: true, serverRoot: "/etc/apache2", sudoStatus: "passwordMissing",
+  vhosts: [
+    host("healthy", 90, { aliases: ["alias.example.test"] }), host("warning", 5), host("expired", -1),
+    host("mismatch", 90, { key: { status: "mismatch" } }),
+    host("protected", 90, { key: { status: "notReadable", sudoNeeded: true } }),
+  ],
+  folders: [
+    { kind: "scheme", name: "unused.example.test-2025.10-2026.10", fqdn: "unused.example.test", from: [2025, 10], to: [2026, 10], used: false },
+    { kind: "other", name: "legacy", used: true },
+  ],
+  warnings: ["SERVER_CERTS_READ_LIMIT"], skipped: 0,
+};
+
+afterEach(() => setLanguage("de"));
+
+describe("server settings", () => {
+  it("normalizes defaults and rejects malformed or duplicate entries", () => {
+    const input = [
+      null, [], { ...connection, id: "bad id" }, { ...connection, id: "a".repeat(65) }, { ...connection, name: " " },
+      { ...connection, name: "a".repeat(201) }, { ...connection, sessionId: "" }, { ...connection, sudo: "true" },
+      { ...connection, warnDays: 0 }, { ...connection, warnDays: 366 }, { ...connection, warnDays: 1.5 },
+      { ...connection, schemeFolder: "etc/apache2" }, { ...connection, schemeFolder: "/etc/\n" },
+      { ...connection, name: ` ${connection.name} `, password: "example-secret" }, connection,
+    ];
+    expect(normalizeServerConnections(input)).toEqual([{ ...connection, warnDays: 30 }]);
+    expect(normalizeServerConnections([{
+      ...connection, id: "a".repeat(64), name: "a".repeat(200), schemeFolder: undefined, warnDays: 365,
+    }])).toEqual([{ ...connection, id: "a".repeat(64), name: "a".repeat(200), schemeFolder: undefined, warnDays: 365 }]);
+    expect(defaultSettings.serverConnections).toEqual([]);
+    expect(normalizeSettings({ serverConnections: input }).serverConnections).toEqual([{ ...connection, warnDays: 30 }]);
+    expect(normalizeSettings({ serverConnections: "invalid" }).serverConnections).toEqual([]);
+  });
+
+  it("keeps connections local when loading and merging settings", () => {
+    const mine = normalizeSettings({ serverConnections: [connection] });
+    const theirs = normalizeSettings({ serverConnections: [{ ...connection, id: "remote" }] });
+    expect(localOnlyKeys).toContain("serverConnections");
+    expect(JSON.parse(serializeSettings(mine))).not.toHaveProperty("serverConnections");
+    expect(interpretLoaded(JSON.stringify(theirs), JSON.stringify(mine))).toMatchObject({
+      ok: true, settings: { serverConnections: mine.serverConnections },
+    });
+    expect(mergeSettings(defaultSettings, mine, theirs).serverConnections).toEqual(mine.serverConnections);
+  });
+
+  it("includes connections in tool snapshots and normalized settings patches", () => {
+    const settings = normalizeSettings({ serverConnections: [connection] });
+    const design = getDesign(settings.design);
+    expect(toolSnapshotFor("certificates", settings, design, [], [], []).settings).toMatchObject({
+      serverConnections: settings.serverConnections,
+    });
+    expect(toolSettingsPatch(settings, normalizeSettings(settings))).toEqual({});
+    expect(updateToolSettings(defaultSettings, {}, () => ({ serverConnections: [connection] }))).toEqual({
+      patch: { serverConnections: settings.serverConnections }, pending: { serverConnections: settings.serverConnections },
+    });
+  });
+});
+
+describe("vhost expiry state", () => {
+  it.each([
+    [90, "ok"], [5, "warn"], [-1, "expired"],
+  ] as const)("maps %s days left to %s", (days, expected) => {
+    expect(vhostState(host("expiry", days))).toBe(expected);
+  });
+
+  it.each<Partial<ScannedVhost>>([
+    { key: { status: "mismatch" } }, { key: { status: "invalid" } }, { keys: [{ status: "mismatch" }] },
+    { chain: { status: "missing" } }, { chain: { status: "invalid" } },
+    { key: { status: "missing" } }, { keys: [{ status: "missing" }] },
+    { sanCoversName: false }, { certificateError: "SERVER_CERTS_INVALID_CERTIFICATE" },
+  ])("returns problem for %j", patch => {
+    expect(vhostState(host("problem", -1, patch))).toBe("problem");
+  });
+
+  it("produces spreadsheet rows with server names, dates, and current expiry state", () => {
+    setLanguage("en");
+    const vhost = host("expiry", 7);
+    const later = { ...vhost.certificates[0], notAfter: now + 90 * day };
+    const fixture = { ...scan, vhosts: [{ ...vhost, serverName: "=expiry.example.test", certificates: [vhost.certificates[0], later] }] };
+    expect(serverExpiryLines(fixture, now, connection.name, 5)).toEqual([
+      ["'=expiry.example.test", "Server: apache.example.test", formatDate(now + 7 * day), "Valid"].join("\t"),
+      ["'=expiry.example.test", "Server: apache.example.test", formatDate(now + 90 * day), "Valid"].join("\t"),
+    ]);
+    expect(serverExpiryLines(fixture, now + 3 * day, connection.name, 5)[0]).toMatch(/\tExpires soon$/);
+    expect(serverExpiryLines(fixture, now + 8 * day, connection.name, 5)[0]).toMatch(/\tExpired$/);
+    expect(serverExpiryLines({ ...scan, vhosts: [host("mismatch", 90, { key: { status: "mismatch" } })] }, now)[0]).toMatch(/\tProblem$/);
+    expect(serverExpiryLines({ ...scan, vhosts: [] }, now)).toEqual([]);
+  });
+});
+
+describe.each([["de", de], ["en", en]] as const)("server scan texts (%s)", (language, messages) => {
+  it("maps all Rust server errors and sudo statuses", () => {
+    setLanguage(language);
+    const codes = [
+      "INVALID_CONFIG", "UNAVAILABLE", "SESSION_MISSING", "TIMEOUT", "DISCONNECTED", "EXEC_FAILED", "TOO_LARGE", "FILE_MISSING",
+      "FILE_DENIED", "READ_FAILED", "INVALID_PATH", "READ_LIMIT", "INVALID_CERTIFICATE", "DUMP_UNAVAILABLE", "DUMP_FAILED", "TOO_MANY", "UNTERMINATED",
+    ] as const;
+    for (const suffix of codes) {
+      expect(serverErrorText(`SERVER_CERTS_${suffix}`)).toBe(messages[`error.SERVER_CERTS_${suffix}`]);
+    }
+    const statuses: SudoStatus[] = ["off", "notNeeded", "nopasswd", "password", "passwordMissing", "wrongPassword", "denied", "failed"];
+    for (const status of statuses) expect(sudoStatusText(status)).toBe(messages[`server.sudo.${status}`]);
+  });
+});
+
+const renderSection = (query = "", onlyProblems = false, snapshot = scan) => renderToStaticMarkup(
+  <ServerSectionView connection={connection} state={{ kind: "data", scan: snapshot }} query={query} onlyProblems={onlyProblems}
+    onRefresh={noop} onEdit={noop} />,
+);
+
+it("renders scan diagnostics, certificate expiry, and scheme folders", () => {
+  setLanguage("en");
+  const html = renderSection();
+  for (const value of [
+    "Apache found", "sudo requires a password", "Set sudo password", "alias.example.test", "secure.conf:12", "ca.example.test",
+    "cert-badge-ok", "cert-badge-warn", "cert-badge-bad", "5 days left", "Expired", "Does not match the certificate",
+    "Not readable, sudo needed", "In &lt;IfModule&gt;", "Uses macros or variables, not evaluated", "Not used by any vhost",
+    "2025-10–2026-10", "Other entry", "Server scan reached its read limit",
+  ]) expect(html).toContain(value);
+  expect(renderSection("", false, { ...scan, sudoStatus: "wrongPassword" })).toContain("Set sudo password");
+  expect(renderSection("", false, { ...scan, sudoStatus: "off" })).not.toContain("Set sudo password");
+});
+
+it("filters vhosts by alias and problem state", () => {
+  setLanguage("en");
+  expect(renderSection(" ALIAS.example.test ")).toContain("healthy.example.test");
+  expect(renderSection(" ALIAS.example.test ")).not.toContain("warning.example.test");
+  expect(renderSection("", true)).not.toContain("healthy.example.test");
+  expect(renderSection("", true)).toContain("warning.example.test");
+  expect(renderSection("", true)).toContain("expired.example.test");
+  expect(renderSection("", true)).toContain("mismatch.example.test");
+  expect(renderSection("alias.example.test", true)).toContain("No matching virtual hosts");
+});
+
+it("hides vhosts without TLS from list and problem filter and counts them", () => {
+  setLanguage("en");
+  const plain = host("redirect", 90, {
+    port: 80, certificates: [], chain: { status: "missing" }, key: { status: "missing" }, keys: [], sanCoversName: false, expiryState: null,
+    tls: { ...host("redirect", 90).tls, sslEngine: null, certificateFiles: [], certificateKeyFiles: [] },
+  });
+  expect(isTlsVhost(plain)).toBe(false);
+  expect(isTlsVhost({ ...plain, tls: { ...plain.tls, sslEngine: "On" } })).toBe(true);
+  expect(isTlsVhost({ ...plain, certificateError: "SERVER_CERTS_FILE_MISSING" })).toBe(true);
+  const fixture = { ...scan, vhosts: [...scan.vhosts, plain, { ...plain, serverName: "second.example.test" }] };
+  for (const onlyProblems of [false, true]) {
+    const html = renderSection("", onlyProblems, fixture);
+    expect(html).not.toContain("redirect.example.test");
+    expect(html).toContain("2 vhosts without TLS hidden");
+  }
+  expect(renderSection("", false, { ...scan, vhosts: [scan.vhosts[0], plain] })).toContain("1 vhost without TLS hidden");
+  expect(renderSection("", false)).not.toContain("without TLS hidden");
+});

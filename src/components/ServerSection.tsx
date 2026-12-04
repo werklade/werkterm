@@ -1,0 +1,192 @@
+import { useEffect, useId, useRef, useState } from "react";
+import { tp, useT } from "../i18n";
+import { formatDate, formatDateTime } from "../lib/certs";
+import type { NpmPromptChannel } from "../lib/npm";
+import {
+  filterServerVhosts, hiddenNonTlsCount, serverDisconnect, serverErrorText, serverScan, sudoStatusText, vhostAliases, vhostName, vhostState, vhostStateText,
+  type ChainStatus, type KeyStatus, type ScannedVhost, type SchemeMonth, type ServerConnection, type ServerScan,
+} from "../lib/servers";
+import { Badge } from "./CertificateCard";
+
+type ServerLoadState =
+  | { kind: "idle" | "loading" }
+  | { kind: "error"; error: unknown }
+  | { kind: "data"; scan: ServerScan };
+
+function ScanWarnings({ warnings }: { warnings: string[] }) {
+  const t = useT();
+  if (!warnings.length) return null;
+  return <div className="cert-notice cert-notice-warn">
+    <strong>{t("server.warnings")}</strong>
+    <ul>{[...new Set(warnings)].map(code => <li key={code}>{serverErrorText(code)}</li>)}</ul>
+  </div>;
+}
+
+function VhostCard({ vhost }: { vhost: ScannedVhost }) {
+  const t = useT();
+  const state = vhostState(vhost);
+  const aliases = vhostAliases(vhost);
+  const chainText = (chain: ChainStatus) => chain.status === "present"
+    ? tp("server.chain.present", chain.count) : t(`server.chain.${chain.status}`);
+  const keyText = (key: KeyStatus) => key.status === "notReadable" && key.sudoNeeded
+    ? t("server.key.sudoNeeded") : t(`server.key.${key.status}`);
+
+  return <article className="cert-card">
+    <header className="cert-card-head">
+      <div className="cert-card-title">
+        <h4>{vhostName(vhost)}</h4>
+        {aliases.length > 0 && <span className="cert-muted">{aliases.join(", ")}</span>}
+      </div>
+      <Badge tone={state === "ok" ? "ok" : state === "warn" ? "warn" : "bad"}>{vhostStateText(state)}</Badge>
+    </header>
+    <div className="cert-section">
+      <dl className="cert-fields npm-fields">
+        <div className="cert-field"><dt>{t("tunnel.field.port")}</dt><dd>{vhost.port}</dd></div>
+        <div className="cert-field"><dt>{t("server.configFile")}</dt><dd><code>{vhost.file}:{vhost.line}</code></dd></div>
+        <div className="cert-field"><dt>{t("server.chain")}</dt><dd>{chainText(vhost.chain)}</dd></div>
+        <div className="cert-field"><dt>{t("server.key")}</dt><dd>
+          {vhost.keys.length > 1 ? <ul className="cert-sans">{vhost.keys.map((key, index) => <li key={index}>{keyText(key)}</li>)}</ul> : keyText(vhost.key)}
+        </dd></div>
+        <div className="cert-field"><dt>{t("server.nameCoverage")}</dt><dd>{t(vhost.sanCoversName ? "server.names.covered" : "server.names.uncovered")}</dd></div>
+      </dl>
+      {vhost.certificates.map((cert, index) => {
+        const { daysLeft } = cert;
+        const remaining = daysLeft < 0 ? tp("cert.overview.daysAgo", -daysLeft)
+          : daysLeft === 0 ? t("cert.overview.expiresToday") : tp("cert.overview.daysLeft", daysLeft);
+        return <dl key={index} className="cert-fields npm-fields">
+          <div className="cert-field"><dt>{t("server.subjectCn")}</dt><dd>{cert.subjectCn || "–"}</dd></div>
+          <div className="cert-field"><dt>{t("cert.field.issuer")}</dt><dd>{cert.issuer || "–"}</dd></div>
+          <div className="cert-field"><dt>{t("cert.overview.validUntil")}</dt>
+            <dd>{t("npm.expiry", { date: formatDate(cert.notAfter), remaining })}</dd></div>
+        </dl>;
+      })}
+      {vhost.certificateError && <p className="cert-notice cert-notice-bad">{serverErrorText(vhost.certificateError)}</p>}
+      {vhost.tls.conditional && <small className="cert-muted">{t("server.conditional")}</small>}
+      {vhost.tls.unresolved && <small className="cert-muted">{t("server.unresolved")}</small>}
+      <ScanWarnings warnings={vhost.warnings.filter(code => code !== vhost.certificateError)} />
+    </div>
+  </article>;
+}
+
+const schemeMonth = ([year, month]: SchemeMonth) => `${year}-${String(month).padStart(2, "0")}`;
+
+export function ServerSectionView({ connection, state, query, onlyProblems, paused, onRefresh, onEdit }: {
+  connection: ServerConnection;
+  state: ServerLoadState;
+  query: string;
+  onlyProblems: boolean;
+  paused?: boolean;
+  onRefresh(): void;
+  onEdit(): void;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(true);
+  const contentId = useId();
+  const scan = state.kind === "data" ? state.scan : null;
+  const visible = scan && filterServerVhosts(scan, query, onlyProblems);
+  const hidden = scan ? hiddenNonTlsCount(scan) : 0;
+  const status = scan ? t("server.scannedAt", { time: formatDateTime(scan.scannedAt) })
+    : state.kind === "loading" ? t("app.loading") : state.kind === "error" ? t("server.load.error") : t("server.load.idle");
+  return <section className="cert-group npm-section">
+    <div className="cert-row npm-section-head">
+      <h3 className="cert-group-title">
+        <button type="button" className="cert-group-toggle" aria-expanded={open} aria-controls={contentId} onClick={() => setOpen(value => !value)}>
+          <span>{t("server.section", { name: connection.name })}</span>
+          {visible && <span className="cert-muted npm-count">{tp("server.count", visible.length)}</span>}
+        </button>
+      </h3>
+      <button type="button" className="cert-small-button" disabled={paused || state.kind === "loading"}
+        aria-label={t("server.refresh", { name: connection.name })} onClick={onRefresh}>{t("app.refresh")}</button>
+    </div>
+    <div className="cert-row">
+      <p className="cert-muted cert-hint" role="status">{status}{scan && ` · ${t(scan.apacheFound ? "server.apache.found" : "server.apache.missing")} · ${sudoStatusText(scan.sudoStatus)}`}</p>
+      {(scan?.sudoStatus === "passwordMissing" || scan?.sudoStatus === "wrongPassword") &&
+        <button type="button" disabled={paused} onClick={onEdit}>{t("server.password.edit")}</button>}
+    </div>
+    <div id={contentId} hidden={!open}>
+      <div className="cert-section">
+        {state.kind === "error" && <p className="cert-notice cert-notice-bad" role="alert">{serverErrorText(state.error)}</p>}
+        {scan?.status === "ok" && visible?.length === 0 && <p className="cert-muted">{t("server.vhosts.empty")}</p>}
+        {visible && visible.length > 0 && <div className="cert-cards">{visible.map((vhost, index) =>
+          <VhostCard key={index} vhost={vhost} />)}</div>}
+        {hidden > 0 && <p className="cert-muted">{tp("server.nonTls", hidden)}</p>}
+        {scan && connection.schemeFolder && <section className="cert-section">
+          <h4>{t("server.folders", { path: connection.schemeFolder })}</h4>
+          {scan.folders.length === 0 && <p className="cert-muted">{t("server.folders.empty")}</p>}
+          <ul className="cert-store-list">{scan.folders.map(folder => <li key={folder.name} className="cert-card npm-connection">
+            <strong>{folder.name}</strong>
+            <span>{folder.kind === "scheme" ? `${folder.fqdn} · ${schemeMonth(folder.from)}–${schemeMonth(folder.to)}` : t("server.folders.unclassified")}</span>
+            <span className="cert-muted">{t(folder.used ? "server.folders.used" : "server.folders.unused")}</span>
+          </li>)}</ul>
+        </section>}
+        {scan && <ScanWarnings warnings={scan.warnings} />}
+        {!!scan?.skipped && <p className="cert-notice cert-notice-info">{tp("server.skipped", scan.skipped)}</p>}
+      </div>
+    </div>
+  </section>;
+}
+
+export function ServerSection({ connection, revision, active, paused, promptChannel, query, onlyProblems, onSnapshot, onEdit }: {
+  connection: ServerConnection;
+  revision: number;
+  active: boolean;
+  paused: boolean;
+  promptChannel: NpmPromptChannel;
+  query: string;
+  onlyProblems: boolean;
+  onSnapshot(scan: ServerScan | null): void;
+  onEdit(): void;
+}) {
+  const scanKey = JSON.stringify([connection, revision]);
+  const [result, setResult] = useState<{ key: string; state: ServerLoadState } | null>(null);
+  const mounted = useRef(false);
+  const requested = useRef<string | null>(null);
+  const pending = useRef<symbol | null>(null);
+  const currentKey = useRef(scanKey);
+  currentKey.current = scanKey;
+  const load = async () => {
+    if (pending.current) return;
+    const attempt = Symbol();
+    pending.current = attempt;
+    setResult({ key: scanKey, state: { kind: "loading" } });
+    onSnapshot(null);
+    const isCurrent = () => mounted.current && currentKey.current === scanKey && pending.current === attempt;
+    try {
+      const scan = await serverScan(connection, promptChannel());
+      if (isCurrent()) {
+        setResult({ key: scanKey, state: { kind: "data", scan } });
+        onSnapshot(scan);
+      }
+    } catch (error) {
+      if (isCurrent()) setResult({ key: scanKey, state: { kind: "error", error } });
+    } finally { if (pending.current === attempt) pending.current = null; }
+  };
+  const loadCurrent = useRef(load);
+  loadCurrent.current = load;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      queueMicrotask(() => { if (!mounted.current) void serverDisconnect(connection.id).catch(() => undefined); });
+    };
+  }, [connection.id]);
+  useEffect(() => {
+    // Invalidating a previously edited connection also invalidates its in-flight result and its old session.
+    if (pending.current) void serverDisconnect(connection.id).catch(() => undefined);
+    pending.current = null;
+  }, [scanKey]);
+  useEffect(() => {
+    if (!active) requested.current = null;
+    if (!active || paused || requested.current === scanKey) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      requested.current = scanKey;
+      void loadCurrent.current();
+    });
+    return () => { cancelled = true; };
+  }, [active, paused, scanKey]);
+
+  return <ServerSectionView connection={connection} state={result?.key === scanKey ? result.state : { kind: "idle" }}
+    query={query} onlyProblems={onlyProblems} paused={paused} onRefresh={() => void load()} onEdit={onEdit} />;
+}

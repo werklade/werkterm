@@ -1,3 +1,4 @@
+import { normalizeServerConnections, type ServerConnection } from "./servers";
 import { normalizeNpmConnections, type NpmConnection } from "./npm";
 import { getDesign } from "./designs";
 import { ansiKeys, importedThemeId, terminalThemes, type TerminalTheme } from "./terminalThemes";
@@ -37,6 +38,8 @@ export interface Settings {
   certStoreFolder: string;
   /** NPM connections for the certificate overview. Per device (see localOnlyKeys): SSH routes and keyring entries are local. */
   npmConnections: NpmConnection[];
+  /** Server scans use device-local SSH sessions and keyring entries. */
+  serverConnections: ServerConnection[];
   /** Saved organisation data for certificate requests; synced between devices. */
   certOrgProfiles: CertOrgProfile[];
   /** Sorting, grouping and filter of the certificate overview. Per device (see localOnlyKeys). */
@@ -88,13 +91,14 @@ export const defaultSettings: Settings = {
   uiScale: 100,
   certStoreFolder: "",
   npmConnections: [],
+  serverConnections: [],
   certOrgProfiles: [],
   certOverviewView: defaultOverviewView,
 };
 const storageKey = "werkterm.settings";
 export function normalizeSettings(input: unknown): Settings {
   const v = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
-  const result = { ...defaultSettings, npmConnections: normalizeNpmConnections(v.npmConnections), pasteRemember: normalizePasteRemember(v.pasteRemember), certOrgProfiles: normalizeCertOrgProfiles(v.certOrgProfiles), certOverviewView: normalizeOverviewView(v.certOverviewView) };
+  const result = { ...defaultSettings, npmConnections: normalizeNpmConnections(v.npmConnections), serverConnections: normalizeServerConnections(v.serverConnections), pasteRemember: normalizePasteRemember(v.pasteRemember), certOrgProfiles: normalizeCertOrgProfiles(v.certOrgProfiles), certOverviewView: normalizeOverviewView(v.certOverviewView) };
   if (input && typeof input === "object" && !Array.isArray(input)) {
     result.iconSet = typeof v.iconSet === "string" && v.iconSet.trim() ? v.iconSet.slice(0,64) : "Standard";
     result.design = typeof v.design === "string" ? v.design.slice(0,60) : "Werkterm Dunkel";
@@ -139,7 +143,7 @@ export function loadSettings(): Settings {
 /** Writes the localStorage cache only; the file write is done by SettingsSync. */
 export function saveSettings(settings: Settings): void { try { localStorage.setItem(storageKey, JSON.stringify(normalizeSettings(settings))); } catch { /* Session settings remain usable. */ } }
 /** Settings that describe this device (local paths, language, update channel, interface size). They live in localStorage only, never in settings.json. */
-export const localOnlyKeys = ["logFolder", "language", "updateChannel", "uiScale", "certStoreFolder", "certOverviewView", "npmConnections"] as const;
+export const localOnlyKeys = ["logFolder", "language", "updateChannel", "uiScale", "certStoreFolder", "certOverviewView", "npmConnections", "serverConnections"] as const;
 const isLocalKey = (key: string): boolean => (localOnlyKeys as readonly string[]).includes(key);
 /** JSON text of the shared settings file: normalized, without device-local keys. */
 export function serializeSettings(settings: Settings): string {
@@ -150,8 +154,8 @@ export function serializeSettings(settings: Settings): string {
 const localValues = (cacheText: string | null): Pick<Settings, typeof localOnlyKeys[number]> => {
   let settings = defaultSettings;
   try { settings = normalizeSettings(JSON.parse(cacheText ?? "null")); } catch { /* Use device defaults. */ }
-  const { logFolder, language, updateChannel, uiScale, certStoreFolder, certOverviewView, npmConnections } = settings;
-  return { logFolder, language, updateChannel, uiScale, certStoreFolder, certOverviewView, npmConnections };
+  const { logFolder, language, updateChannel, uiScale, certStoreFolder, certOverviewView, npmConnections, serverConnections } = settings;
+  return { logFolder, language, updateChannel, uiScale, certStoreFolder, certOverviewView, npmConnections, serverConnections };
 };
 
 const isPlainObject = (value: unknown): boolean => !!value && typeof value === "object" && !Array.isArray(value);
@@ -210,5 +214,5 @@ export function mergeSettings(base: Settings | null, mine: Settings, theirs: Set
     if (mineEntry === undefined) delete sessions[id]; else sessions[id] = mineEntry;
   }
   result.pasteRemember = { global, sessions };
-  return { ...normalizeSettings(result), logFolder: mine.logFolder, language: mine.language, updateChannel: mine.updateChannel, uiScale: mine.uiScale, certStoreFolder: mine.certStoreFolder, certOverviewView: mine.certOverviewView, npmConnections: mine.npmConnections };
+  return { ...normalizeSettings(result), logFolder: mine.logFolder, language: mine.language, updateChannel: mine.updateChannel, uiScale: mine.uiScale, certStoreFolder: mine.certStoreFolder, certOverviewView: mine.certOverviewView, npmConnections: mine.npmConnections, serverConnections: mine.serverConnections };
 }
