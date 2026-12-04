@@ -49,8 +49,15 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
   const [confirmation, setConfirmation] = useState<((accepted: boolean) => void) | null>(null);
   const pendingDock = useRef(false);
   const [docking, setDocking] = useState(false);
-  const [draft, setDraft] = useState<ReturnType<typeof createToolDraft>>();
-  const draftApplied = useRef(false);
+  const [draft, setDraftState] = useState<{ instance: ReturnType<typeof createToolDraft>; key: number }>();
+  // Current draft outside render, and whether main's draft was applied (false while showing the fallback).
+  const draftRef = useRef<ReturnType<typeof createToolDraft>>(undefined);
+  const acknowledged = useRef(false);
+  const setDraft = (instance: ReturnType<typeof createToolDraft>) => {
+    draftRef.current = instance;
+    // A new key remounts the tool body, so its fields seed from the new draft.
+    setDraftState(current => ({ instance, key: (current?.key ?? 0) + 1 }));
+  };
   const settings = snapshot?.settings ?? cached;
   const certificateSettings = { ...(snapshot?.tool === "certificates" ? snapshot.settings : cached), ...pending };
   const title = `Werkterm – ${t(`menu.tools.${tool}`)}`;
@@ -66,11 +73,7 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
     let disposed = false;
     let revision = 0;
     let receivedDraft = false;
-    const fallback = setTimeout(() => {
-      if (draftApplied.current) return;
-      draftApplied.current = true;
-      setDraft(createToolDraft());
-    }, 3000);
+    const fallback = setTimeout(() => { if (!draftRef.current) setDraft(createToolDraft()); }, 3000);
     let retry: ReturnType<typeof setTimeout>;
     const ready = () => { void sendToolMessage({ kind: "ready" }).catch(reportError); };
     void Promise.resolve().then(async () => {
@@ -84,12 +87,15 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
         if (message.kind === "draft") {
           receivedDraft = true;
           clearTimeout(fallback);
-          // Seed only once. Main keeps the transfer until "draft-applied"; after "draft-ignored" dock or close restores it.
-          if (draftApplied.current) {
+          // Main keeps the transfer until "draft-applied". A late draft replaces an unedited fallback;
+          // after the user edited it, "draft-ignored" leaves the transfer to dock or close.
+          const current = draftRef.current;
+          if (acknowledged.current || current?.edited) {
             if (message.draft) void sendToolMessage({ kind: "draft-ignored" }).catch(reportError);
           } else {
-            draftApplied.current = true;
-            setDraft(createToolDraft(normalizeToolDraft(tool, message.draft)?.fields));
+            acknowledged.current = true;
+            const fields = normalizeToolDraft(tool, message.draft)?.fields;
+            if (!current || fields) setDraft(createToolDraft(fields));
             void sendToolMessage({ kind: "draft-applied" }).catch(reportError);
           }
         }
@@ -142,7 +148,10 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
       if (closingRef.current || pendingDock.current) return;
       pendingDock.current = true;
       setDocking(true);
-      void sendToolMessage({ kind: "dock", draft: collectToolDraft(tool, draft) }).catch(reason => {
+      // An untouched fallback has nothing of its own; null lets main use the pending transfer draft.
+      const current = draftRef.current;
+      const own = acknowledged.current || current?.edited ? collectToolDraft(tool, current) : null;
+      void sendToolMessage({ kind: "dock", draft: own }).catch(reason => {
         pendingDock.current = false;
         setDocking(false);
         reportError(reason);
@@ -186,7 +195,7 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
 
   return <main className="tool-window" inert={closing || docking}>
     <ModalScope.Provider value={!closing && !docking}>
-      {draft ? <ToolDraftProvider instance={draft}>
+      {draft ? <ToolDraftProvider key={draft.key} instance={draft.instance}>
         {tool === "certificates" ? <CertificateTool relocate={relocate} requestKey={request?.key} source={request?.source}
           settings={certificateSettings} sessions={snapshot?.tool === "certificates" ? snapshot.sessions : undefined} npmPromptChannel={promptChannel} onSettingsChange={changeSettings} />
           : tool === "tunnels" ? <TunnelDialog relocate={relocate} sessions={snapshot?.tool === "tunnels" ? snapshot.sessions : []}

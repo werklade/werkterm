@@ -1,4 +1,4 @@
-import { createContext, createElement, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, createElement, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode, type SetStateAction } from "react";
 import { KEY_CHOICES } from "./certs";
 import type { ToolName } from "./toolTabs";
 
@@ -98,6 +98,8 @@ export function normalizeToolDraft(tool: ToolName, draft: unknown): ToolDraft | 
 interface ToolDraftState {
   initial: DraftFields;
   register(key: string, getLatest: () => unknown): () => void;
+  readonly edited?: boolean;
+  markEdited?(): void;
 }
 
 export const ToolDraftContext = createContext<ToolDraftState | null>(null);
@@ -106,6 +108,9 @@ export function createToolDraft(initial: DraftFields = {}) {
   const fields = new Map<string, () => unknown>();
   return {
     initial,
+    /** Set once a field changed through its setter, i.e. by the user rather than by restoring. */
+    edited: false,
+    markEdited() { this.edited = true; },
     register(key: string, getLatest: () => unknown) {
       if (fields.has(key)) {
         if (import.meta.env.DEV) console.error(`Duplicate tool draft field: ${key}`);
@@ -140,11 +145,20 @@ export function seedToolDraft<T>(initial: DraftFields, key: string, fallback: T,
   return matches(value) ? value as T : fallback;
 }
 
+/**
+ * State of one draft field. The setter marks the draft as edited when the value changes; the third
+ * element restores a value programmatically (e.g. a suggestion from the backend) without doing so.
+ */
 export function useToolDraft<T>(key: string, fallback: T, validate?: Validator) {
   const instance = useContext(ToolDraftContext);
   const [value, setValue] = useState<T>(() => seedToolDraft(instance?.initial ?? {}, key, fallback, validate));
   const latest = useRef(value);
   useLayoutEffect(() => { latest.current = value; }, [value]);
   useLayoutEffect(() => instance?.register(key, () => latest.current), [instance, key]);
-  return [value, setValue] as const;
+  const edit = useCallback((next: SetStateAction<T>) => setValue(previous => {
+    const value = typeof next === "function" ? (next as (previous: T) => T)(previous) : next;
+    if (!Object.is(value, previous)) instance?.markEdited?.();
+    return value;
+  }), [instance]);
+  return [value, edit, setValue] as const;
 }

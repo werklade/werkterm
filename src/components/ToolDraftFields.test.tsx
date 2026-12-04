@@ -165,10 +165,13 @@ afterEach(() => {
 it("collects what was typed into the ASCII search field", () => {
   const draft = createToolDraft();
   const root = createRoot(<ToolDraftProvider instance={draft}><ToolDialog kind="ascii" /></ToolDraftProvider>);
+  expect(draft.edited).toBe(false);
   type(root.find(host => host.type === "input" && host.props["aria-label"] === t("ascii.search.label")), "space");
   root.render();
   expect(root.find(host => host.type === "input" && host.props["aria-label"] === t("ascii.search.label"))!.props.value).toBe("space");
   expect(collectToolDraft("ascii", draft)?.fields).toEqual({ query: "space", extended: false });
+  // Typing is a user edit; it decides whether a tool window keeps its own fields.
+  expect(draft.edited).toBe(true);
 });
 
 it("keeps a restored key comment when key generation starts and collects a typed one", async () => {
@@ -185,16 +188,20 @@ it("keeps a restored key comment when key generation starts and collects a typed
   await root.settle();
   expect(invoke).toHaveBeenCalledWith("keygen_begin");
   expect(commentField(root)!.props.value).toBe("work laptop");
+  expect(restored.edited).toBe(false);
   expect(collectToolDraft("keygen", restored)?.fields).toEqual({ kind: "ed25519", bits: 3072, comment: "work laptop" });
   type(commentField(root), "deploy key");
   root.render();
   expect(collectToolDraft("keygen", restored)?.fields.comment).toBe("deploy key");
+  expect(restored.edited).toBe(true);
 
   // Without a restored comment the suggestion from keygen_begin fills the field.
   const fresh = createToolDraft();
   const other = createRoot(<ToolDraftProvider instance={fresh}><ToolDialog kind="keygen" /></ToolDraftProvider>);
   await other.settle();
   expect(collectToolDraft("keygen", fresh)?.fields.comment).toBe("user@host");
+  // The backend suggestion is restored programmatically, not edited.
+  expect(fresh.edited).toBe(false);
 });
 
 it("opens the restored certificate view source again", async () => {
@@ -206,6 +213,8 @@ it("opens the restored certificate view source again", async () => {
   </ToolDraftProvider>);
   await root.settle();
   expect(invoke).toHaveBeenCalledWith("cert_view_file", { path: "/restored.pem", password: null });
+  // Reopening the restored source sets the same value again: no edit.
+  expect(draft.edited).toBe(false);
   expect(collectToolDraft("certificates", draft)?.fields).toEqual(expect.objectContaining({
     tab: "view", "view.source": { kind: "file", path: "/restored.pem" },
   }));

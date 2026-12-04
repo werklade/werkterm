@@ -225,8 +225,8 @@ it("loads a draft before mounting the detached tool and returns edits to a new t
   const opening = new Promise<void>(resolve => { resolveOpen = resolve; });
   backend.dockFails = true;
   const { main, detach } = await openAsciiTab();
-  const open = backend.open.getMockImplementation()!;
-  backend.open.mockImplementation(async args => { await opening; return open(args); });
+  // As in Rust, the generation is registered before the window is built and can send "ready".
+  backend.open.mockImplementation(async args => { backend.window = args.transferId!; await opening; return true; });
   detach();
 
   const standalone = mountWindow("ascii");
@@ -408,6 +408,59 @@ it("restores a pending transfer instead of opening the tool twice when its windo
   expect(find(main.render(), ToolDraftProvider)!.props.instance).toBe(tab);
 });
 
+async function syncedAsciiWindow() {
+  const backend = fakeBackend();
+  const { main, detach } = await openAsciiTab();
+  detach();
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)).toBeUndefined());
+  backend.fromWindow({ kind: "ready" });
+  await vi.waitFor(() => expect(draftSends()).toBe(1));
+  backend.fromWindow({ kind: "draft-applied" });
+  await settle();
+  return { backend, main };
+}
+const snapshotSends = () => vi.mocked(invoke).mock.calls.filter(([command, args]) =>
+  command === "tool_window_send" && (args as { message: Message }).message.kind === "snapshot").length;
+
+it("keeps a synced window in the broadcasts when a repeated ready fails", async () => {
+  const { backend, main } = await syncedAsciiWindow();
+  backend.tunnels = [{ id: "tunnel", state: "running" }];
+  backend.sendFails = message => message.kind === "snapshot";
+  backend.fromWindow({ kind: "ready" });
+  await vi.waitFor(() => expect(renderToStaticMarkup(main.render())).toContain("Send failed"));
+  backend.sendFails = () => false;
+  find(main.render(), MenuBar)!.props.onAction("quit");
+  await vi.waitFor(() => expect(backend.sent).toContainEqual({ kind: "closing" }));
+  await vi.waitFor(() => expect(find(main.render(), SshCloseDialog)).toBeTruthy());
+  find(main.render(), SshCloseDialog)!.props.onAnswer(false, false);
+  await vi.waitFor(() => expect(backend.sent).toContainEqual({ kind: "reopen" }));
+});
+
+it("shows no error when a ready comes from a window that is already gone", async () => {
+  const backend = fakeBackend();
+  const { main, detach } = await openAsciiTab();
+  detach();
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)).toBeUndefined());
+  const generation = backend.window!;
+  backend.window = null;
+  backend.fromWindow({ kind: "ready" }, generation);
+  await vi.waitFor(() => expect(snapshotSends()).toBe(1));
+  await settle();
+  expect(renderToStaticMarkup(main.render())).not.toContain("Tool window is closed");
+});
+
+it("shows no error when a settings broadcast reaches a window that is already gone", async () => {
+  const { backend, main } = await syncedAsciiWindow();
+  const before = snapshotSends();
+  backend.window = null;
+  // Rerun the effects: the snapshot broadcast effect publishes to every synced window.
+  main.render();
+  main.mount();
+  await vi.waitFor(() => expect(snapshotSends()).toBeGreaterThan(before));
+  await settle();
+  expect(renderToStaticMarkup(main.render())).not.toContain("Tool window is closed");
+});
+
 it("closes the app when a tool window is already gone", async () => {
   const backend = fakeBackend();
   mainWindow.destroyed = 0;
@@ -440,7 +493,7 @@ it("keeps pending drafts when closing the app is cancelled", async () => {
   await vi.waitFor(() => expect(backend.sent).toContainEqual({ kind: "draft", draft: asciiDraft("space") }));
 });
 
-it("renders with an empty draft after the draft timeout and ignores a late draft", async () => {
+it("renders with an empty draft after the draft timeout", async () => {
   vi.useFakeTimers();
   const backend = fakeBackend();
   backend.window = "plain";
@@ -457,12 +510,61 @@ it("renders with an empty draft after the draft timeout and ignores a late draft
   expect(provider.props.instance.initial).toEqual({});
   expect(find(provider.props.children, ToolDialog)!.props.relocate).toBeTruthy();
   expect(renderToStaticMarkup(standalone.render())).toContain("Als Tab öffnen");
+  expect(invoke).not.toHaveBeenCalledWith("tool_window_message", { message: { kind: "draft-applied" } });
+});
+
+/** A window that rendered through the 3 s fallback; its transfer draft has not arrived. */
+async function fallbackWindow() {
+  vi.useFakeTimers();
+  const backend = fakeBackend();
+  backend.window = "plain";
+  const standalone = mountWindow("ascii");
+  await vi.advanceTimersByTimeAsync(3000);
+  const provider = find(standalone.render(), ToolDraftProvider)!;
+  provider.props.instance.register("query", () => "typed in window");
+  const windowMessages = () => vi.mocked(invoke).mock.calls
+    .filter(([command]) => command === "tool_window_message")
+    .map(([, args]) => (args as { message: Message }).message)
+    .filter(message => message.kind !== "ready");
+  const dock = () => find(find(standalone.render(), ToolDraftProvider)!.props.children, ToolDialog)!.props.relocate!.run();
+  return { backend, standalone, provider, windowMessages, dock };
+}
+
+it("applies a late draft to an unedited fallback and acknowledges it", async () => {
+  const { backend, standalone, provider, windowMessages } = await fallbackWindow();
+  expect(provider.props.instance.edited).toBe(false);
+  backend.receive!({ kind: "draft", draft: asciiDraft("late") });
+  const replaced = find(standalone.render(), ToolDraftProvider)!;
+  expect(replaced.props.instance).not.toBe(provider.props.instance);
+  expect(replaced.key).not.toBe(provider.key);
+  expect(replaced.props.instance.initial).toEqual({ query: "late" });
+  expect(renderToStaticMarkup(replaced)).toContain('value="late"');
+  expect(windowMessages()).toEqual([{ kind: "draft-applied" }]);
+  // A repeated draft after the acknowledgement is not applied again.
+  backend.receive!({ kind: "draft", draft: asciiDraft("again") });
+  expect(find(standalone.render(), ToolDraftProvider)!.props.instance).toBe(replaced.props.instance);
+});
+
+it("ignores a late draft after the user edited the fallback and docks with the window fields", async () => {
+  const { backend, standalone, provider, windowMessages, dock } = await fallbackWindow();
+  // Stand-in for a user setter call (useToolDraft marking is covered in ToolDraftFields.test.tsx).
+  provider.props.instance.markEdited!();
   backend.receive!({ kind: "draft", draft: asciiDraft("late") });
   expect(find(standalone.render(), ToolDraftProvider)!.props.instance).toBe(provider.props.instance);
   expect(renderToStaticMarkup(standalone.render())).not.toContain('value="late"');
-  // Main keeps the transfer: the ignored draft is not acknowledged as applied.
-  expect(invoke).toHaveBeenCalledWith("tool_window_message", { message: { kind: "draft-ignored" } });
-  expect(invoke).not.toHaveBeenCalledWith("tool_window_message", { message: { kind: "draft-applied" } });
+  dock();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(windowMessages()).toEqual([
+    { kind: "draft-ignored" },
+    { kind: "dock", draft: asciiDraft("typed in window") },
+  ]);
+});
+
+it("docks an unedited fallback without a draft so main uses the pending one", async () => {
+  const { windowMessages, dock } = await fallbackWindow();
+  dock();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(windowMessages()).toEqual([{ kind: "dock", draft: null }]);
 });
 
 it("rejects unknown and inherited tool IDs", () => {

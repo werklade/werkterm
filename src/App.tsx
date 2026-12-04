@@ -624,6 +624,7 @@ export default function App() {
         runToolOperation(tool, async () => {
           if (closeCommitted.current) return;
           // A repeated "ready" (retry or reload) gets snapshot and draft again; the window applies a draft only once.
+          const wasSynced = syncedTools.current.get(source) === generation;
           syncedTools.current.delete(source);
           const pending = pendingDrafts.current.get(tool);
           const transfer = pending?.generation === generation ? pending : undefined;
@@ -634,12 +635,16 @@ export default function App() {
             await sendToTool(source, { kind: "draft", draft: transfer?.draft ?? null }, generation);
             syncedTools.current.set(source, generation);
           } catch (reason) {
+            const gone = isToolWindowGone(reason);
+            // A live window that was synced before keeps receiving broadcasts.
+            if (wasSynced && !gone && !syncedTools.current.has(source)) syncedTools.current.set(source, generation);
             // The first failure waits for the window's second "ready"; after that the tool returns as a tab.
             if (transfer && ++transfer.failures >= 2 && pendingDrafts.current.get(tool) === transfer) {
               await invoke("dock_tool_window", { tool });
               restoreTransfer(tool, generation);
             }
-            throw reason;
+            // A closed or replaced window is no error for the user; its "closed" message follows.
+            if (!gone) throw reason;
           }
         });
         break;

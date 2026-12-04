@@ -74,7 +74,7 @@ function KeygenTool({ onCopy }: { onCopy(value: string): void }) {
   const [start, setStart] = useState<KeyStart | null>(null);
   const [kind, setKind] = useToolDraft("kind", "ed25519");
   const [bits, setBits] = useToolDraft("bits", 3072);
-  const [comment, setComment] = useToolDraft<string | null>("comment", null, value => typeof value === "string");
+  const [comment, setComment, suggestComment] = useToolDraft<string | null>("comment", null, value => typeof value === "string");
   const [password, setPassword] = useState("");
   const [repeat, setRepeat] = useState("");
   const [visible, setVisible] = useState(false);
@@ -96,7 +96,8 @@ function KeygenTool({ onCopy }: { onCopy(value: string): void }) {
     void invoke<KeyStart>("keygen_begin").then(value => {
       id = value.id;
       if (disposed) { void invoke("keygen_close", { id }).catch(() => undefined); return; }
-      setStart(value); setComment(current => current ?? value.comment);
+      // A backend suggestion, not a user edit.
+      setStart(value); suggestComment(current => current ?? value.comment);
     }).catch(() => { if (!disposed) setMessage(t("keygen.prepareError")); });
     return () => { disposed = true; mounted.current = false; overwriteAnswer.current?.(false); overwriteAnswer.current = null; unsafeSaveAnswer.current?.(false); unsafeSaveAnswer.current = null; if (id !== undefined) void invoke("keygen_close", { id }).catch(() => undefined); };
   }, []);
