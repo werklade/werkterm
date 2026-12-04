@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Session import (MobaXterm, WindTerm): the import dialog lists the key files the sessions reference and shows whether each exists on this computer; missing ones are highlighted. Choose a replacement once for all sessions using the same path, or for a single session in the table (the single choice wins). Unchanged sessions keep the original path. Network and device paths (e.g. `\\server\share`) are not checked, so an import file cannot make Werkterm contact other hosts (issue #68).
+- Start page: a short line under "Vorherige Sitzungen wiederherstellen" (Restore previous sessions) names the tabs it would reopen, e.g. "Öffnet 4 Tabs: web1, db-backup, PowerShell +1"; the button tooltip lists all of them. Deleted saved sessions, WSL tabs without WSL and invalid quick-connect targets are left out, as the restore skips them; if nothing is left, the button stays disabled (issue #71).
 
 ### Changed
 

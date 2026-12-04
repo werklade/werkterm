@@ -1,15 +1,17 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import appIcon from "../brand/werkterm-logo.svg";
 import { KindIcon } from "./KindIcon";
 import { searchSessions, type Recent } from "../lib/history";
 import { parseQuickConnect } from "../lib/quickConnect";
 import { sessionLabel, jumpHostHint, type SavedSession } from "../lib/sessions";
-import { useT } from "../i18n";
-export function Home({ sessions, recents, canRestore, onLocal, onRestore, onSaved, onQuick }: {
-  sessions: SavedSession[]; recents: Recent[]; canRestore: boolean; onLocal(): void; onRestore(): void;
+import { tp, useT } from "../i18n";
+export function Home({ sessions, recents, canRestore, restoreLabels, onLocal, onRestore, onSaved, onQuick }: {
+  sessions: SavedSession[]; recents: Recent[]; canRestore: boolean; restoreLabels: readonly string[]; onLocal(): void; onRestore(): void;
   onSaved(session: SavedSession): void; onQuick(target: string): void;
 }) {
   const t = useT();
+  const restoreCount = restoreLabels.length;
+  const showRestoreSummary = canRestore && restoreCount > 0;
   const [query, setQuery] = useState(""); const [selected, setSelected] = useState(0);
   const results = searchSessions(sessions, query);
   const quick = parseQuickConnect(query) !== null;
@@ -18,7 +20,8 @@ export function Home({ sessions, recents, canRestore, onLocal, onRestore, onSave
   const visible = recents.filter(r => r.kind === "quick" || sessions.some(s => s.id === r.sessionId)).slice(0, 9);
   return <section className="home" role="tabpanel" id="home-panel" aria-labelledby="tab-home">
     <div className="home-content"><img src={appIcon} alt="" width="86" height="86"/><h1>Werkterm</h1>
-    <div className="home-actions"><button onClick={onLocal}>{t("home.startLocal")}</button><button disabled={!canRestore} onClick={onRestore}>{t("home.restore")}</button></div>
+    <div className="home-actions"><button onClick={onLocal}>{t("home.startLocal")}</button><button disabled={!canRestore} onClick={onRestore} aria-describedby={showRestoreSummary ? "home-restore-summary" : undefined} title={showRestoreSummary ? restoreLabels.join(", ") : undefined}>{t("home.restore")}</button></div>
+    {showRestoreSummary && <p id="home-restore-summary" className="home-restore-summary">{tp("home.restore.summary", restoreCount)} {restoreLabels.slice(0, 3).map((name, i) => <Fragment key={i}>{i > 0 && ", "}<span className="home-restore-name">{name}</span></Fragment>)}{restoreCount > 3 && " " + t("home.restore.more", { count: restoreCount - 3 })}</p>}
     <input className="home-search" aria-label={t("home.search.label")} placeholder={t("home.search.placeholder")} value={query} role="combobox" aria-expanded={count > 0} aria-controls="home-results" aria-activedescendant={count ? `home-result-${Math.min(selected, count - 1)}` : undefined} onChange={e => { setQuery(e.target.value); setSelected(0); }} onKeyDown={e => {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (count) setSelected(i => (i + (e.key === "ArrowDown" ? 1 : count - 1)) % count); }
       if (e.key === "Enter" && count) { e.preventDefault(); choose(Math.min(selected, count - 1)); }
