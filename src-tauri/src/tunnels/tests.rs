@@ -309,15 +309,23 @@ fn bind_errors_distinguish_privileged_and_occupied_ports() {
     use io::ErrorKind::{AddrInUse, AddrNotAvailable, PermissionDenied};
 
     let bind = |kind, port| bind_error(io::Error::new(kind, "bind failed"), port);
-    let privileged = bind(PermissionDenied, 81);
+    #[cfg(unix)]
+    {
+        let privileged = bind(PermissionDenied, 81);
+        assert_eq!(
+            privileged,
+            r#"TUNNEL_PORT_PRIVILEGED: {"args":{"port":"81"}}"#
+        );
+        assert!(is_final_error(&privileged));
+        assert_eq!(
+            code_of(&bind(PermissionDenied, 1023)),
+            Some("TUNNEL_PORT_PRIVILEGED")
+        );
+    }
+    #[cfg(windows)]
     assert_eq!(
-        privileged,
-        r#"TUNNEL_PORT_PRIVILEGED: {"args":{"port":"81"}}"#
-    );
-    assert!(is_final_error(&privileged));
-    assert_eq!(
-        code_of(&bind(PermissionDenied, 1023)),
-        Some("TUNNEL_PORT_PRIVILEGED")
+        bind(PermissionDenied, 81),
+        r#"TUNNEL_BIND_FAILED: {"detail":"bind failed"}"#
     );
     assert_eq!(
         bind(AddrInUse, 81),

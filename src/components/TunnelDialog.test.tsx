@@ -130,7 +130,7 @@ it.each(["local", "dynamic"] as const)("warns about privileged %s ports on Linux
   const html = renderEditor({ ...tunnels[kind], bind_port: 81 });
   expect(html).toMatch(/<label>Port<input aria-describedby="tunnel-hint-privileged-port"[^>]*value="81"/);
   expect(html).toContain('id="tunnel-hint-privileged-port"');
-  expect(html).toContain("Ports unter 1024 brauchen unter Linux Root-Rechte. Einen Port ab 1024 wählen.");
+  expect(html).toContain("Ports unter 1024 sind unter Linux meist nur mit Root-Rechten nutzbar. Einen Port ab 1024 wählen.");
   expect(html).toContain('<button type="submit" aria-describedby="tunnel-preview">');
 });
 

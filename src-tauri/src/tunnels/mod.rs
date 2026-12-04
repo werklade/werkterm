@@ -495,6 +495,8 @@ async fn local_connection(
 fn bind_error(error: io::Error, port: u16) -> String {
     match error.kind() {
         io::ErrorKind::AddrInUse => ui_err("TUNNEL_PORT_IN_USE").arg("port", port.to_string()),
+        // Windows reports WSAEACCES for reserved or system-held ports, not for low ports.
+        #[cfg(unix)]
         io::ErrorKind::PermissionDenied if port < 1024 => {
             ui_err("TUNNEL_PORT_PRIVILEGED").arg("port", port.to_string())
         }
