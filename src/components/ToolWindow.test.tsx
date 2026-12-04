@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi, type Mock } from "vitest";
 import { Children, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { invoke } from "@tauri-apps/api/core";
@@ -6,7 +6,9 @@ import { listen } from "@tauri-apps/api/event";
 import { setLanguage } from "../i18n";
 import App from "../App";
 import { ToolDraftProvider } from "../lib/toolDraft";
+import type { ToolName } from "../lib/toolTabs";
 import { MenuBar } from "./MenuBar";
+import { SshCloseDialog } from "./SshCloseDialog";
 import { ToolDialog } from "./ToolDialog";
 import { ToolWindow } from "./ToolWindow";
 
@@ -55,6 +57,8 @@ vi.mock("@tauri-apps/api/window", () => ({
   }),
 }));
 
+const unmounts: (() => void)[] = [];
+
 function harness(component: () => ReactNode) {
   const state = { slots: [], index: 0, effects: [] } as NonNullable<typeof hooks.current>;
   return {
@@ -65,7 +69,12 @@ function harness(component: () => ReactNode) {
       try { return component(); }
       finally { hooks.current = null; }
     },
-    mount() { state.effects.forEach(effect => effect()); },
+    mount() {
+      for (const effect of state.effects) {
+        const cleanup = effect();
+        if (typeof cleanup === "function") unmounts.push(cleanup as () => void);
+      }
+    },
   };
 }
 
@@ -79,44 +88,90 @@ function find<P>(node: ReactNode, type: (props: P) => ReactNode): ReactElement<P
 }
 
 afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.resetAllMocks();
-  setLanguage("de");
+  // Stop window timers before the mocks are reset.
+  try {
+    for (const unmount of unmounts.splice(0)) unmount();
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.resetAllMocks();
+    setLanguage("de");
+  }
 });
 
-it("loads a draft before mounting the detached tool and returns edits to a new tab", async () => {
-  vi.stubGlobal("window", { innerWidth: 1200, addEventListener() {} });
-  vi.stubGlobal("document", { addEventListener() {} });
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+const asciiDraft = (query: string) => ({ version: 1, tool: "ascii", fields: { query } });
+type Message = { kind: string; [key: string]: unknown };
+type OpenArgs = { create: boolean; transferId?: string };
+interface FakeBackend {
+  window: string | null;
+  receive?: (message: Message) => void;
+  sent: Message[];
+  tunnels: unknown[];
+  dockFails: boolean;
+  sendFails(message: Message): boolean;
+  open: Mock<(args: OpenArgs) => Promise<boolean>>;
+  fromWindow(message: Message, generation?: string): void;
+  closeWindow(): void;
+}
+
+/** Backend stand-in: one tool window with a generation, its IPC channel and the message queue to main. */
+function fakeBackend(tool: ToolName = "ascii") {
+  vi.stubGlobal("window", { innerWidth: 1200, addEventListener() {}, removeEventListener() {} });
+  vi.stubGlobal("document", { addEventListener() {}, removeEventListener() {} });
   const queued: unknown[] = [];
-  const messages: unknown[] = [];
-  let receive!: (message: unknown) => void;
-  let dockFails = true;
-  let resolveOpen!: (created: boolean) => void;
-  const opening = new Promise<boolean>(resolve => { resolveOpen = resolve; });
+  const sent: Message[] = [];
+  const backend: FakeBackend = {
+    window: null,
+    sent,
+    tunnels: [],
+    dockFails: false,
+    sendFails: () => false,
+    open: vi.fn(async ({ create, transferId }: OpenArgs) => {
+      if (backend.window !== null) return transferId === undefined;
+      if (!create) return false;
+      backend.window = transferId ?? "plain";
+      return true;
+    }),
+    fromWindow(message: Message, generation = backend.window!) {
+      queued.push({ source: `tool-${tool}`, generation, message });
+      vi.mocked(listen).mock.calls.find(([event]) => event === "werkterm-tool-message")?.[1]({
+        event: "werkterm-tool-message", id: 1, payload: null,
+      });
+    },
+    closeWindow() {
+      const generation = backend.window;
+      backend.window = null;
+      if (generation !== null) backend.fromWindow({ kind: "closed" }, generation);
+    },
+  };
   vi.mocked(listen).mockResolvedValue(() => undefined);
   vi.mocked(invoke).mockImplementation(async (command, args) => {
-    const payload = args as { create?: boolean; message?: unknown; channel?: { onmessage: typeof receive } };
+    const payload = args as { create: boolean; transferId?: string; generation?: string; message: Message; channel?: { onmessage: (message: Message) => void } };
     switch (command) {
-      case "open_tool_window": return payload.create ? opening : false;
-      case "tool_window_subscribe": receive = payload.channel!.onmessage; return;
+      case "open_tool_window": return backend.open(payload);
+      case "tool_window_subscribe": backend.receive = payload.channel!.onmessage; return;
       case "tool_window_pull": return queued.splice(0);
-      case "tool_window_message":
-        queued.push({ source: "tool-ascii", message: payload.message });
-        vi.mocked(listen).mock.calls.find(([event]) => event === "werkterm-tool-message")?.[1]({
-          event: "werkterm-tool-message", id: 1, payload: null,
-        });
-        return;
+      case "tool_window_message": backend.fromWindow(payload.message); return;
       case "tool_window_send":
-        messages.push(payload.message);
-        receive(payload.message);
+        if (backend.window === null || (payload.generation !== undefined && payload.generation !== backend.window)) throw new Error("Tool window is closed");
+        if (backend.sendFails(payload.message)) throw new Error("Send failed");
+        sent.push(payload.message);
+        backend.receive?.(payload.message);
         return;
       case "dock_tool_window":
-        if (dockFails) throw new Error("Dock failed");
+        if (backend.dockFails) throw new Error("Dock failed");
+        backend.closeWindow();
         return null;
+      case "set_tool_windows_closing": return;
+      case "tunnel_list_status": return backend.tunnels;
       default: return new Promise(() => {});
     }
   });
+  return backend;
+}
 
+async function openAsciiTab() {
   const main = harness(App);
   main.render();
   main.mount();
@@ -124,36 +179,187 @@ it("loads a draft before mounting the detached tool and returns edits to a new t
   await vi.waitFor(() => expect(find(main.render(), ToolDialog)).toBeTruthy());
   const tab = find(main.render(), ToolDraftProvider)!;
   tab.props.instance.register("query", () => "space");
-  find(tab.props.children, ToolDialog)!.props.relocate!.run();
+  const detach = () => find(tab.props.children, ToolDialog)!.props.relocate!.run();
+  return { main, tab, detach };
+}
 
-  const window = ToolWindow({ tool: "ascii" }) as ReactElement<{ tool: "ascii" }>;
+function mountWindow(tool: ToolName) {
+  const window = ToolWindow({ tool }) as ReactElement<{ tool: ToolName }>;
   const standalone = harness(() => (window.type as (props: typeof window.props) => ReactNode)(window.props));
-  expect(renderToStaticMarkup(standalone.render())).toContain("Lädt…");
+  standalone.render();
   standalone.mount();
+  return standalone;
+}
+
+const draftSends = () => vi.mocked(invoke).mock.calls.filter(([command, args]) =>
+  command === "tool_window_send" && (args as { message: Message }).message.kind === "draft").length;
+
+it.each([
+  ["ascii", "ASCII-Tabelle"],
+  ["keygen", "SSH-Schlüssel erzeugen"],
+  ["certificates", "Zertifikate"],
+  ["ports", "Offene lokale Ports"],
+  ["tunnels", "SSH-Tunnel"],
+] as const)("renders %s as a standalone tool", async (tool, title) => {
+  const backend = fakeBackend(tool);
+  backend.window = "plain";
+  const standalone = mountWindow(tool);
+  await vi.waitFor(() => expect(backend.receive).toBeDefined());
+  backend.receive!({ kind: "draft", draft: null });
+  const html = renderToStaticMarkup(standalone.render());
+  expect(html).toContain('class="tool-window"');
+  expect(html).toContain("Als Tab öffnen");
+  const titleId = html.match(/<section class="tool-page[^"]*" aria-labelledby="([^"]+)"/)?.[1];
+  expect(titleId).toBeTruthy();
+  expect(html).toContain(`<h2 id="${titleId}" tabindex="-1">${title}</h2>`);
+  expect(html).not.toContain('role="menubar"');
+});
+
+it("loads a draft before mounting the detached tool and returns edits to a new tab", async () => {
+  const backend = fakeBackend();
+  let resolveOpen!: () => void;
+  const opening = new Promise<void>(resolve => { resolveOpen = resolve; });
+  backend.dockFails = true;
+  const { main, detach } = await openAsciiTab();
+  const open = backend.open.getMockImplementation()!;
+  backend.open.mockImplementation(async args => { await opening; return open(args); });
+  detach();
+
+  const standalone = mountWindow("ascii");
+  expect(renderToStaticMarkup(standalone.render())).toContain("Lädt…");
   await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("tool_window_message", { message: { kind: "ready" } }));
-  expect(messages).toEqual([]);
-  resolveOpen(true);
-  await vi.waitFor(() => expect(messages).toEqual([
-    { kind: "draft", draft: { version: 1, tool: "ascii", fields: { query: "space" } } },
+  // The tab stays until the new window exists.
+  expect(find(main.render(), ToolDraftProvider)).toBeTruthy();
+  expect(backend.sent).toEqual([]);
+  resolveOpen();
+  await vi.waitFor(() => expect(backend.sent).toEqual([
     expect.objectContaining({ kind: "snapshot" }),
+    { kind: "draft", draft: asciiDraft("space") },
   ]));
+  expect(backend.window).toMatch(/^transfer-/);
+  expect(find(main.render(), ToolDraftProvider)).toBeUndefined();
 
   const detached = find(standalone.render(), ToolDraftProvider)!;
   expect(renderToStaticMarkup(detached)).toContain('value="space"');
   detached.props.instance.register("query", () => "line feed");
   find(detached.props.children, ToolDialog)!.props.relocate!.run();
   expect((standalone.render() as ReactElement<{ inert: boolean }>).props.inert).toBe(true);
-  await vi.waitFor(() => expect(messages).toContainEqual({ kind: "dock-failed", error: "Dock failed" }));
+  await vi.waitFor(() => expect(backend.sent).toContainEqual({ kind: "dock-failed", error: "Dock failed" }));
   expect((standalone.render() as ReactElement<{ inert: boolean }>).props.inert).toBe(false);
   expect(find(standalone.render(), ToolDraftProvider)?.props.instance).toBe(detached.props.instance);
 
-  dockFails = false;
+  backend.dockFails = false;
   find(detached.props.children, ToolDialog)!.props.relocate!.run();
   await vi.waitFor(() => {
     const docked = find(main.render(), ToolDraftProvider);
     expect(docked?.props.instance.initial).toEqual({ query: "line feed" });
     expect(renderToStaticMarkup(docked!)).toContain('value="line feed"');
   });
+});
+
+it("keeps the tab and its draft when the window fails to open or already exists", async () => {
+  const backend = fakeBackend();
+  const { main, tab, detach } = await openAsciiTab();
+  backend.open.mockClear();
+  backend.open.mockRejectedValueOnce(new Error("Open failed"));
+  detach();
+  await vi.waitFor(() => expect(backend.open).toHaveBeenCalledOnce());
+  await settle();
+  expect(find(main.render(), ToolDraftProvider)?.props.instance).toBe(tab.props.instance);
+  expect(renderToStaticMarkup(main.render())).toContain("Open failed");
+
+  // An existing window is only focused: open_tool_window reports false for a transfer.
+  backend.window = "plain";
+  detach();
+  await vi.waitFor(() => expect(backend.open).toHaveBeenCalledTimes(2));
+  expect(backend.open.mock.lastCall![0]).toEqual(expect.objectContaining({ create: true, existingSource: null, transferId: expect.stringMatching(/^transfer-/) }));
+  await settle();
+  expect(find(main.render(), ToolDraftProvider)?.props.instance).toBe(tab.props.instance);
+  expect(backend.window).toBe("plain");
+});
+
+it("retries a failed draft delivery once and then returns the tool as a tab", async () => {
+  const backend = fakeBackend();
+  backend.sendFails = message => message.kind === "draft";
+  const { main, detach } = await openAsciiTab();
+  detach();
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)).toBeUndefined());
+  backend.fromWindow({ kind: "ready" });
+  await vi.waitFor(() => expect(draftSends()).toBe(1));
+  await settle();
+  expect(find(main.render(), ToolDraftProvider)).toBeUndefined();
+  expect(invoke).not.toHaveBeenCalledWith("dock_tool_window", { tool: "ascii" });
+
+  backend.fromWindow({ kind: "ready" });
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)?.props.instance.initial).toEqual({ query: "space" }));
+  expect(draftSends()).toBe(2);
+  expect(invoke).toHaveBeenCalledWith("dock_tool_window", { tool: "ascii" });
+  expect(backend.window).toBeNull();
+});
+
+it("restores the tab when the window closes before the draft arrived", async () => {
+  const backend = fakeBackend();
+  backend.sendFails = message => message.kind === "draft";
+  const { main, detach } = await openAsciiTab();
+  detach();
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)).toBeUndefined());
+  backend.fromWindow({ kind: "ready" });
+  await vi.waitFor(() => expect(draftSends()).toBe(1));
+  backend.closeWindow();
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)?.props.instance.initial).toEqual({ query: "space" }));
+});
+
+it("ignores a late closed message of an older window", async () => {
+  const backend = fakeBackend();
+  const { main, detach } = await openAsciiTab();
+  detach();
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)).toBeUndefined());
+  backend.fromWindow({ kind: "closed" }, "transfer-older");
+  await settle();
+  expect(find(main.render(), ToolDraftProvider)).toBeUndefined();
+  backend.fromWindow({ kind: "ready" });
+  await vi.waitFor(() => expect(backend.sent).toContainEqual({ kind: "draft", draft: asciiDraft("space") }));
+  // Delivered: closing the window now must not bring the tab back.
+  backend.closeWindow();
+  await settle();
+  await settle();
+  expect(find(main.render(), ToolDraftProvider)).toBeUndefined();
+});
+
+it("keeps pending drafts when closing the app is cancelled", async () => {
+  const backend = fakeBackend();
+  backend.tunnels = [{ id: "tunnel", state: "running" }];
+  const { main, detach } = await openAsciiTab();
+  detach();
+  await vi.waitFor(() => expect(find(main.render(), ToolDraftProvider)).toBeUndefined());
+  find(main.render(), MenuBar)!.props.onAction("quit");
+  await vi.waitFor(() => expect(find(main.render(), SshCloseDialog)).toBeTruthy());
+  find(main.render(), SshCloseDialog)!.props.onAnswer(false, false);
+  await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith("set_tool_windows_closing", { closing: false }));
+  await settle();
+  backend.fromWindow({ kind: "ready" });
+  await vi.waitFor(() => expect(backend.sent).toContainEqual({ kind: "draft", draft: asciiDraft("space") }));
+});
+
+it("renders with an empty draft after the draft timeout and ignores a late draft", async () => {
+  vi.useFakeTimers();
+  const backend = fakeBackend();
+  backend.window = "plain";
+  const standalone = mountWindow("ascii");
+  await vi.advanceTimersByTimeAsync(0);
+  const readies = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === "tool_window_message").length;
+  expect(readies()).toBe(1);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(readies()).toBe(2);
+  expect(renderToStaticMarkup(standalone.render())).toContain("Lädt…");
+  await vi.advanceTimersByTimeAsync(2000);
+  const provider = find(standalone.render(), ToolDraftProvider)!;
+  expect(provider.props.instance.initial).toEqual({});
+  expect(find(provider.props.children, ToolDialog)!.props.relocate).toBeTruthy();
+  expect(renderToStaticMarkup(standalone.render())).toContain("Als Tab öffnen");
+  backend.receive!({ kind: "draft", draft: asciiDraft("late") });
+  expect(find(standalone.render(), ToolDraftProvider)!.props.instance).toBe(provider.props.instance);
+  expect(renderToStaticMarkup(standalone.render())).not.toContain('value="late"');
 });
 
 it("rejects unknown and inherited tool IDs", () => {

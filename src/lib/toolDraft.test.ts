@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { KEY_CHOICES } from "./certs";
 import { collectToolDraft, createToolDraft, normalizeToolDraft, seedToolDraft } from "./toolDraft";
 
 it("seeds matching types and honors custom validation", () => {
@@ -16,11 +17,35 @@ it("collects the latest registered values and removes unmounted fields", () => {
   let query = "before";
   const unregister = instance.register("query", () => query);
   instance.register("extended", () => false);
-  expect(() => instance.register("query", () => "duplicate")).toThrow();
+  const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const duplicate = instance.register("query", () => "duplicate");
+  expect(error).toHaveBeenCalledExactlyOnceWith("Duplicate tool draft field: query");
+  error.mockRestore();
+  // Releasing the ignored duplicate must not remove the first registration.
+  duplicate();
   query = "after";
   expect(instance.collect()).toEqual({ query: "after", extended: false });
   unregister();
   expect(instance.collect()).toEqual({ extended: false });
+});
+
+it("ignores an own __proto__ key and fields of other tools", () => {
+  const fields = JSON.parse('{"__proto__": {"query": "polluted"}, "query": "space"}') as Record<string, unknown>;
+  expect(Object.prototype.hasOwnProperty.call(fields, "__proto__")).toBe(true);
+  const draft = normalizeToolDraft("ascii", { version: 1, tool: "ascii", fields });
+  expect(draft?.fields).toEqual({ query: "space" });
+  expect(Object.getPrototypeOf(draft!.fields)).toBe(Object.prototype);
+  expect(Object.prototype.hasOwnProperty.call(draft!.fields, "__proto__")).toBe(false);
+  expect(normalizeToolDraft("ports", {
+    version: 1, tool: "ports", fields: { query: "22", "request.domain": "example.com" },
+  })?.fields).toEqual({ query: "22" });
+});
+
+it("accepts only key choices the request form offers", () => {
+  const read = (keyId: unknown) => normalizeToolDraft("certificates", { version: 1, tool: "certificates", fields: { "request.keyId": keyId } })?.fields;
+  for (const choice of KEY_CHOICES) expect(read(choice.id)).toEqual({ "request.keyId": choice.id });
+  expect(read("rsa1024")).toEqual({});
+  expect(read("")).toEqual({});
 });
 
 it("ignores the wrong tool or version and drops invalid fields and unknown properties", () => {

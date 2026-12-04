@@ -89,10 +89,10 @@ export function sendToolMessage(message: ToolMessage) {
   return invoke<void>("tool_window_message", { message });
 }
 
-interface QueuedToolMessage { source: ToolLabel; message: ToolNotification }
+interface QueuedToolMessage { source: ToolLabel; generation: string; message: ToolNotification }
 
 export async function listenToolMessages(
-  receive: (message: ToolNotification, source: ToolLabel) => void,
+  receive: (message: ToolNotification, source: ToolLabel, generation: string) => void,
   reportError: (reason: unknown) => void,
 ) {
   let disposed = false;
@@ -106,7 +106,7 @@ export async function listenToolMessages(
       while (notified && !disposed) {
         notified = false;
         const batch = await invoke<QueuedToolMessage[]>("tool_window_pull");
-        if (!disposed) for (const { message, source } of batch) receive(message, source);
+        if (!disposed) for (const { message, source, generation } of batch) receive(message, source, generation);
       }
     } catch (reason) {
       if (!disposed) reportError(reason);
@@ -123,8 +123,8 @@ export async function listenToolMessages(
   return () => { disposed = true; unlisten(); };
 }
 
-export function sendToTool(target: ToolLabel, message: MainMessage) {
-  return invoke<void>("tool_window_send", { target, message });
+export function sendToTool(target: ToolLabel, message: MainMessage, generation?: string) {
+  return invoke<void>("tool_window_send", { target, message, ...(generation === undefined ? {} : { generation }) });
 }
 
 export function listenMainMessages(receive: (message: MainMessage) => void) {

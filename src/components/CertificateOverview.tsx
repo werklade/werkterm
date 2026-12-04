@@ -1,5 +1,5 @@
 import { useToolDraft } from "../lib/toolDraft";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -393,6 +393,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       : [...current, connection]);
 
   const [collapsed, setCollapsed] = useToolDraft<string[]>("overview.collapsed", []);
+  const collapsedGroups = useMemo(() => new Set(collapsed), [collapsed]);
   const [copied, setCopied] = useState(false);
   const [status, setStatus] = useState("");
   const [newProject, setNewProject] = useState(false);
@@ -647,7 +648,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
             </div>;
           }} />
       </>}>
-        <OverviewResults groups={model.groups} grouped={view.group !== "none"} total={entries.length} collapsed={new Set(collapsed)} onToggle={toggleGroup} onReset={resetFilter}
+        <OverviewResults groups={model.groups} grouped={view.group !== "none"} total={entries.length} collapsed={collapsedGroups} onToggle={toggleGroup} onReset={resetFilter}
           renderEntry={entry => renderEntry(entry, false)}
           renderGroupActions={group => view.group === "project" && group.key.startsWith("project:") &&
             <button type="button" disabled={actionBusy} onClick={() => void prepareRemoval("archive", {

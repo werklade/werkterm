@@ -530,7 +530,9 @@ export default function App() {
     setPrompts([...promptQueue.current]);
     for (const item of removed) void declinePrompt(item.prompt).catch(() => undefined);
   }, []);
-  const pendingDrafts = useRef(new Map<ToolName, { draft: ToolDraft | null; opening: Promise<boolean> }>());
+  const pendingDrafts = useRef(new Map<ToolName, {
+    generation: string; draft: ToolDraft | null; source: CertSource | null; attempts: number;
+  }>());
   const showToolTab = (tool: ToolName, source: CertSource | null, draft?: ToolDraft | null) => {
     const existing = openTools.current.get(tool);
     const tab = getOrOpenToolTab(openTools.current, tool, () => nextId.current++, source, draft?.fields);
@@ -564,72 +566,77 @@ export default function App() {
     if (windowClosing.current) return;
     const tab = openTools.current.get(tool);
     if (!tab) return;
-    const draft = collectToolDraft(tool, tab.draft);
+    if (pendingDrafts.current.has(tool)) return;
     const source = tab.certificateRequest?.source ?? null;
-    // Ready can arrive before open_tool_window resolves, including from a window being focused.
-    const opening = Promise.resolve().then(() => invoke<boolean>("open_tool_window", {
-      tool, create: true, source: draft?.fields["view.source"] ? null : source, relocating: true,
-    }));
-    const transfer = { draft, opening };
-    pendingDrafts.current.set(tool, transfer);
+    const draft = collectToolDraft(tool, tab.draft);
+    // Unique across reloads of the main window, so a late "closed" of an old window never matches.
+    const generation = `transfer-${crypto.randomUUID()}`;
+    const created = await invoke<boolean>("open_tool_window", {
+      tool, create: true, source: draft?.fields["view.source"] ? null : source,
+      existingSource: draft?.fields["view.source"] ?? source, transferId: generation,
+    });
+    // The tab stays until a new window exists. Its "ready" queues behind this operation, so the draft is registered first.
+    if (!created || openTools.current.get(tool)?.id !== tab.id || closeCommitted.current) return;
+    pendingDrafts.current.set(tool, { generation, draft: collectToolDraft(tool, tab.draft), source, attempts: 0 });
     removeTab(tab.id);
-    try {
-      if (!await opening && pendingDrafts.current.get(tool) === transfer) pendingDrafts.current.delete(tool);
-    } catch (reason) {
-      if (pendingDrafts.current.get(tool) === transfer) pendingDrafts.current.delete(tool);
-      if (!windowClosing.current) showToolTab(tool, source, transfer.draft);
-      throw reason;
-    }
   });
+  const restoreTransfer = (tool: ToolName, generation: string) => {
+    const transfer = pendingDrafts.current.get(tool);
+    if (transfer?.generation !== generation) return;
+    pendingDrafts.current.delete(tool);
+    if (!closeCommitted.current) showToolTab(tool, transfer.source, transfer.draft);
+  };
   const toolsClosing = useRef(false);
-  const syncedTools = useRef(new Set<ToolLabel>());
-  const preparingTools = useRef(new Map<ToolLabel, symbol>());
+  const closeCommitted = useRef(false);
+  const syncedTools = useRef(new Map<ToolLabel, string>());
   const snapshotRevision = useRef(0);
-  const publishToolSnapshot = useRef<(tool: ToolName) => void>(() => {});
-  publishToolSnapshot.current = tool => {
+  const publishToolSnapshot = useRef<(tool: ToolName, generation: string) => Promise<void>>(async () => {});
+  publishToolSnapshot.current = (tool, generation) => {
     const current = settingsRef.current;
-    void sendToTool(toolLabel(tool), {
+    return sendToTool(toolLabel(tool), {
       kind: "snapshot", revision: ++snapshotRevision.current,
       snapshot: toolSnapshotFor(tool, current, getDesign(current.design), savedSessions, tunnels, tunnelStatuses),
-    }).catch(reason => setStatus(errorText(reason)));
+    }, generation);
   };
   useEffect(() => {
-    for (const label of syncedTools.current) {
+    for (const [label, generation] of syncedTools.current) {
       const tool = label.slice(5);
-      if (isToolName(tool)) publishToolSnapshot.current(tool);
+      if (isToolName(tool)) void publishToolSnapshot.current(tool, generation).catch(reason => setStatus(errorText(reason)));
     }
   }, [settings, designRevision, savedSessions, tunnels, tunnelStatuses]);
 
-  const receiveToolMessage = useRef<(message: ToolNotification, source: ToolLabel) => void>(() => {});
-  receiveToolMessage.current = (message, source) => {
+  const receiveToolMessage = useRef<(message: ToolNotification, source: ToolLabel, generation: string) => void>(() => {});
+  receiveToolMessage.current = (message, source, generation) => {
     const tool = source.slice(5);
     if (!isToolName(tool)) return;
     switch (message.kind) {
-      case "ready": {
-        const ready = Symbol();
-        preparingTools.current.set(source, ready);
-        syncedTools.current.delete(source);
-        const transfer = pendingDrafts.current.get(tool);
-        void (async () => {
-          const created = await transfer?.opening.catch(() => false);
-          if (preparingTools.current.get(source) !== ready) return;
-          const draft = !windowClosing.current && created && pendingDrafts.current.get(tool) === transfer ? transfer?.draft : null;
-          const delivery = sendToTool(source, { kind: "draft", draft: draft ?? null });
-          if (pendingDrafts.current.get(tool) === transfer) pendingDrafts.current.delete(tool);
-          await delivery;
-          if (preparingTools.current.get(source) !== ready) return;
-          syncedTools.current.add(source);
-          if (toolsClosing.current) void sendToTool(source, { kind: "closing" }).catch(reason => setStatus(errorText(reason)));
-          publishToolSnapshot.current(tool);
-        })().catch(reason => setStatus(errorText(reason))).finally(() => {
-          if (preparingTools.current.get(source) === ready) preparingTools.current.delete(source);
+      case "ready":
+        runToolOperation(tool, async () => {
+          if (closeCommitted.current || syncedTools.current.get(source) === generation) return;
+          const pending = pendingDrafts.current.get(tool);
+          const transfer = pending?.generation === generation ? pending : undefined;
+          if (transfer) transfer.attempts++;
+          try {
+            await publishToolSnapshot.current(tool, generation);
+            if (toolsClosing.current) await sendToTool(source, { kind: "closing" }, generation);
+            await sendToTool(source, { kind: "draft", draft: transfer?.draft ?? null }, generation);
+            syncedTools.current.set(source, generation);
+            if (transfer && pendingDrafts.current.get(tool) === transfer) pendingDrafts.current.delete(tool);
+          } catch (reason) {
+            // The first failure waits for the window's second "ready"; after that the tool returns as a tab.
+            if (transfer && transfer.attempts >= 2 && pendingDrafts.current.get(tool) === transfer) {
+              await invoke("dock_tool_window", { tool });
+              restoreTransfer(tool, generation);
+            }
+            throw reason;
+          }
         });
         break;
-      }
       case "closed":
-        preparingTools.current.delete(source);
-        syncedTools.current.delete(source);
-        pendingDrafts.current.delete(tool);
+        runToolOperation(tool, async () => {
+          if (syncedTools.current.get(source) === generation) syncedTools.current.delete(source);
+          restoreTransfer(tool, generation);
+        });
         break;
       case "settings": {
         if (toolsClosing.current || tool !== "certificates") break;
@@ -645,12 +652,15 @@ export default function App() {
         runToolOperation(tool, async () => {
           try {
             if (windowClosing.current) throw new Error(t("app.error.windowClosing"));
-            const draft = normalizeToolDraft(tool, message.draft);
+            const transfer = pendingDrafts.current.get(tool);
+            const pending = transfer?.generation === generation ? transfer : undefined;
+            const draft = pending ? pending.draft : normalizeToolDraft(tool, message.draft);
             const request = await invoke<CertSource | null>("dock_tool_window", { tool });
-            syncedTools.current.delete(source);
-            if (!windowClosing.current) showToolTab(tool, request, draft);
+            if (pending) pendingDrafts.current.delete(tool);
+            if (syncedTools.current.get(source) === generation) syncedTools.current.delete(source);
+            if (!closeCommitted.current) showToolTab(tool, pending?.source ?? request, draft);
           } catch (reason) {
-            void sendToTool(source, { kind: "dock-failed", error: errorText(reason) }).catch(() => undefined);
+            void sendToTool(source, { kind: "dock-failed", error: errorText(reason) }, generation).catch(() => undefined);
             throw reason;
           }
         });
@@ -662,7 +672,7 @@ export default function App() {
     const subscription = Promise.resolve().then(() => {
       if (disposed) return;
       return listenToolMessages(
-        (message, source) => receiveToolMessage.current(message, source),
+        (message, source, generation) => receiveToolMessage.current(message, source, generation),
         reason => setStatus(errorText(reason)),
       );
     });
@@ -672,10 +682,10 @@ export default function App() {
   const setToolsClosing = async (closing: boolean) => {
     toolsClosing.current = closing;
     await invoke("set_tool_windows_closing", { closing });
-    await Promise.all([...syncedTools.current].map(async label => {
-      await sendToTool(label, { kind: closing ? "closing" : "reopen" });
+    await Promise.all([...syncedTools.current].map(async ([label, generation]) => {
+      await sendToTool(label, { kind: closing ? "closing" : "reopen" }, generation);
       const tool = label.slice(5);
-      if (!closing && isToolName(tool)) publishToolSnapshot.current(tool);
+      if (!closing && isToolName(tool)) await publishToolSnapshot.current(tool, generation);
     }));
   };
   const openCertificate = (source: CertSource) => openTool("certificates", source);
@@ -805,8 +815,6 @@ export default function App() {
   closeRequest.current = async (restart?: RestartPlan) => {
     if (windowClosing.current || closing.current.size) return false;
     windowClosing.current = true;
-    for (const transfer of pendingDrafts.current.values()) transfer.draft = null;
-    pendingDrafts.current.clear();
     const locked: EditorHandle[] = [];
     let done = false;
     let exiting = false;
@@ -861,6 +869,10 @@ export default function App() {
           await stopLogs();
           await getCurrentWindow().destroy();
           exiting = true;
+        }
+        if (exiting) {
+          closeCommitted.current = true;
+          pendingDrafts.current.clear();
         }
         done = true;
       }

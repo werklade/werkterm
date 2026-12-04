@@ -27,10 +27,14 @@ fn tool_location(tool: &str) -> Result<(String, WebviewUrl), String> {
     ))
 }
 
+/// Generation of the window that owns a label, and its IPC channel once it subscribed.
+type ToolSubscription = (String, Option<Channel<Value>>);
+
 #[derive(Default)]
 pub struct ToolWindows {
     pub(crate) closing: AtomicBool,
-    channels: Mutex<HashMap<String, Channel<Value>>>,
+    channels: Mutex<HashMap<String, ToolSubscription>>,
+    next_generation: AtomicU64,
     messages: Mutex<VecDeque<ToolNotification>>,
     certificate_source: Mutex<Option<CertificateRequest>>,
     certificate_revision: AtomicU64,
@@ -48,6 +52,7 @@ pub struct CertificateRequest {
 #[derive(Serialize)]
 pub struct ToolNotification {
     source: String,
+    generation: String,
     message: Value,
 }
 
@@ -164,15 +169,17 @@ pub fn restrict(
 }
 
 impl ToolWindows {
-    fn send(&self, target: &str, message: Value) -> Result<(), String> {
-        if let Some(channel) = self
-            .channels
-            .lock()
-            .map_err(|error| error.to_string())?
-            .get(target)
-        {
-            channel.send(message).map_err(|error| error.to_string())?;
+    fn send(&self, target: &str, generation: Option<&str>, message: Value) -> Result<(), String> {
+        let channels = self.channels.lock().map_err(|error| error.to_string())?;
+        let (current, channel) = channels.get(target).ok_or("Tool window is closed")?;
+        if generation.is_some_and(|generation| generation != current) {
+            return Err("Tool window has changed".into());
         }
+        channel
+            .as_ref()
+            .ok_or("Tool window is not subscribed")?
+            .send(message)
+            .map_err(|error| error.to_string())?;
         Ok(())
     }
 }
@@ -199,11 +206,9 @@ pub fn tool_window_subscribe(
             .send(serde_json::json!({ "kind": "certificate-source", "request": request }))
             .map_err(|error| error.to_string())?;
     }
-    state
-        .channels
-        .lock()
-        .map_err(|error| error.to_string())?
-        .insert(label.to_owned(), channel);
+    let mut channels = state.channels.lock().map_err(|error| error.to_string())?;
+    let (_, subscription) = channels.get_mut(label).ok_or("Tool window is closed")?;
+    *subscription = Some(channel);
     Ok(())
 }
 
@@ -212,6 +217,7 @@ pub fn tool_window_send(
     window: WebviewWindow,
     state: tauri::State<'_, ToolWindows>,
     target: String,
+    generation: Option<String>,
     message: Value,
 ) -> Result<(), String> {
     if !allows_command(window.label(), "tool_window_send") {
@@ -220,7 +226,7 @@ pub fn tool_window_send(
     if !allows_command(&target, "tool_window_subscribe") {
         return Err("Expected tool window".into());
     }
-    state.send(&target, message)
+    state.send(&target, generation.as_deref(), message)
 }
 
 #[tauri::command]
@@ -248,6 +254,8 @@ pub fn tool_window_message(
     }
     let state = app.state::<ToolWindows>();
     validate_tool_message(source, &message, state.closing.load(Ordering::Acquire))?;
+    let channels = state.channels.lock().map_err(|error| error.to_string())?;
+    let (generation, _) = channels.get(source).ok_or("Tool window is closed")?;
     let mut messages = state.messages.lock().map_err(|error| error.to_string())?;
     if messages.len() >= 256 {
         return Err("Tool message queue is full".into());
@@ -257,6 +265,7 @@ pub fn tool_window_message(
         .map_err(|error| error.to_string())?;
     messages.push_back(ToolNotification {
         source: source.to_owned(),
+        generation: generation.clone(),
         message,
     });
     Ok(())
@@ -427,28 +436,51 @@ pub async fn open_tool_window(
     tool: String,
     create: bool,
     source: Option<Value>,
-    relocating: Option<bool>,
+    transfer_id: Option<String>,
+    existing_source: Option<Value>,
 ) -> Result<bool, String> {
     let (label, url) = tool_location(&tool)?;
     let main = app
         .get_webview_window("main")
         .ok_or("Main window is closed")?;
-    let window = if let Some(window) = app.get_webview_window(&label) {
-        if relocating == Some(true) {
-            let _ = focus(&window);
-            return Ok(false);
-        }
-        window
+    let state = app.state::<ToolWindows>();
+    let (window, created) = if let Some(window) = app.get_webview_window(&label) {
+        (window, false)
     } else if create {
-        let window = WebviewWindowBuilder::new(&app, &label, url)
+        let generation = transfer_id.clone().unwrap_or_else(|| {
+            state
+                .next_generation
+                .fetch_add(1, Ordering::Relaxed)
+                .to_string()
+        });
+        state
+            .channels
+            .lock()
+            .map_err(|error| error.to_string())?
+            .insert(label.clone(), (generation.clone(), None));
+        let built = WebviewWindowBuilder::new(&app, &label, url)
             .title("Werkterm")
             .theme(main.theme().ok())
             .inner_size(960.0, 680.0)
             .min_inner_size(640.0, 480.0)
             .incognito(true)
             .visible(false)
-            .build()
-            .map_err(|error| error.to_string())?;
+            .build();
+        let window = match built {
+            Ok(window) => window,
+            Err(error) => {
+                remove_tool_subscription(&state, &label, &generation);
+                return Err(error.to_string());
+            }
+        };
+        let closed_app = app.clone();
+        let closed_label = label.clone();
+        let closed_tool = tool.clone();
+        window.on_window_event(move |event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                tool_destroyed(&closed_app, &closed_label, &closed_tool, &generation);
+            }
+        });
         if app.get_webview_window("main").is_none() {
             let _ = window.destroy();
             return Err("Main window is closed".into());
@@ -458,9 +490,14 @@ pub async fn open_tool_window(
             let _ = window.destroy();
             return Err(error.to_string());
         }
-        window
+        (window, true)
     } else {
         return Ok(false);
+    };
+    let source = if !created && transfer_id.is_some() {
+        existing_source.or(source)
+    } else {
+        source
     };
     if tool == "certificates"
         && let Some(source) = source
@@ -477,12 +514,13 @@ pub async fn open_tool_window(
         *source = Some(request.clone());
         let _ = state.send(
             &label,
+            None,
             serde_json::json!({ "kind": "certificate-source", "request": request }),
         );
     }
     // Some compositors deny focus stealing. The window still owns the tool.
     let _ = focus(&window);
-    Ok(true)
+    Ok(created || transfer_id.is_none())
 }
 
 #[tauri::command]
@@ -544,36 +582,51 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
     else {
         return;
     };
-    match event {
-        WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. } => {
-            remember_bounds(window, tool);
-        }
-        WindowEvent::Destroyed => {
-            save_bounds(app, tool);
-            let state = app.state::<ToolWindows>();
-            if let Ok(mut channels) = state.channels.lock() {
-                channels.remove(window.label());
-            }
-            if let Ok(mut messages) = state.messages.lock() {
-                messages.push_back(ToolNotification {
-                    source: window.label().to_owned(),
-                    message: serde_json::json!({ "kind": "closed" }),
-                });
-            }
-            let _ = app.emit_to("main", TOOL_MESSAGE_EVENT, ());
-            if tool == "keygen" {
-                app.state::<Arc<crate::keygen::KeygenState>>().clear();
-            } else if tool == "certificates" {
-                if let Ok(mut source) = app.state::<ToolWindows>().certificate_source.lock() {
-                    *source = None;
-                }
-                app.state::<crate::certs::watch::CertState>()
-                    .close_tool_window();
-                app.state::<crate::npm::NpmManager>().close_tool_window();
-            }
-        }
-        _ => {}
+    if matches!(
+        event,
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. }
+    ) {
+        remember_bounds(window, tool);
     }
+}
+
+fn remove_tool_subscription(state: &ToolWindows, label: &str, generation: &str) -> bool {
+    let Ok(mut channels) = state.channels.lock() else {
+        return false;
+    };
+    if channels
+        .get(label)
+        .is_some_and(|(current, _)| current == generation)
+    {
+        channels.remove(label);
+        return true;
+    }
+    false
+}
+
+fn tool_destroyed(app: &AppHandle, label: &str, tool: &str, generation: &str) {
+    let state = app.state::<ToolWindows>();
+    if remove_tool_subscription(&state, label, generation) {
+        save_bounds(app, tool);
+        if tool == "keygen" {
+            app.state::<Arc<crate::keygen::KeygenState>>().clear();
+        } else if tool == "certificates" {
+            if let Ok(mut source) = state.certificate_source.lock() {
+                *source = None;
+            }
+            app.state::<crate::certs::watch::CertState>()
+                .close_tool_window();
+            app.state::<crate::npm::NpmManager>().close_tool_window();
+        }
+    }
+    if let Ok(mut messages) = state.messages.lock() {
+        messages.push_back(ToolNotification {
+            source: label.to_owned(),
+            generation: generation.to_owned(),
+            message: serde_json::json!({ "kind": "closed" }),
+        });
+    }
+    let _ = app.emit_to("main", TOOL_MESSAGE_EVENT, ());
 }
 
 #[cfg(test)]
@@ -617,6 +670,42 @@ mod tests {
         let reload = serde_json::json!({ "kind": "reload-tunnels" });
         assert!(validate_tool_message("tool-tunnels", &reload, false).is_ok());
         assert!(validate_tool_message("tool-certificates", &reload, false).is_err());
+    }
+
+    #[test]
+    fn binds_messages_and_cleanup_to_the_window_generation() {
+        let state = ToolWindows::default();
+        state
+            .channels
+            .lock()
+            .unwrap()
+            .insert("tool-ascii".into(), ("transfer-new".into(), None));
+        let message = serde_json::json!({ "kind": "closing" });
+        assert_eq!(
+            state.send("tool-ascii", Some("transfer-old"), message.clone()),
+            Err("Tool window has changed".into())
+        );
+        assert_eq!(
+            state.send("tool-ascii", Some("transfer-new"), message.clone()),
+            Err("Tool window is not subscribed".into())
+        );
+        assert_eq!(
+            state.send("tool-ports", None, message),
+            Err("Tool window is closed".into())
+        );
+        // A late cleanup of an older window must not remove the newer one.
+        assert!(!remove_tool_subscription(
+            &state,
+            "tool-ascii",
+            "transfer-old"
+        ));
+        assert!(state.channels.lock().unwrap().contains_key("tool-ascii"));
+        assert!(remove_tool_subscription(
+            &state,
+            "tool-ascii",
+            "transfer-new"
+        ));
+        assert!(state.channels.lock().unwrap().is_empty());
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import { createContext, createElement, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { KEY_CHOICES } from "./certs";
 import type { ToolName } from "./toolTabs";
 
 export type DraftFields = Record<string, unknown>;
@@ -69,7 +70,7 @@ const schema: Record<ToolName, Record<string, FieldReader>> = {
     "request.domain": text, "request.includeWww": flag,
     "request.extraNames": checked(strings), "request.extraInput": text,
     "request.org": value => pick(value, { organization: string, locality: string, state: string, country: string }),
-    "request.profile": text, "request.project": text, "request.keyId": text,
+    "request.profile": text, "request.project": text, "request.keyId": checked(oneOf(...KEY_CHOICES.map(choice => choice.id))),
     "overview.query": text, "overview.archiveOpen": flag,
     "overview.collapsed": checked(strings), "overview.guide": checked(oneOf(null, true, false)),
   },
@@ -106,7 +107,10 @@ export function createToolDraft(initial: DraftFields = {}) {
   return {
     initial,
     register(key: string, getLatest: () => unknown) {
-      if (fields.has(key)) throw new Error(`Duplicate tool draft field: ${key}`);
+      if (fields.has(key)) {
+        if (import.meta.env.DEV) console.error(`Duplicate tool draft field: ${key}`);
+        return () => {};
+      }
       fields.set(key, getLatest);
       return () => { fields.delete(key); };
     },

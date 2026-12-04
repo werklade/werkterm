@@ -33,6 +33,10 @@ it("delivers main messages through the subscribing window's IPC channel", async 
   expect(invoke).toHaveBeenLastCalledWith("tool_window_send", {
     target: "tool-certificates", message: { kind: "closing" },
   });
+  await sendToTool("tool-certificates", { kind: "closing" }, "transfer-1");
+  expect(invoke).toHaveBeenLastCalledWith("tool_window_send", {
+    target: "tool-certificates", message: { kind: "closing" }, generation: "transfer-1",
+  });
 });
 
 it("pulls queued tool messages on payload-free notifications and serializes overlapping pulls", async () => {
@@ -48,7 +52,7 @@ it("pulls queued tool messages on payload-free notifications and serializes over
   const dock = { kind: "dock", draft: null };
   vi.mocked(invoke)
     .mockReturnValueOnce(first)
-    .mockResolvedValueOnce([{ source: "tool-certificates", message: dock }]);
+    .mockResolvedValueOnce([{ source: "tool-certificates", generation: "2", message: dock }]);
   const stop = await listenToolMessages(receive, reportError);
   const [event, notify, options] = vi.mocked(listen).mock.lastCall!;
   expect(event).toBe("werkterm-tool-message");
@@ -58,8 +62,8 @@ it("pulls queued tool messages on payload-free notifications and serializes over
   notify({ event, id: 1, payload: null });
   notify({ event, id: 1, payload: null });
   expect(invoke).toHaveBeenCalledTimes(calls);
-  resolveFirst([{ source: "tool-ports", message: ready }]);
-  await vi.waitFor(() => expect(receive.mock.calls).toEqual([[ready, "tool-ports"], [dock, "tool-certificates"]]));
+  resolveFirst([{ source: "tool-ports", generation: "1", message: ready }]);
+  await vi.waitFor(() => expect(receive.mock.calls).toEqual([[ready, "tool-ports", "1"], [dock, "tool-certificates", "2"]]));
   expect(invoke).toHaveBeenCalledTimes(calls + 1);
   expect(reportError).not.toHaveBeenCalled();
   stop();

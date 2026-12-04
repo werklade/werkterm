@@ -27,6 +27,7 @@ vi.mock("react", async importOriginal => ({
   useEffect: () => undefined,
   useContext: () => null,
   useLayoutEffect: () => undefined,
+  useMemo: (compute: () => unknown) => compute(),
   useId: () => "npm-write-test",
   useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
 }));

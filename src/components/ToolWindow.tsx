@@ -64,6 +64,10 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
   useEffect(() => {
     let disposed = false;
     let revision = 0;
+    let receivedDraft = false;
+    const fallback = setTimeout(() => setDraft(current => current ?? createToolDraft()), 3000);
+    let retry: ReturnType<typeof setTimeout>;
+    const ready = () => { void sendToolMessage({ kind: "ready" }).catch(reportError); };
     void Promise.resolve().then(async () => {
       if (disposed) return;
       await listenMainMessages(message => {
@@ -73,6 +77,8 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
           setRequest(previous => !previous || request.key > previous.key ? request : previous);
         }
         if (message.kind === "draft") {
+          receivedDraft = true;
+          clearTimeout(fallback);
           setDraft(current => current ?? createToolDraft(normalizeToolDraft(tool, message.draft)?.fields));
         }
         if (message.kind === "dock-failed") {
@@ -94,9 +100,12 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
         const pending = toolSettingsPatch(base, { ...base, ...syncRef.current.pending });
         updateSync({ snapshot: message.snapshot, pending });
       });
-      if (!disposed) await sendToolMessage({ kind: "ready" });
+      if (!disposed) {
+        ready();
+        retry = setTimeout(() => { if (!receivedDraft) ready(); }, 1000);
+      }
     }).catch(reportError);
-    return () => { disposed = true; };
+    return () => { disposed = true; clearTimeout(fallback); clearTimeout(retry); };
   }, [cached, tool]);
 
   const changeSettings = (update: (current: CertificateSettings) => ToolSettingsPatch) => {
@@ -165,7 +174,7 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
 
   return <main className="tool-window" inert={closing || docking}>
     <ModalScope.Provider value={!closing && !docking}>
-      {draft && snapshot ? <ToolDraftProvider instance={draft}>
+      {draft ? <ToolDraftProvider instance={draft}>
         {tool === "certificates" ? <CertificateTool relocate={relocate} requestKey={request?.key} source={request?.source}
           settings={certificateSettings} sessions={snapshot?.tool === "certificates" ? snapshot.sessions : undefined} npmPromptChannel={promptChannel} onSettingsChange={changeSettings} />
           : tool === "tunnels" ? <TunnelDialog relocate={relocate} sessions={snapshot?.tool === "tunnels" ? snapshot.sessions : []}
