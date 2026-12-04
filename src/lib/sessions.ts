@@ -103,6 +103,9 @@ export const importDefaultPath = (source: ImportSource) =>
   invoke<string | null>("sessions_import_default_path", { source });
 export const previewImport = (source: ImportSource, path: string) =>
   invoke<ImportPreview>("sessions_import_preview", { source, path });
+export const keyFilesExist = (paths: string[]) =>
+  /** `null`: not checked (network or device path, never probed). */
+  invoke<(boolean | null)[]>("sessions_key_files_exist", { paths });
 export const commitImport = (candidates: ImportSelection[]) =>
   invoke<ImportResult>("sessions_import_commit", { candidates });
 

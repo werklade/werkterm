@@ -856,6 +856,51 @@ pub fn expand_home(path: &str, home: &Path) -> PathBuf {
     }
 }
 
+/// Only absolute local paths are probed; on Windows only drive paths (`C:\...`). UNC,
+/// verbatim and device paths (`\\host\share`, `\\?\UNC\...`, `\??\...`, `\\.\...`) could open
+/// an SMB connection (and send NTLM credentials) to a host named in an imported file, and
+/// relative paths would be resolved against Werkterm's working directory.
+fn may_probe(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        matches!(
+            path.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+        ) && path.is_absolute()
+    }
+    #[cfg(not(windows))]
+    {
+        path.is_absolute()
+    }
+}
+
+/// `Some(exists)` for probed paths, `None` when the status stays unknown.
+fn key_files_exist(paths: &[String], home: &Path) -> Vec<Option<bool>> {
+    paths
+        .iter()
+        .map(|path| {
+            let path = path.trim();
+            if path.is_empty() {
+                return Some(false);
+            }
+            let expanded = expand_home(path, home);
+            may_probe(&expanded).then(|| expanded.is_file())
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub async fn sessions_key_files_exist(paths: Vec<String>) -> Result<Vec<Option<bool>>, String> {
+    if paths.len() > 1000 {
+        return Err(ui_err("IMPORT_TOO_MANY_KEY_FILES").into());
+    }
+    let home = home_dir()?;
+    tauri::async_runtime::spawn_blocking(move || key_files_exist(&paths, &home))
+        .await
+        .map_err(|_| ui_err("BACKGROUND_TASK_FAILED").into())
+}
+
 // Windows-1252 fallback without an extra decoding dependency.
 fn decode_ini(bytes: &[u8]) -> String {
     if let Ok(text) = std::str::from_utf8(bytes) {
@@ -1416,6 +1461,36 @@ fn windterm_sessions_path(directory: &str, config: &Path, home: &Path) -> Result
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn checks_key_files_and_expands_home() {
+        let home = tempfile::tempdir().unwrap();
+        let key = home.path().join("id_test");
+        fs::write(&key, []).unwrap();
+        let paths = [
+            key.to_string_lossy().into_owned(),
+            home.path().join("missing").to_string_lossy().into_owned(),
+            home.path().to_string_lossy().into_owned(),
+            String::new(),
+            " \t".to_owned(),
+            "~/id_test".to_owned(),
+            "id_test".to_owned(),
+            r"\\host\share\id".to_owned(),
+            r"\\?\UNC\host\share\id".to_owned(),
+            r"\??\UNC\host\share\id".to_owned(),
+            r"\\.\pipe\id".to_owned(),
+        ];
+
+        let (t, f) = (Some(true), Some(false));
+        assert_eq!(
+            key_files_exist(&paths, home.path()),
+            vec![t, f, f, f, f, t, None, None, None, None, None]
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            key_files_exist(&["//host/share/id".to_owned()], home.path()),
+            vec![None]
+        );
+    }
 
     #[test]
     fn windterm_profiles_config_paths() {

@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Session import (MobaXterm, WindTerm): the import dialog lists the key files the sessions reference and shows whether each exists on this computer; missing ones are highlighted. Choose a replacement once for all sessions using the same path, or for a single session in the table (the single choice wins). Unchanged sessions keep the original path. Network and device paths (e.g. `\\server\share`) are not checked, so an import file cannot make Werkterm contact other hosts (issue #68).
+
 ### Changed
 
 - "Beim Start nach Updates suchen" (Settings > Updates) is on by default: new installations and settings files without this setting check https://pkg.werklade.de once at startup; no data is transmitted and a found update is only marked in the Help menu. A setting already saved as off stays off (issue #69).

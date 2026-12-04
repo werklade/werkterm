@@ -301,6 +301,7 @@ pub fn run() {
             sessions::sessions_keyring_available,
             sessions::sessions_import_default_path,
             sessions::sessions_import_preview,
+            sessions::sessions_key_files_exist,
             sessions::sessions_import_commit
         ]))
         .build(tauri::generate_context!())
