@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { isLinuxDesktop } from "../lib/platform";
 import { errorText } from "../lib/backendError";
 import { invoke } from "@tauri-apps/api/core";
 import { useT } from "../i18n";
@@ -20,9 +21,21 @@ export function TunnelDialog({ sessions, tunnels, statuses, reload, start, onClo
     <div className="tool-table-scroll"><table className="tool-table"><thead><tr>{columns.map(key => <th key={key}>{t(key)}</th>)}</tr></thead><tbody>
       {tunnels.map(tunnel => { const status = statuses.find(s => s.id === tunnel.id); const active = status && ["connecting", "running", "reconnecting"].includes(status.state);
         const address = formatTunnelEndpoint(tunnel.bind_address, status?.bound_port ?? tunnel.bind_port);
+        const listen = tunnel.kind === "remote" ? t("tunnel.listen.remote", { address }) : address;
+        const target = tunnel.kind === "dynamic" ? t("tunnel.target.dynamic") : formatTunnelEndpoint(tunnel.target_host, tunnel.target_port);
+        const session = sessionRoute(tunnel.session_id, sessions);
+        const state = statusText(status);
         return <tr key={tunnel.id}>
-        <td>{tunnel.name}</td><td>{t(kinds[tunnel.kind])}</td><td>{tunnel.kind === "remote" ? t("tunnel.listen.remote", { address }) : address}</td><td>{tunnel.kind === "dynamic" ? t("tunnel.target.dynamic") : formatTunnelEndpoint(tunnel.target_host, tunnel.target_port)}</td><td>{sessionRoute(tunnel.session_id, sessions)}</td>
-        <td><span className={`tunnel-dot ${status?.state ?? "stopped"}`} />{statusText(status)}</td><td>{status?.connections ?? 0}</td><td>{formatBytes(status?.bytes_out ?? 0)} / {formatBytes(status?.bytes_in ?? 0)}</td>
+        <td className="tunnel-ellipsis" title={tunnel.name}>{tunnel.name}</td>
+        <td>{t(kinds[tunnel.kind])}</td>
+        <td className="tunnel-ellipsis" title={listen}>{listen}</td>
+        <td className="tunnel-ellipsis" title={target}>{target}</td>
+        <td className="tunnel-ellipsis" title={session}>{session}</td>
+        <td><div className="tunnel-status">
+          <span className={`tunnel-dot ${status?.state ?? "stopped"}`} aria-hidden="true" />
+          <span className="tunnel-status-text" title={state}>{state}</span>
+        </div></td>
+        <td>{status?.connections ?? 0}</td><td>{formatBytes(status?.bytes_out ?? 0)} / {formatBytes(status?.bytes_in ?? 0)}</td>
         <td><button disabled={busy} onClick={() => void perform(() => active ? invoke("tunnel_stop", { id: tunnel.id }) : start(tunnel))}>{active ? t("tunnel.stop") : t("tunnel.start")}</button><button disabled={busy || !!active} onClick={() => { setEditing({ ...tunnel }); setError(""); }}>{t("tunnel.edit")}</button><button disabled={busy} onClick={() => setDeleting(tunnel)}>{t("common.delete")}</button></td>
       </tr>; })}
     </tbody></table>{tunnels.length === 0 && <p>{t("tunnel.empty")}</p>}</div>
@@ -46,6 +59,8 @@ export function TunnelEditor({ editing, sessions, busy, patch, onSave, onCancel 
   const t = useT();
   const validation = validateTunnel(editing, sessions);
   const remote = editing.kind === "remote";
+  const privilegedPort = !remote && editing.bind_port >= 1 && editing.bind_port <= 1023 && isLinuxDesktop();
+  const portHint = remote ? "tunnel-hint-listen" : privilegedPort ? "tunnel-hint-privileged-port" : undefined;
   const preview = editing.session_id ? tunnelPreview(editing, sessions) : null;
 
   return <form className="tunnel-editor" onSubmit={e => { e.preventDefault(); if (!validation) onSave(); }}>
@@ -59,8 +74,9 @@ export function TunnelEditor({ editing, sessions, busy, patch, onSave, onCancel 
       <div className="tunnel-endpoint">
         <label>{t("tunnel.field.address")}<input aria-describedby={remote ? undefined : "tunnel-hint-listen"} value={editing.bind_address} onChange={e => patch({ bind_address: e.target.value, allow_public: false })} /></label>
         <span aria-hidden="true">:</span>
-        <label>{t("tunnel.field.port")}<input aria-describedby={remote ? "tunnel-hint-listen" : undefined} type="number" min={remote ? 0 : 1} max={65535} value={editing.bind_port} onChange={e => patch({ bind_port: Number(e.target.value) })} /></label>
+        <label>{t("tunnel.field.port")}<input aria-describedby={portHint} type="number" min={remote ? 0 : 1} max={65535} value={editing.bind_port} onChange={e => patch({ bind_port: Number(e.target.value) })} /></label>
       </div>
+      {privilegedPort && <p id="tunnel-hint-privileged-port" className="tunnel-hint tunnel-hint-warning">{t("tunnel.hint.privilegedPort")}</p>}
       <p id="tunnel-hint-listen" className="tunnel-hint">{remote ? t("tunnel.hint.listen.remote") : t("tunnel.hint.listen.local")}</p>
     </fieldset>
     {editing.kind !== "dynamic" && <fieldset>

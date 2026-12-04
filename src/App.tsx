@@ -1,5 +1,6 @@
 import { activateIconSet, reloadIconSet } from "./lib/iconSets";
 import { errorCode, errorText } from "./lib/backendError";
+import { isLinuxDesktop } from "./lib/platform";
 import { applyDesign, getDesign, getUserDesigns, registerUserDesign, syncUserDesigns, designWritesPending, designsChangedEvent, type StoredDesign } from "./lib/designs";
 import { SerialPermissionDialog } from "./components/SerialPermissionDialog";
 import { serialFixCommands, type SerialPermission } from "./lib/serialPermission";
@@ -1031,7 +1032,7 @@ export default function App() {
     macros.capture(focused, pasted ? data.replace(/\r\n|\n/g, "\r") : data);
     targets.forEach(id => terminalWriters.get(id)?.(data, pasted));
   };
-  const menus = createMenus({ macros: macros.items, recording: macros.recording, savedSessions, settings, hasWsl, profiles: shellProfiles, adminHint, activeId, multiExec, updateVersion, logging: !!(activeId && logPaths[activeId]), canLog: !!activeTab && activeTab.kind !== "editor" && activeTab.kind !== "diff" && activeTab.kind !== "folderDiff" && !activeTab.exited && activeTab.sessionId !== undefined, canPaste: !!activeTab && activeTab.kind !== "editor" && activeTab.kind !== "diff" && activeTab.kind !== "folderDiff" && !activeTab.exited && activeTab.sessionId !== undefined, isLinux: /Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent) });
+  const menus = createMenus({ macros: macros.items, recording: macros.recording, savedSessions, settings, hasWsl, profiles: shellProfiles, adminHint, activeId, multiExec, updateVersion, logging: !!(activeId && logPaths[activeId]), canLog: !!activeTab && activeTab.kind !== "editor" && activeTab.kind !== "diff" && activeTab.kind !== "folderDiff" && !activeTab.exited && activeTab.sessionId !== undefined, canPaste: !!activeTab && activeTab.kind !== "editor" && activeTab.kind !== "diff" && activeTab.kind !== "folderDiff" && !activeTab.exited && activeTab.sessionId !== undefined, isLinux: isLinuxDesktop() });
   const restoreTabs = () => setRestoreQueue([...lastTabs]);
   /** Switch from the settings dialog: same prompts as "Beenden", then data_dir_set and restart. Rejects with the error shown in the dialog. */
   const restartWithDataDir = async (path: string | null, copy: boolean) => { await closeRequest.current({ kind: "dataDir", path, copy }); };

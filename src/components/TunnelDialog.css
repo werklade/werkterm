@@ -1,6 +1,43 @@
-.tunnel-dialog { width: min(1200px, 95vw); max-width: 95vw; }
-.tunnel-dialog td { max-width: 240px; overflow-wrap: anywhere; }
-.tunnel-dialog td button { margin: 2px; }
+.ssh-dialog.tunnel-dialog {
+  box-sizing: border-box;
+  inline-size: min(1100px, calc(100vw - 48px));
+  max-inline-size: none;
+  padding-inline: clamp(12px, 2vw, 24px);
+}
+.tunnel-dialog .tool-table { table-layout: fixed; }
+.tunnel-dialog .tool-table :is(th, td) { padding-inline: 5px; }
+.tunnel-dialog th:nth-child(2) { width: 7ch; }
+.tunnel-dialog th:nth-child(3) { width: 17ch; }
+.tunnel-dialog th:nth-child(6) { width: 19%; }
+.tunnel-dialog th:nth-child(7) { width: 12ch; }
+.tunnel-dialog th:nth-child(8) { width: 17ch; }
+.tunnel-dialog th:nth-child(9) { width: 23ch; }
+.tunnel-dialog :is(th, td):nth-child(n + 7) { white-space: nowrap; }
+.tunnel-dialog .tunnel-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tunnel-dialog .tool-table td button {
+  width: auto;
+  padding-inline: 4px;
+  white-space: nowrap;
+}
+.tunnel-status { display: flex; align-items: baseline; gap: 6px; }
+.tunnel-status-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 880px) {
+  .tunnel-dialog th:nth-child(9) { width: 10ch; }
+  .tunnel-dialog .tool-table td button { display: block; }
+}
+@media (max-width: 719px) {
+  .tunnel-dialog .tool-table { min-inline-size: 642px; }
+}
 .tunnel-editor { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
 .tunnel-editor > h3, .tunnel-editor > p, .tunnel-editor > fieldset,
 .tunnel-editor > .tunnel-session, .tunnel-editor > .dialog-actions, .tunnel-warning { grid-column: 1 / -1; }
@@ -8,7 +45,7 @@
 .tunnel-editor input:not([type=checkbox]), .tunnel-editor select { flex: 1; min-width: 0; }
 .tunnel-warning { padding: 12px; border: 1px solid var(--warning); background: var(--warning-bg); }
 .tunnel-warning label { margin-top: 8px; }
-.tunnel-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--fg-muted); margin-inline-end: 6px; }
+.tunnel-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--fg-muted); flex: none; }
 .tunnel-dot.running { background: var(--success); }
 .tunnel-dot.connecting, .tunnel-dot.reconnecting { background: var(--warning); }
 .tunnel-dot.error { background: var(--danger); }
@@ -34,3 +71,10 @@
 .tunnel-hint, .tunnel-preview { color: var(--fg-secondary); }
 .tunnel-hint { margin-block: 8px 0; }
 .tunnel-preview { margin-block: 0; }
+.tunnel-hint-warning {
+  color: var(--fg-primary);
+  background: var(--warning-bg);
+  border-inline-start: 3px solid var(--warning);
+  border-radius: var(--radius);
+  padding: 4px 8px;
+}
