@@ -117,8 +117,8 @@ it("shows bound listen ports and marks remote listeners in the list", () => {
     bytes_in: 0, bytes_out: 0, bound_port: 12345,
   };
   const html = renderToStaticMarkup(
-    <TunnelDialog sessions={[session]} tunnels={[local, remote]} statuses={[status]}
-      reload={async () => {}} start={async () => {}} onClose={noop} />,
+    <TunnelDialog variant="page" sessions={[session]} tunnels={[local, remote]} statuses={[status]}
+      reload={async () => {}} start={async () => {}} />,
   );
   expect(html).toContain("<th>Lauscht auf</th>");
   expect(html).toContain('<td class="tunnel-ellipsis" title="127.0.0.1:8080">127.0.0.1:8080</td>');

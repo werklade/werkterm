@@ -7,24 +7,23 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { asciiRows, searchAscii } from "../lib/ascii";
 import { PasswordField } from "./PasswordField";
 import { useModal } from "./useModal";
+import { ToolFrame, type ToolPresentation } from "./ToolFrame";
 import { useT, type TextKey } from "../i18n";
 
 interface LocalPort { protocol: string; address: string; port: number; pid: number | null; process: string | null }
 interface KeyStart { id: number; comment: string; directory: string }
 interface PublicKey { public_key: string; fingerprint: string }
 
-export function ToolDialog({ kind, onClose }: { kind: "ascii" | "ports" | "keygen"; onClose(): void }) {
+export function ToolDialog({ kind, ...presentation }: { kind: "ascii" | "ports" | "keygen" } & ToolPresentation) {
   const t = useT();
-  const dialog = useModal();
   const [error, setError] = useState("");
   const title = kind === "ascii" ? t("menu.tools.ascii") : kind === "ports" ? t("menu.tools.ports") : t("menu.tools.keygen");
   const copy = (value: string) => { void writeClipboardText(value).then(() => setError(t("tool.copied"))).catch(() => setError(t("clipboard.unavailable"))); };
-  return <dialog ref={dialog} className="ssh-dialog tool-dialog" aria-modal="true" aria-labelledby="tool-title" onCancel={event => { event.preventDefault(); onClose(); }}>
+  return <ToolFrame className="tool-dialog" titleId="tool-title" {...presentation}>
     <h2 id="tool-title">{title}</h2>
     {kind === "ascii" ? <AsciiTool onCopy={copy} /> : kind === "ports" ? <PortsTool /> : <KeygenTool onCopy={copy} />}
     {error && <p role="status">{error}</p>}
-    <div className="dialog-actions"><button onClick={onClose}>{t("common.close")}</button></div>
-  </dialog>;
+  </ToolFrame>;
 }
 
 const asciiColumns = ["ascii.col.decimal", "ascii.col.hex", "ascii.col.octal", "ascii.col.character", "ascii.col.name"] as const;

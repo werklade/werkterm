@@ -12,7 +12,7 @@ import { npmDisconnectAll, type NpmPromptChannel } from "../lib/npm";
 import type { SavedSession } from "../lib/sessions";
 import type { SshPrompt } from "../lib/ssh";
 import { PasswordField } from "./PasswordField";
-import { useModal } from "./useModal";
+import { ToolFrame, type ToolPresentation } from "./ToolFrame";
 import type { CertOrgProfile, Settings } from "../lib/settings";
 import "./CertificateTool.css";
 
@@ -26,16 +26,15 @@ const certificateExtensions = ["pem", "crt", "cer", "der", "p12", "pfx", "csr", 
  * Certificate tool: overview of the main folder, request creation, file view, server check.
  * `source` (from the file browser) opens the view tab on that file; otherwise the overview is shown.
  */
-export function CertificateTool({ source, settings, sessions = [], npmPromptChannel = () => new Channel<SshPrompt>(), onSettingsChange, onClose }: {
+export function CertificateTool({ source, settings, sessions = [], npmPromptChannel = () => new Channel<SshPrompt>(), onSettingsChange, requestKey, ...presentation }: {
   source?: CertSource | null;
   settings: Settings;
   sessions?: SavedSession[];
   npmPromptChannel?: NpmPromptChannel;
   onSettingsChange(settings: Settings): void;
-  onClose(): void;
-}) {
+  requestKey?: number;
+} & ToolPresentation) {
   const t = useT();
-  const dialog = useModal();
   const initialTab: Tab = source ? "view" : "overview";
   const [tab, setTab] = useState<Tab>(initialTab);
   const [viewRequest, setViewRequest] = useState<{ source: CertSource; nonce: number } | null>(null);
@@ -52,6 +51,12 @@ export function CertificateTool({ source, settings, sessions = [], npmPromptChan
   // The stored value may carry spaces typed in the settings dialog; the tool always works with the trimmed path.
   const folder = settings.certStoreFolder.trim();
   const showInView = (next: CertSource) => { setViewRequest(current => ({ source: next, nonce: (current?.nonce ?? 0) + 1 })); setTab("view"); };
+  const handledRequest = useRef(requestKey);
+  useEffect(() => {
+    if (handledRequest.current === requestKey) return;
+    handledRequest.current = requestKey;
+    if (source) showInView(source);
+  }, [requestKey, source]);
   const mounted = useRef(true);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
@@ -87,7 +92,7 @@ export function CertificateTool({ source, settings, sessions = [], npmPromptChan
     choose(tabs[index].id);
     document.getElementById(`cert-tab-${tabs[index].id}`)?.focus();
   };
-  return <dialog ref={dialog} className="ssh-dialog tool-dialog cert-dialog" aria-modal="true" aria-labelledby="cert-title" onCancel={event => { event.preventDefault(); onClose(); }}>
+  return <ToolFrame className="tool-dialog cert-dialog" titleId="cert-title" {...presentation}>
     <h2 id="cert-title">{t("menu.tools.certificates")}</h2>
     <div className="cert-tabs" role="tablist" aria-label={t("cert.tabs.label")} onKeyDown={onKeyDown}>
       {tabs.map(item => <button key={item.id} id={`cert-tab-${item.id}`} type="button" role="tab" aria-selected={tab === item.id} aria-controls={`cert-panel-${item.id}`} tabIndex={tab === item.id ? 0 : -1} data-autofocus={item.id === initialTab ? "" : undefined} onClick={() => choose(item.id)}>{t(item.label)}</button>)}
@@ -104,8 +109,7 @@ export function CertificateTool({ source, settings, sessions = [], npmPromptChan
       <div id="cert-panel-server" role="tabpanel" aria-labelledby="cert-tab-server" hidden={tab !== "server"}><ServerSection onCopy={copy} /></div>
     </div>
     {status && <p role="status">{status}</p>}
-    <div className="dialog-actions"><button onClick={onClose}>{t("common.close")}</button></div>
-  </dialog>;
+  </ToolFrame>;
 }
 
 function ViewSection({ initial, request: external, onCopy }: { initial: CertSource | null; request: { source: CertSource; nonce: number } | null; onCopy(value: string): void }) {

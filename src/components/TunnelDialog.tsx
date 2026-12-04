@@ -4,19 +4,20 @@ import { errorText } from "../lib/backendError";
 import { invoke } from "@tauri-apps/api/core";
 import { useT } from "../i18n";
 import { useModal } from "./useModal";
+import { ToolFrame, type ToolPresentation } from "./ToolFrame";
 import type { SavedSession } from "../lib/sessions";
 import { formatBytes, formatTunnelEndpoint, isLoopback, sessionRoute, statusText, tunnelPreview, validateTunnel, type Tunnel, type TunnelStatus } from "../lib/tunnels";
 import "./TunnelDialog.css";
 const kinds = { local: "tunnel.kind.local", remote: "tunnel.kind.remote", dynamic: "tunnel.kind.dynamic" } as const;
 const explanations = { local: "tunnel.explain.local", remote: "tunnel.explain.remote", dynamic: "tunnel.explain.dynamic" } as const;
 const columns = ["tunnel.col.name", "tunnel.col.type", "tunnel.col.listen", "tunnel.col.target", "tunnel.col.session", "tunnel.col.status", "tunnel.col.connections", "tunnel.col.bytes", "tunnel.col.actions"] as const;
-export function TunnelDialog({ sessions, tunnels, statuses, reload, start, onClose }: { sessions: SavedSession[]; tunnels: Tunnel[]; statuses: TunnelStatus[]; reload(): Promise<void>; start(tunnel: Tunnel): Promise<void>; onClose(): void }) {
+export function TunnelDialog({ sessions, tunnels, statuses, reload, start, ...presentation }: { sessions: SavedSession[]; tunnels: Tunnel[]; statuses: TunnelStatus[]; reload(): Promise<void>; start(tunnel: Tunnel): Promise<void> } & ToolPresentation) {
   const t = useT();
   const [deleting, setDeleting] = useState<Tunnel | null>(null);
-  const dialog = useModal(); const [editing, setEditing] = useState<Tunnel | null>(null); const [error, setError] = useState(""); const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState<Tunnel | null>(null); const [error, setError] = useState(""); const [busy, setBusy] = useState(false);
   const perform = async (operation: () => Promise<unknown>) => { setBusy(true); setError(""); try { await operation(); await reload(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
   const patch = (values: Partial<Tunnel>) => setEditing(current => current ? { ...current, ...values } : current);
-  return <dialog ref={dialog} className="ssh-dialog tunnel-dialog" aria-modal="true" aria-labelledby="tunnels-title" onCancel={e => { e.preventDefault(); onClose(); }}>
+  return <ToolFrame className="tunnel-dialog" titleId="tunnels-title" {...presentation}>
     <h2 id="tunnels-title">{t("tunnel.title")}</h2>
     <div className="tool-table-scroll"><table className="tool-table"><thead><tr>{columns.map(key => <th key={key}>{t(key)}</th>)}</tr></thead><tbody>
       {tunnels.map(tunnel => { const status = statuses.find(s => s.id === tunnel.id); const active = status && ["connecting", "running", "reconnecting"].includes(status.state);
@@ -44,8 +45,8 @@ export function TunnelDialog({ sessions, tunnels, statuses, reload, start, onClo
     {editing && <TunnelEditor editing={editing} sessions={sessions} busy={busy} patch={patch}
       onSave={() => void perform(async () => { await invoke("tunnel_save", { tunnel: editing, publicConfirmed: editing.allow_public }); setEditing(null); })}
       onCancel={() => setEditing(null)} />}
-    {error && <p role="alert">{error}</p>}<div className="dialog-actions"><button onClick={onClose}>{t("common.close")}</button></div>
-  </dialog>;
+    {error && <p role="alert">{error}</p>}
+  </ToolFrame>;
 }
 
 export function TunnelEditor({ editing, sessions, busy, patch, onSave, onCancel }: {

@@ -146,7 +146,7 @@ describe("first setup", () => {
     expect(html).toMatch(/id="cert-tab-view"[^>]*aria-selected="false"/);
   });
   it("opens the view tab when a file is passed in", () => {
-    const html = render(<CertificateTool source={{ kind: "file", path: "/a.pem" }} settings={defaultSettings} onSettingsChange={noop} onClose={noop} />);
+    const html = render(<CertificateTool variant="page" requestKey={1} source={{ kind: "file", path: "/a.pem" }} settings={defaultSettings} onSettingsChange={noop} />);
     expect(html).toMatch(/id="cert-tab-view"[^>]*aria-selected="true"/);
   });
 });
@@ -423,7 +423,7 @@ describe("browser context menu", () => {
 });
 
 it("shows the file picker label with an ellipsis and identifies the remote session", () => {
-  const html = render(<CertificateTool source={{ kind: "remote", id: 7, sessionTitle: "Production", path: "/etc/a.pem" }} settings={defaultSettings} onSettingsChange={noop} onClose={noop} />);
+  const html = render(<CertificateTool variant="page" requestKey={1} source={{ kind: "remote", id: 7, sessionTitle: "Production", path: "/etc/a.pem" }} settings={defaultSettings} onSettingsChange={noop} />);
   expect(html).toContain("Datei öffnen…");
   expect(html).toContain("Production: /etc/a.pem");
 });

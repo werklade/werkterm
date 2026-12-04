@@ -17,7 +17,7 @@ export function searchSessions(items: SavedSession[], query: string): SavedSessi
 export function terminalDescriptors(tabs: readonly BrowserTab[]): LastTab[] {
   return tabs.flatMap((tab): LastTab[] => {
     switch (tab.kind) {
-      case "editor": case "diff": case "folderDiff": return [];
+      case "editor": case "diff": case "folderDiff": case "tool": return [];
       case "local": case "wsl": return tab.profile?.startsWith("admin:") ? [] : [tab.profile ? { type: tab.kind, profile: tab.profile } : { type: tab.kind }];
       case "telnet": case "serial": case "ssh": return tab.savedSessionId ? [{ type: "saved", sessionId: tab.savedSessionId }] : [{ type: "quick", target: tab.target ?? "" }];
     }

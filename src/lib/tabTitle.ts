@@ -10,5 +10,5 @@ export function displayTitle(tab: { title: string; customTitle?: string }): stri
 }
 
 export function isTerminalTab(tab: { kind: ConnectionKind }): boolean {
-  return tab.kind !== "editor" && tab.kind !== "diff" && tab.kind !== "folderDiff";
+  return tab.kind !== "editor" && tab.kind !== "diff" && tab.kind !== "folderDiff" && tab.kind !== "tool";
 }

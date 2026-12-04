@@ -93,7 +93,7 @@ input::placeholder { color: var(--fg-muted); }
   padding: 24px;
 }
 .ssh-dialog::backdrop { background: var(--bg-app); opacity: 0.75; }
-.ssh-dialog h2 { margin-top: 0; font-size: 18px; overflow-wrap: anywhere; }
+:is(.ssh-dialog, .tool-page) h2 { margin-top: 0; font-size: 18px; overflow-wrap: anywhere; }
 .ssh-dialog input:not([type="checkbox"]):not([type="radio"]) { width: 100%; }
 /* Checkboxes and radios sit left of their text on the same line. */
 .ssh-dialog label:has(> input[type="checkbox"]), .ssh-dialog label:has(> input[type="radio"]) { display: flex; align-items: center; gap: 8px; margin: 6px 0; cursor: pointer; }
@@ -233,7 +233,18 @@ input::placeholder { color: var(--fg-muted); }
 .split-divider-x { top: 0; bottom: 0; width: 6px; transform: translateX(-3px); cursor: col-resize; }
 .split-divider-y { left: 0; right: 0; height: 6px; transform: translateY(-3px); cursor: row-resize; }
 .split-divider:focus-visible { outline: 2px solid var(--accent); }
-.tool-dialog { width: min(900px, 92vw); max-height: 90vh; }
+.ssh-dialog.tool-dialog { width: min(900px, 92vw); max-height: 90vh; }
+.tool-tabpanel { height: 100%; }
+.tool-page {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  padding: clamp(12px, 2vw, 24px);
+  color: var(--fg-primary);
+  background: var(--bg-content);
+}
+.tool-page .tool-table-scroll { max-height: none; }
+.tool-page .tool-controls > label { display: flex; align-items: center; gap: 8px; }
 .tool-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 10px; }
 .tool-controls > input { flex: 1; min-width: 180px; }
 .tool-table-scroll { overflow: auto; max-height: 55vh; }

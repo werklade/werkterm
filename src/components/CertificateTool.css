@@ -1,7 +1,7 @@
 /* Certificate tool. Colours come from the theme tokens only; status text stays in --fg-primary on a tinted
    background so contrast follows the theme (dark and light). Orange (--accent) is used for the primary button only. */
-.cert-dialog { box-sizing: border-box; width: min(1000px, 94vw); max-width: min(1000px, 94vw); height: min(780px, 90vh); max-height: 90vh; }
-.cert-dialog[open] { display: flex; flex-direction: column; }
+.ssh-dialog.cert-dialog { box-sizing: border-box; width: min(1000px, 94vw); max-width: min(1000px, 94vw); height: min(780px, 90vh); max-height: 90vh; }
+:is(.cert-dialog[open], .tool-page.cert-dialog) { display: flex; flex-direction: column; }
 .cert-dialog .dialog-actions { flex: none; margin-top: 12px; }
 .cert-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 4px 4px 0; }
 .cert-body [hidden] { display: none; }

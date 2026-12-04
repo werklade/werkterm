@@ -1,3 +1,5 @@
+import type { ConnectionKind } from "../lib/kindIcon";
+import type { ToolTab } from "../lib/toolTabs";
 import type { DiffSource } from "../lib/diff";
 import type { CertSource } from "../lib/certs";
 import { errorCode } from "../lib/backendError";
@@ -42,7 +44,9 @@ export interface BrowserTab {
   id: number;
   /** Source terminal for an editor tab’s browser. */
   terminalId?: number;
-  kind: "local" | "wsl" | "ssh" | "telnet" | "serial" | "editor" | "diff" | "folderDiff";
+  kind: ConnectionKind;
+  tool?: ToolTab["tool"];
+  certificateRequest?: ToolTab["certificateRequest"];
   title: string;
   customTitle?: string;
   /** Built-in titles: translated at render time from this key; `title` stays the plain-text fallback. */
