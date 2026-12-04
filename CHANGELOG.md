@@ -9,10 +9,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Certificates: archive request folders and projects (moved to `_archive` in the main folder), show the archive, restore entries to their original place and delete archived entries permanently. Confirmations name keys, still valid certificates, files that may hold private keys (e.g. PFX) and NPM usage; deleting those needs an extra acknowledgement and offers an export first (issue #60).
 - Certificates: Nginx Proxy Manager connections (issue #57, stage 1, read-only). The certificate overview shows the certificates of your own NPM instances as sections "NPM: <name>" with provider, expiry state, the proxy hosts using them and, for custom certificates, issuer and a match with a local request folder. Connect through a saved SSH session (recommended, the admin port stays internal), HTTPS (system roots, or a confirmed certificate fingerprint) or HTTP after a clear warning; 2FA codes are asked when needed. The password is stored in the OS keyring, the login token only in memory; NPM is only contacted when the overview opens or on refresh.
+- Certificates: manage NPM certificates from Werkterm (issue #57, stage 2). Each NPM section shows whether the NPM user may only read or also write certificates. With write access: upload a local request's certificate and key as a new custom certificate or replace an existing one (the private key is sent to NPM only after a warning), request Let's Encrypt certificates via the HTTP challenge (no DNS credentials pass through Werkterm), renew and delete them, and assign a certificate to an existing proxy host the user may edit; its SSL settings stay as set in NPM. Creating proxy hosts stays in NPM.
 
 ### Changed
 
 - SSH tunnels: the editor groups the listening side (this computer or the SSH server) and the target side with hints such as "localhost = the SSH server itself", shows the route as a preview line (e.g. `127.0.0.1:8181 → via "server" → localhost:81`) and the list column is now "Listens on"; IPv6 addresses are shown in brackets (issue #59).
+- SSH tunnels: a local tunnel on a port below 1024 on Linux reports that the port usually needs root privileges and suggests a port from 1024 up; the editor warns about such ports on Linux, and the tunnel list uses the dialog width with shortened status texts (issue #61).
+
+### Fixed
+
+- Certificates: the "Note" button toggles the folder guide also while the overview is empty, instead of moving it (issue #62).
 
 ## [1.6.0] – 2026-12-03
 
