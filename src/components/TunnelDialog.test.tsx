@@ -1,12 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { setLanguage } from "../i18n";
+import { isLinuxDesktop } from "../lib/platform";
 import type { SavedSession } from "../lib/sessions";
 import type { Tunnel, TunnelStatus } from "../lib/tunnels";
 import { TunnelDialog, TunnelEditor } from "./TunnelDialog";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-afterEach(() => setLanguage("de"));
+vi.mock("../lib/platform", () => ({ isLinuxDesktop: vi.fn(() => false) }));
+afterEach(() => {
+  setLanguage("de");
+  vi.mocked(isLinuxDesktop).mockReset();
+});
 
 const noop = () => undefined;
 const session: SavedSession = {
@@ -102,7 +107,7 @@ it("shows the list column and remote listeners in English", () => {
       reload={async () => {}} start={async () => {}} onClose={noop} />,
   );
   expect(html).toContain("<th>Listens on</th>");
-  expect(html).toContain("<td>Server [::1]:0</td>");
+  expect(html).toContain('<td class="tunnel-ellipsis" title="Server [::1]:0">Server [::1]:0</td>');
 });
 
 it("shows bound listen ports and marks remote listeners in the list", () => {
@@ -116,6 +121,36 @@ it("shows bound listen ports and marks remote listeners in the list", () => {
       reload={async () => {}} start={async () => {}} onClose={noop} />,
   );
   expect(html).toContain("<th>Lauscht auf</th>");
-  expect(html).toContain("<td>127.0.0.1:8080</td>");
-  expect(html).toContain("<td>Server [::1]:12345</td>");
+  expect(html).toContain('<td class="tunnel-ellipsis" title="127.0.0.1:8080">127.0.0.1:8080</td>');
+  expect(html).toContain('<td class="tunnel-ellipsis" title="Server [::1]:12345">Server [::1]:12345</td>');
+});
+
+it.each(["local", "dynamic"] as const)("warns about privileged %s ports on Linux without disabling save", kind => {
+  vi.mocked(isLinuxDesktop).mockReturnValue(true);
+  const html = renderEditor({ ...tunnels[kind], bind_port: 81 });
+  expect(html).toMatch(/<label>Port<input aria-describedby="tunnel-hint-privileged-port"[^>]*value="81"/);
+  expect(html).toContain('id="tunnel-hint-privileged-port"');
+  expect(html).toContain("Ports unter 1024 sind unter Linux meist nur mit Root-Rechten nutzbar. Einen Port ab 1024 wählen.");
+  expect(html).toContain('<button type="submit" aria-describedby="tunnel-preview">');
+});
+
+it.each([
+  { kind: "local", port: 8181, linux: true },
+  { kind: "remote", port: 81, linux: true },
+  { kind: "local", port: 81, linux: false },
+] as const)("omits the privileged port hint for $kind on port $port with Linux=$linux", ({ kind, port, linux }) => {
+  vi.mocked(isLinuxDesktop).mockReturnValue(linux);
+  expect(renderEditor({ ...tunnels[kind], bind_port: port })).not.toContain("tunnel-hint-privileged-port");
+});
+
+it("keeps the full status text in the title", () => {
+  const error = "The existing listener on this interface could not be reached after multiple attempts.";
+  const status: TunnelStatus = {
+    id: local.id, state: "error", error, connections: 0, bytes_in: 0, bytes_out: 0, bound_port: null,
+  };
+  const html = renderToStaticMarkup(
+    <TunnelDialog sessions={[session]} tunnels={[local]} statuses={[status]}
+      reload={async () => {}} start={async () => {}} onClose={noop} />,
+  );
+  expect(html).toContain(`class="tunnel-status-text" title="Fehler: ${error}"`);
 });

@@ -2,7 +2,7 @@ use crate::ui_error::{code_of, ui_code, ui_err};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
-    io::Write,
+    io::{self, Write},
     net::IpAddr,
     path::{Path, PathBuf},
     sync::{
@@ -492,6 +492,19 @@ async fn local_connection(
         }
     }
 }
+fn bind_error(error: io::Error, port: u16) -> String {
+    match error.kind() {
+        io::ErrorKind::AddrInUse => ui_err("TUNNEL_PORT_IN_USE").arg("port", port.to_string()),
+        // Windows reports WSAEACCES for reserved or system-held ports, not for low ports.
+        #[cfg(unix)]
+        io::ErrorKind::PermissionDenied if port < 1024 => {
+            ui_err("TUNNEL_PORT_PRIVILEGED").arg("port", port.to_string())
+        }
+        _ => ui_err("TUNNEL_BIND_FAILED").detail(error),
+    }
+    .into()
+}
+
 async fn run_once(
     t: &Tunnel,
     sessions: &[crate::sessions::SavedSession],
@@ -520,15 +533,7 @@ async fn run_once(
         Some(
             TcpListener::bind((address, t.bind_port))
                 .await
-                .map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::AddrInUse {
-                        String::from(
-                            ui_err("TUNNEL_PORT_IN_USE").arg("port", t.bind_port.to_string()),
-                        )
-                    } else {
-                        String::from(ui_err("TUNNEL_BIND_FAILED").detail(e))
-                    }
-                })?,
+                .map_err(|error| bind_error(error, t.bind_port))?,
         )
     } else {
         None
@@ -615,12 +620,17 @@ async fn run_once(
     .await;
     outcome
 }
-/// No automatic reconnect after a cancellation, a host key problem or an occupied port.
+/// No automatic reconnect after a cancellation, a host key problem or a permanent bind error.
 fn is_final_error(error: &str) -> bool {
     crate::ssh::is_final_connect_error(error)
         || matches!(
             code_of(error),
-            Some("TUNNEL_PORT_IN_USE" | "TUNNEL_REMOTE_REJECTED" | "TUNNEL_LOGIN_CANCELED")
+            Some(
+                "TUNNEL_PORT_IN_USE"
+                    | "TUNNEL_PORT_PRIVILEGED"
+                    | "TUNNEL_REMOTE_REJECTED"
+                    | "TUNNEL_LOGIN_CANCELED"
+            )
         )
 }
 impl TunnelManager {
