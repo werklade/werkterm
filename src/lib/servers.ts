@@ -92,6 +92,19 @@ export interface SchemeDomainEntry {
   other: string[];
 }
 
+export interface StoreSuggestion {
+  status: ScanStatus;
+  sudoStatus: SudoStatus;
+  layout: "nested" | "flat" | "none";
+  schemeFolder: string | null;
+  keyFolder: string | null;
+  csrFolder: string | null;
+  matched: number;
+  total: number;
+  reason: "noTlsVhosts" | "noPattern" | null;
+  warnings: string[];
+}
+
 export interface ServerScan {
   serverId: string;
   scannedAt: number;
@@ -161,6 +174,12 @@ export function serverScanKey(connection: ServerConnection, revision: number, se
 
 export const serverScan = (server: ServerConnection, onPrompt: Channel<SshPrompt>) =>
   invoke<ServerScan>("server_certs_scan", { server, onPrompt });
+export const detectServerStore = (
+  server: Required<Pick<ServerConnection, "id" | "name" | "sessionId" | "sudo" | "warnDays">>,
+  onPrompt: Channel<SshPrompt>,
+  run: number,
+) => invoke<StoreSuggestion>("server_certs_detect_store", { server, onPrompt, run });
+export const cancelServerDetect = (id: string, run: number) => invoke<void>("server_certs_cancel_detect", { id, run });
 export const serverDisconnect = (id: string) => invoke<void>("server_certs_disconnect", { id });
 export const serverDisconnectAll = () => invoke<void>("server_certs_disconnect_all");
 export const serverSetPassword = (id: string, sessionId: string, password: string) =>

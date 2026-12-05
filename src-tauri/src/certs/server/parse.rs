@@ -241,14 +241,9 @@ fn vhost_location(description: &str) -> Option<(&str, &str, usize)> {
 pub(crate) fn parse_vhost_block(
     config: &str,
     line: usize,
-    server_root: &str,
+    server_root: Option<&str>,
 ) -> Result<VhostTls, ParseError> {
     check_size(config)?;
-    let server_root = if server_root.is_empty() {
-        DEFAULT_SERVER_ROOT
-    } else {
-        server_root
-    };
     let mut lines = config.lines().enumerate();
     let mut sections = Vec::new();
     let mut vhost = None;
@@ -331,7 +326,7 @@ fn is_conditional(section: &str) -> bool {
     .any(|name| section.eq_ignore_ascii_case(name))
 }
 
-fn collect_directive(content: &str, server_root: &str, tls: &mut VhostTls) {
+fn collect_directive(content: &str, server_root: Option<&str>, tls: &mut VhostTls) {
     let Some((directive, rest)) = content.split_once(char::is_whitespace) else {
         return;
     };
@@ -369,10 +364,18 @@ fn collect_directive(content: &str, server_root: &str, tls: &mut VhostTls) {
     };
     let unresolved = value.contains("${");
     tls.unresolved |= unresolved;
-    if unresolved || value.starts_with('/') {
-        paths.push(value);
-    } else if !value.is_empty() {
-        paths.push(format!("{}/{value}", server_root.trim_end_matches('/')));
+    if !value.is_empty() {
+        paths.push(match server_root {
+            Some(root) if !unresolved && !value.starts_with('/') => {
+                let root = if root.is_empty() {
+                    DEFAULT_SERVER_ROOT
+                } else {
+                    root
+                };
+                format!("{}/{value}", root.trim_end_matches('/'))
+            }
+            _ => value,
+        });
     }
 }
 
@@ -573,7 +576,7 @@ VirtualHost configuration:
         let oversized = " ".repeat(MAX_INPUT + 1);
         assert_eq!(parse_vhosts_dump(&oversized), Err(ParseError::TooLarge));
         assert_eq!(
-            parse_vhost_block(&oversized, 1, ""),
+            parse_vhost_block(&oversized, 1, Some("")),
             Err(ParseError::TooLarge)
         );
         assert_eq!(ParseError::TooLarge.code(), "SERVER_CERTS_TOO_LARGE");
@@ -624,8 +627,12 @@ VirtualHost configuration:
 </vIrTuAlHoSt>
 "#;
         let dump = parse_vhosts_dump("ServerRoot: \"/opt/httpd/\"").unwrap();
-        let tls =
-            parse_vhost_block(config, 1, dump.server_root.as_deref().unwrap_or_default()).unwrap();
+        let tls = parse_vhost_block(
+            config,
+            1,
+            Some(dump.server_root.as_deref().unwrap_or_default()),
+        )
+        .unwrap();
         assert_eq!(tls.server_name.as_deref(), Some("alpha.example.test"));
         assert_eq!(
             tls.aliases,
@@ -650,7 +657,7 @@ VirtualHost configuration:
     #[test]
     fn macro_and_variables_independently_mark_unresolved() {
         let config = "<VirtualHost *:443>\nUse ExampleMacro alpha.example.test\n</VirtualHost>";
-        let tls = parse_vhost_block(config, 1, "").unwrap();
+        let tls = parse_vhost_block(config, 1, Some("")).unwrap();
         assert!(tls.unresolved);
         assert!(!tls.conditional);
         assert_eq!(tls.macro_uses, ["ExampleMacro alpha.example.test"]);
@@ -664,7 +671,7 @@ VirtualHost configuration:
     SSLCertificateKeyFile ssl/key.pem
 </VirtualHost>
 </IfDefine>"#;
-        let tls = parse_vhost_block(config, 2, "").unwrap();
+        let tls = parse_vhost_block(config, 2, Some("")).unwrap();
         assert!(tls.unresolved);
         assert!(tls.conditional);
         assert_eq!(tls.server_name.as_deref(), Some("${HOST}"));
@@ -686,14 +693,14 @@ VirtualHost configuration:
     SSLEngine off
 </VirtualHost>"#;
         for line in [5, 6] {
-            let tls = parse_vhost_block(config, line, "").unwrap();
+            let tls = parse_vhost_block(config, line, Some("")).unwrap();
             assert_eq!(tls.server_name.as_deref(), Some("beta.example.test"));
             assert_eq!(tls.ssl_engine.as_deref(), Some("off"));
             assert!(tls.certificate_files.is_empty());
         }
         for line in [0, 3, 10] {
             assert_eq!(
-                parse_vhost_block(config, line, ""),
+                parse_vhost_block(config, line, Some("")),
                 Err(ParseError::Unterminated)
             );
         }
@@ -702,15 +709,15 @@ VirtualHost configuration:
     #[test]
     fn missing_end_and_block_line_limit() {
         assert_eq!(
-            parse_vhost_block("<VirtualHost *:443>\n# </VirtualHost>", 1, ""),
+            parse_vhost_block("<VirtualHost *:443>\n# </VirtualHost>", 1, Some("")),
             Err(ParseError::Unterminated)
         );
         let comments = "# comment with trailing \\\n".repeat(MAX_BLOCK_LINES - 2);
         let config = format!("<VirtualHost *:443>\n{comments}</VirtualHost>\n");
-        assert!(parse_vhost_block(&config, 1, "").is_ok());
+        assert!(parse_vhost_block(&config, 1, Some("")).is_ok());
         let config = format!("<VirtualHost *:443>\n{comments}\n</VirtualHost>\n");
         assert_eq!(
-            parse_vhost_block(&config, 1, ""),
+            parse_vhost_block(&config, 1, Some("")),
             Err(ParseError::Unterminated)
         );
     }
@@ -843,7 +850,7 @@ Group: name=\"www-data\" id=33 not_used
     </IfModule>
 </VirtualHost>
 ";
-        let tls = parse_vhost_block(eta, 1, "/etc/apache2").unwrap();
+        let tls = parse_vhost_block(eta, 1, Some("/etc/apache2")).unwrap();
         assert_eq!(tls.server_name.as_deref(), Some("eta.werkterm.test"));
         assert_eq!(tls.ssl_engine.as_deref(), Some("on"));
         assert!(tls.conditional);
@@ -861,7 +868,7 @@ Group: name=\"www-data\" id=33 not_used
     SSLCertificateChainFile \"/etc/apache2/cer/delta.werkterm.test-2026.11-2027.06/chain.pem\"
 </VirtualHost>
 ";
-        let tls = parse_vhost_block(delta, 1, "/etc/apache2").unwrap();
+        let tls = parse_vhost_block(delta, 1, Some("/etc/apache2")).unwrap();
         assert!(!tls.conditional);
         assert_eq!(
             tls.certificate_key_files,

@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { t } from "../i18n";
 import { normalizeSettings } from "../lib/settings";
 import type { SavedSession } from "../lib/sessions";
-import { serverScanKey, type ServerConnection, type ServerScan } from "../lib/servers";
+import { defaultServerWarnDays, serverScanKey, type ServerConnection, type ServerScan, type StoreSuggestion } from "../lib/servers";
 import type { SshPrompt } from "../lib/ssh";
 import { ServerSection } from "./ServerSection";
 import { ServerConnections } from "./ServerConnections";
@@ -69,14 +69,18 @@ function harness(initialId: string | null = server.id, connection = server) {
   const onDelete = vi.fn();
   const onSaved = vi.fn();
   const onClose = vi.fn();
+  const channel = {} as Channel<SshPrompt>;
   const dialog = () => render(dialogSlots, () => ServerConnections({
-    connections: [connection], sessions: [ssh, otherSsh, telnet], initialId, onUpsert, onDelete, onSaved, onClose,
+    connections: [connection], sessions: [ssh, otherSsh, telnet], initialId, promptChannel: () => channel, onUpsert, onDelete, onSaved, onClose,
   }));
   const editor = () => {
     const child = find(dialog(), element => typeof element.type === "function")!;
     return render(editorSlots, () => (child.type as (props: Element["props"]) => ReactNode)(child.props));
   };
-  return { dialog, editor, onUpsert, onDelete, onSaved, onClose };
+  const unmountEditor = () => {
+    for (const slot of editorSlots) (slot as { cleanup?: () => void } | null)?.cleanup?.();
+  };
+  return { dialog, editor, unmountEditor, channel, onUpsert, onDelete, onSaved, onClose };
 }
 
 const storeSelect = (tree: ReactNode) => find(tree, node => node.type === "select"
@@ -325,4 +329,149 @@ it("scans on activation and refresh, passes the SSH channel, and disconnects on 
   for (const slot of slots) (slot as { cleanup?: () => void } | null)?.cleanup?.();
   await flush();
   expect(invoke).toHaveBeenLastCalledWith("server_certs_disconnect", { id: server.id });
+});
+
+const suggestion: StoreSuggestion = {
+  status: "ok", sudoStatus: "notNeeded", layout: "nested",
+  schemeFolder: "/srv/a.example.test/ssl.crt", keyFolder: "/srv/a.example.test/ssl.key", csrFolder: null,
+  matched: 8, total: 10, reason: null, warnings: [],
+};
+const detectButton = (tree: ReactNode) => button(tree, t("server.detect.start"));
+function proposal(tree: ReactNode) {
+  const node = find(tree, element => typeof element.type === "function" && "suggestion" in element.props)!;
+  return (node.type as (props: Element["props"]) => ReactNode)(node.props);
+}
+
+it("enables detection with a saved SSH session even when store and warning fields are invalid", async () => {
+  const { editor, channel } = harness(server.id, {
+    ...server, sessionId: "", ...roots, schemeFolder: undefined, layout: "nested", warnDays: 0,
+  });
+  expect(detectButton(editor()).props.disabled).toBe(true);
+  change(find(editor(), node => node.type === "select")!, otherSsh.id);
+  expect(namedInput(editor(), "schemeFolder").props.value).toBe("");
+  const sudo = find(editor(), node => node.type === "input" && node.props.type === "checkbox")!;
+  (sudo.props.onChange as (event: unknown) => void)({ target: { checked: false } });
+  vi.mocked(invoke).mockResolvedValue(suggestion);
+  expect(detectButton(editor()).props.disabled).toBe(false);
+  click(detectButton(editor()));
+  expect(invoke).toHaveBeenCalledWith("server_certs_detect_store", {
+    server: { ...server, sessionId: otherSsh.id, sudo: false, warnDays: defaultServerWarnDays },
+    onPrompt: channel,
+    run: expect.any(Number),
+  });
+  await flush();
+});
+
+it("renders a nested proposal and applies the roots to the draft only", async () => {
+  const { editor, onUpsert } = harness(server.id, { ...server, ...roots, layout: "nested" });
+  vi.mocked(invoke).mockResolvedValue(suggestion);
+  click(detectButton(editor()));
+  await flush();
+  const panel = proposal(editor());
+  expect(JSON.stringify(panel)).toContain(t("server.detect.summary", { layout: t("server.detect.nested"), matched: 8, total: 10 }));
+  expect(JSON.stringify(panel)).toContain(suggestion.schemeFolder);
+  expect(JSON.stringify(panel)).toContain(suggestion.keyFolder);
+  expect(JSON.stringify(panel)).toContain(t("server.detect.noCsr"));
+
+  click(button(panel, t("server.detect.apply")));
+  expect(storeSelect(editor()).props.value).toBe("nested");
+  expect(namedInput(editor(), "schemeFolder").props.value).toBe(suggestion.schemeFolder);
+  expect(namedInput(editor(), "keyFolder").props.value).toBe(suggestion.keyFolder);
+  expect(namedInput(editor(), "csrFolder").props.value).toBe(roots.csrFolder);
+  expect(onUpsert).not.toHaveBeenCalled();
+});
+
+it("keeps both entered folders when a nested proposal has no key or CSR root", async () => {
+  const { editor } = harness(server.id, { ...server, ...roots, layout: "nested" });
+  vi.mocked(invoke).mockResolvedValue({ ...suggestion, keyFolder: null, csrFolder: null });
+  click(detectButton(editor()));
+  await flush();
+  click(button(proposal(editor()), t("server.detect.apply")));
+  expect(namedInput(editor(), "keyFolder").props.value).toBe(roots.keyFolder);
+  expect(namedInput(editor(), "csrFolder").props.value).toBe(roots.csrFolder);
+});
+
+it("uses the warning notice class when detection reports warnings", async () => {
+  const { editor } = harness();
+  vi.mocked(invoke).mockResolvedValue({ ...suggestion, warnings: ["SERVER_CERTS_TIMEOUT"] });
+  click(detectButton(editor()));
+  await flush();
+  expect((proposal(editor()) as Element).props.className).toContain("cert-notice-warn");
+});
+
+it("renders a flat proposal and preserves the draft when discarded", async () => {
+  const { editor, onUpsert } = harness(server.id, { ...server, ...roots, layout: "nested" });
+  vi.mocked(invoke).mockResolvedValue({ ...suggestion, layout: "flat", keyFolder: null });
+  click(detectButton(editor()));
+  await flush();
+  const panel = proposal(editor());
+  expect(JSON.stringify(panel)).toContain(t("server.detect.flat"));
+  expect(JSON.stringify(panel)).toContain(t("server.detect.sharedKeys"));
+  click(button(panel, t("server.detect.discard")));
+  expect(storeSelect(editor()).props.value).toBe("nested");
+  for (const [field, path] of Object.entries(roots)) expect(namedInput(editor(), field).props.value).toBe(path);
+  expect(onUpsert).not.toHaveBeenCalled();
+});
+
+it.each(["noTlsVhosts", "noPattern"] as const)("renders %s without an Apply action", async reason => {
+  const { editor } = harness();
+  vi.mocked(invoke).mockResolvedValue({ ...suggestion, layout: "none", schemeFolder: null, keyFolder: null, matched: 0, reason });
+  click(detectButton(editor()));
+  await flush();
+  const panel = proposal(editor());
+  expect(JSON.stringify(panel)).toContain(t(`server.detect.${reason}`));
+  expect(button(panel, t("server.detect.apply"))).toBeUndefined();
+});
+
+it("shows the translated detection error", async () => {
+  const { editor } = harness();
+  vi.mocked(invoke).mockImplementation(async command => {
+    if (command === "server_certs_detect_store") throw "SERVER_CERTS_CANCELLED";
+  });
+  click(detectButton(editor()));
+  await flush();
+  expect(find(editor(), node => node.props.role === "alert")?.props.children).toBe(t("error.SERVER_CERTS_CANCELLED"));
+});
+
+it("cancels only the running detection when the dialog editor closes", async () => {
+  const { dialog, editor, unmountEditor, onUpsert } = harness();
+  let resolve!: (value: StoreSuggestion) => void;
+  vi.mocked(invoke).mockImplementation(async command => {
+    if (command === "server_certs_detect_store") return new Promise<StoreSuggestion>(done => { resolve = done; });
+  });
+  click(detectButton(editor()));
+  expect(detectButton(editor()).props.disabled).toBe(true);
+  const status = find(proposal(editor()), node => node.props.role === "status")!;
+  expect(status.props["aria-live"]).toBe("polite");
+  expect(status.props.children).toBe(t("server.detect.running"));
+  const [, args] = vi.mocked(invoke).mock.calls.find(([command]) => command === "server_certs_detect_store")!;
+  (dialog().props.onCancel as (event: unknown) => void)({ preventDefault: vi.fn(), stopPropagation: vi.fn() });
+  expect(find(dialog(), node => typeof node.type === "function")).toBeUndefined();
+  unmountEditor();
+  const run = args && "run" in args ? args.run : undefined;
+  expect(run).toEqual(expect.any(Number));
+  expect(invoke).toHaveBeenCalledWith("server_certs_cancel_detect", { id: server.id, run });
+  expect(vi.mocked(invoke).mock.calls.some(([command]) => command === "server_certs_disconnect")).toBe(false);
+  resolve(suggestion);
+  await flush();
+  expect(onUpsert).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["apacheNotFound", "off", "server.apache.missing"],
+  ["dumpUnavailable", "passwordMissing", "error.SERVER_CERTS_DUMP_UNAVAILABLE"],
+] as const)("shows the existing message for %s", async (status, sudoStatus, text) => {
+  const { editor } = harness();
+  vi.mocked(invoke).mockResolvedValue({
+    ...suggestion, status, sudoStatus, layout: "none", schemeFolder: null, keyFolder: null, matched: 0, total: 0,
+  });
+  click(detectButton(editor()));
+  await flush();
+  const panel = proposal(editor());
+  expect(JSON.stringify(panel)).toContain(t(text));
+  if (sudoStatus === "passwordMissing") {
+    expect(JSON.stringify(panel)).toContain(t("server.sudo.passwordMissing"));
+    expect((panel as Element).props.className).toContain("cert-notice-warn");
+  }
+  expect(button(panel, t("server.detect.apply"))).toBeUndefined();
 });
