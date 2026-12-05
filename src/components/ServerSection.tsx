@@ -3,8 +3,9 @@ import { tp, useT } from "../i18n";
 import { formatDate, formatDateTime } from "../lib/certs";
 import type { NpmPromptChannel } from "../lib/npm";
 import {
-  filterServerVhosts, hiddenNonTlsCount, serverDisconnect, serverErrorText, serverScan, sudoStatusText, vhostAliases, vhostName, vhostState, vhostStateText,
-  type ChainStatus, type KeyStatus, type ScannedVhost, type SchemeMonth, type ServerConnection, type ServerScan,
+  SERVER_SORT_MODES, defaultServerSort, expiryStateText, filterServerVhosts, hiddenNonTlsCount, serverDisconnect, serverErrorText,
+  serverScan, sortServerVhosts, sudoStatusText, uncoveredNames, vhostAliases, vhostExpiry, vhostHasProblem, vhostName,
+  type ChainStatus, type KeyStatus, type ScannedVhost, type SchemeMonth, type ServerConnection, type ServerScan, type ServerSortMode,
 } from "../lib/servers";
 import { Badge } from "./CertificateCard";
 
@@ -24,7 +25,8 @@ function ScanWarnings({ warnings }: { warnings: string[] }) {
 
 function VhostCard({ vhost }: { vhost: ScannedVhost }) {
   const t = useT();
-  const state = vhostState(vhost);
+  const expiry = vhostExpiry(vhost);
+  const uncovered = uncoveredNames(vhost);
   const aliases = vhostAliases(vhost);
   const chainText = (chain: ChainStatus) => chain.status === "present"
     ? tp("server.chain.present", chain.count) : t(`server.chain.${chain.status}`);
@@ -37,7 +39,10 @@ function VhostCard({ vhost }: { vhost: ScannedVhost }) {
         <h4>{vhostName(vhost)}</h4>
         {aliases.length > 0 && <span className="cert-muted">{aliases.join(", ")}</span>}
       </div>
-      <Badge tone={state === "ok" ? "ok" : state === "warn" ? "warn" : "bad"}>{vhostStateText(state)}</Badge>
+      <div className="cert-row">
+        {expiry && <Badge tone={expiry === "ok" ? "ok" : expiry === "warn" ? "warn" : "bad"}>{expiryStateText(expiry)}</Badge>}
+        {vhostHasProblem(vhost) && <Badge tone="bad">{t("server.state.problem")}</Badge>}
+      </div>
     </header>
     <div className="cert-section">
       <dl className="cert-fields npm-fields">
@@ -47,7 +52,8 @@ function VhostCard({ vhost }: { vhost: ScannedVhost }) {
         <div className="cert-field"><dt>{t("server.key")}</dt><dd>
           {vhost.keys.length > 1 ? <ul className="cert-sans">{vhost.keys.map((key, index) => <li key={index}>{keyText(key)}</li>)}</ul> : keyText(vhost.key)}
         </dd></div>
-        <div className="cert-field"><dt>{t("server.nameCoverage")}</dt><dd>{t(vhost.sanCoversName ? "server.names.covered" : "server.names.uncovered")}</dd></div>
+        <div className="cert-field"><dt>{t("server.nameCoverage")}</dt><dd>{vhost.sanCoversName ? t("server.names.covered")
+          : uncovered.length > 0 ? t("server.names.notCovered", { names: uncovered.join(", ") }) : t("server.names.uncovered")}</dd></div>
       </dl>
       {vhost.certificates.map((cert, index) => {
         const { daysLeft } = cert;
@@ -83,7 +89,8 @@ export function ServerSectionView({ connection, state, query, onlyProblems, paus
   const [open, setOpen] = useState(true);
   const contentId = useId();
   const scan = state.kind === "data" ? state.scan : null;
-  const visible = scan && filterServerVhosts(scan, query, onlyProblems);
+  const [sort, setSort] = useState<ServerSortMode>(defaultServerSort);
+  const visible = scan && sortServerVhosts(filterServerVhosts(scan, query, onlyProblems), sort);
   const hidden = scan ? hiddenNonTlsCount(scan) : 0;
   const status = scan ? t("server.scannedAt", { time: formatDateTime(scan.scannedAt) })
     : state.kind === "loading" ? t("app.loading") : state.kind === "error" ? t("server.load.error") : t("server.load.idle");
@@ -105,6 +112,11 @@ export function ServerSectionView({ connection, state, query, onlyProblems, paus
     </div>
     <div id={contentId} hidden={!open}>
       <div className="cert-section">
+        {visible && visible.length > 1 && <label className="cert-input">{t("server.sort")}
+          <select value={sort} onChange={event => setSort(event.target.value as ServerSortMode)}>
+            {SERVER_SORT_MODES.map(mode => <option key={mode} value={mode}>{t(`server.sort.${mode}`)}</option>)}
+          </select>
+        </label>}
         {state.kind === "error" && <p className="cert-notice cert-notice-bad" role="alert">{serverErrorText(state.error)}</p>}
         {scan?.status === "ok" && visible?.length === 0 && <p className="cert-muted">{t("server.vhosts.empty")}</p>}
         {visible && visible.length > 0 && <div className="cert-cards">{visible.map((vhost, index) =>

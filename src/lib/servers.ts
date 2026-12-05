@@ -141,15 +141,108 @@ export const vhostName = (vhost: ScannedVhost) => vhost.tls.serverName ?? vhost.
 export const vhostAliases = (vhost: ScannedVhost) => [...new Set([...(vhost.tls.serverName ? [vhost.serverName] : []),
   ...vhost.aliases, ...vhost.tls.aliases])].filter(name => name !== vhostName(vhost));
 
+/** Problems other than expiry; the expiry badge covers that separately. */
+export function vhostHasProblem(vhost: ScannedVhost): boolean {
+  const badKey = ({ status }: KeyStatus) => status === "mismatch" || status === "invalid"
+    || (status === "missing" && vhost.certificates.length > 0);
+  return badKey(vhost.key) || vhost.keys.some(badKey) || vhost.chain.status === "missing" || vhost.chain.status === "invalid"
+    || !vhost.sanCoversName || vhost.certificateError !== null;
+}
+
+/** Expiry of the vhost's certificates; null when there is nothing to judge. */
+export const vhostExpiry = (vhost: ScannedVhost): ExpiryState | null =>
+  vhost.expiryState ?? (vhost.certificates.length > 0 ? "ok" : null);
+
+export const vhostNeedsAction = (vhost: ScannedVhost) => vhostHasProblem(vhost) || (vhostExpiry(vhost) ?? "ok") !== "ok";
+
+export const expiryStateText = (state: ExpiryState) => t(stateLabel[state]);
+
+/** Mirrors `apache_hostname` in the backend: drops scheme, brackets and a numeric port. */
+function hostOnly(name: string): string {
+  const rest = name.includes("://") ? name.slice(name.indexOf("://") + 3) : name;
+  const bracket = /^\[([^\]]*)\]/.exec(rest);
+  if (bracket) return bracket[1];
+  const colon = rest.indexOf(":");
+  if (colon >= 0 && /^\d{1,5}$/.test(rest.slice(colon + 1)) && Number(rest.slice(colon + 1)) <= 65535) return rest.slice(0, colon);
+  return rest;
+}
+
+const dnsValid = (value: string, wildcard: boolean) => {
+  if (value.length > 253) return false;
+  let domain = value;
+  if (value.startsWith("*.")) {
+    domain = value.slice(2);
+    if (!wildcard || !domain.includes(".")) return false;
+  }
+  return domain.split(".").every(label => /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label));
+};
+
+/** Mirrors `san_covers` in the backend: exact match, or `*.rest` covering exactly one leftmost label. */
+function sanCovers(san: string, rawName: string): boolean {
+  const name = hostOnly(rawName);
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(name) || name.includes(":")) return san.startsWith("IP:") && san.slice(3).toLowerCase() === name.toLowerCase();
+  if (!san.startsWith("DNS:")) return false;
+  const pattern = san.slice(4).replace(/\.$/, "");
+  const host = name.replace(/\.$/, "");
+  if (/[*?]/.test(name)) return host.toLowerCase() === pattern.toLowerCase();
+  if (!dnsValid(pattern, true)) return false;
+  if (pattern.startsWith("*.")) {
+    const dot = host.indexOf(".");
+    return dot > 0 && pattern.slice(2).toLowerCase() === host.slice(dot + 1).toLowerCase();
+  }
+  return pattern.toLowerCase() === host.toLowerCase();
+}
+
+/** Names of the vhost that at least one of its certificates does not cover; empty without certificates. */
+export function uncoveredNames(vhost: ScannedVhost): string[] {
+  if (vhost.certificates.length === 0) return [];
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const raw of [vhostName(vhost), ...vhost.aliases, ...vhost.tls.aliases]) {
+    const name = hostOnly(raw.trim());
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    names.push(name);
+  }
+  return names.filter(name => !vhost.certificates.every(cert => cert.sans.some(san => sanCovers(san, name))));
+}
+
 export function filterServerVhosts(scan: ServerScan, query: string, onlyProblems: boolean): ScannedVhost[] {
   const search = query.trim().toLowerCase();
   return scan.vhosts.filter(vhost => {
     if (!isTlsVhost(vhost)) return false;
-    if (onlyProblems && vhostState(vhost) === "ok") return false;
+    if (onlyProblems && !vhostNeedsAction(vhost)) return false;
     return !search || [vhostName(vhost), ...vhostAliases(vhost), vhost.file, String(vhost.port),
       ...vhost.certificates.flatMap(cert => [cert.subjectCn, cert.issuer, ...cert.sans])]
       .some(value => value?.toLowerCase().includes(search));
   });
+}
+
+export const SERVER_SORT_MODES = ["urgency", "expiry", "name"] as const;
+export type ServerSortMode = typeof SERVER_SORT_MODES[number];
+export const defaultServerSort: ServerSortMode = "urgency";
+
+/** Earliest notAfter of the vhost's certificates; Infinity without any. */
+const earliestExpiry = (vhost: ScannedVhost) => vhost.certificates.length > 0
+  ? Math.min(...vhost.certificates.map(cert => cert.notAfter)) : Infinity;
+
+/** 1 = expired or expiring, 2 = valid with a problem, 3 = valid without problems. */
+const urgencyTier = (vhost: ScannedVhost) => {
+  const expiry = vhostExpiry(vhost);
+  return expiry === "expired" || expiry === "warn" ? 1 : vhostHasProblem(vhost) ? 2 : 3;
+};
+
+/** Returns a sorted copy; vhosts without a date come last, ties fall back to the name. */
+export function sortServerVhosts(vhosts: readonly ScannedVhost[], mode: ServerSortMode = defaultServerSort): ScannedVhost[] {
+  const byName = (a: ScannedVhost, b: ScannedVhost) => vhostName(a).localeCompare(vhostName(b));
+  const byDate = (a: ScannedVhost, b: ScannedVhost) => {
+    const x = earliestExpiry(a), y = earliestExpiry(b);
+    return x === y ? 0 : x < y ? -1 : 1;
+  };
+  const compare = mode === "name" ? byName
+    : mode === "expiry" ? (a: ScannedVhost, b: ScannedVhost) => byDate(a, b) || byName(a, b)
+      : (a: ScannedVhost, b: ScannedVhost) => urgencyTier(a) - urgencyTier(b) || byDate(a, b) || byName(a, b);
+  return [...vhosts].sort(compare);
 }
 
 /** Rows for the overview's tab-separated clipboard list. */

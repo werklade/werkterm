@@ -6,7 +6,8 @@ import de from "../i18n/de.json";
 import { formatDate } from "../lib/certs";
 import { getDesign } from "../lib/designs";
 import {
-  isTlsVhost, normalizeServerConnections, serverErrorText, serverExpiryLines, sudoStatusText, vhostState,
+  defaultServerSort, isTlsVhost, normalizeServerConnections, serverErrorText, serverExpiryLines, sortServerVhosts, sudoStatusText,
+  uncoveredNames, vhostState,
   type ServerConnection, type ServerScan, type ScannedVhost, type SudoStatus,
 } from "../lib/servers";
 import { defaultSettings, interpretLoaded, localOnlyKeys, mergeSettings, normalizeSettings, serializeSettings } from "../lib/settings";
@@ -27,7 +28,7 @@ const host = (label: string, daysLeft: number, patch: Partial<ScannedVhost> = {}
       serverName: null, aliases: [], sslEngine: "on", certificateFiles: ["/certs/leaf.pem"], certificateKeyFiles: ["/certs/key.pem"],
       certificateChainFiles: [], caCertificateFiles: [], macroUses: [], conditional: label === "protected", unresolved: label === "protected",
     },
-    certificates: [{ subjectCn: name, sans: [name], issuer: "ca.example.test", notBefore: now - 90 * day,
+    certificates: [{ subjectCn: name, sans: [`DNS:${name}`], issuer: "ca.example.test", notBefore: now - 90 * day,
       notAfter: now + daysLeft * day, fingerprintSha256: "ab".repeat(32), daysLeft }],
     certificateError: null, chain: { status: "present", count: 2 }, key: { status: "match" }, keys: [{ status: "match" }],
     sanCoversName: true, expiryState: daysLeft < 0 ? "expired" : daysLeft <= 30 ? "warn" : "ok", warnings: [], ...patch,
@@ -165,6 +166,118 @@ it("filters vhosts by alias and problem state", () => {
   expect(renderSection("", true)).toContain("expired.example.test");
   expect(renderSection("", true)).toContain("mismatch.example.test");
   expect(renderSection("alias.example.test", true)).toContain("No matching virtual hosts");
+});
+
+describe("expiry and problem badges", () => {
+  const badges = (vhost: ScannedVhost) => {
+    const html = renderSection("", false, { ...scan, vhosts: [vhost] });
+    return [...html.matchAll(/<span class="cert-badge cert-badge-(\w+)">([^<]*)<\/span>/g)].map(match => `${match[1]}:${match[2]}`);
+  };
+  it.each<[string, ScannedVhost, string[]]>([
+    ["expired without problem", host("a", -3), ["bad:Expired"]],
+    ["warning plus missing alias", host("b", 9, { sanCoversName: false }), ["warn:Expires soon", "bad:Problem"]],
+    ["valid plus missing chain", host("c", 90, { chain: { status: "missing" } }), ["ok:Valid", "bad:Problem"]],
+    ["valid without problem", host("d", 90), ["ok:Valid"]],
+    ["certificate error without certificates", host("e", 90, { certificates: [], expiryState: null, certificateError: "SERVER_CERTS_FILE_MISSING" }),
+      ["bad:Problem"]],
+  ])("shows %s", (_label, vhost, expected) => {
+    setLanguage("en");
+    expect(badges(vhost)).toEqual(expected);
+  });
+
+  it("keeps the problem filter for expiry or problems", () => {
+    setLanguage("en");
+    // Match the heading: a bare name like "d.example.test" also occurs inside the scheme folder "unused.example.test".
+    const only = (vhost: ScannedVhost) => renderSection("", true, { ...scan, vhosts: [vhost] }).includes(`<h4>${vhost.serverName}</h4>`);
+    expect(only(host("a", -3))).toBe(true);
+    expect(only(host("b", 9))).toBe(true);
+    expect(only(host("c", 90, { chain: { status: "invalid" } }))).toBe(true);
+    expect(only(host("d", 90))).toBe(false);
+  });
+
+  it("lists the names a certificate does not cover", () => {
+    setLanguage("en");
+    const vhost = host("alpha", 90, { sanCoversName: false, aliases: ["www.alpha.example.test"] });
+    expect(renderSection("", false, { ...scan, vhosts: [vhost] })).toContain("Not covered: www.alpha.example.test");
+    setLanguage("de");
+    expect(renderSection("", false, { ...scan, vhosts: [vhost] })).toContain("Nicht abgedeckt: www.alpha.example.test");
+    setLanguage("en");
+    expect(renderSection("", false, { ...scan, vhosts: [host("alpha", 90)] })).toContain("Certificate covers the names");
+  });
+});
+
+describe("sortServerVhosts", () => {
+  const names = (vhosts: ScannedVhost[]) => vhosts.map(vhost => vhost.serverName.replace(".example.test", ""));
+  const noDate = (label: string) => host(label, 90, { certificates: [], expiryState: null, certificateError: "SERVER_CERTS_FILE_MISSING" });
+  const mixed = [
+    host("ok-late", 200), host("problem-b", 90, { chain: { status: "missing" } }), host("expired", -1), host("ok-early", 60),
+    host("warn", 5), host("problem-a", 90, { sanCoversName: false }), host("ok-tie-b", 120), host("ok-tie-a", 120),
+  ];
+
+  it("defaults to urgency: expired or expiring, then problems, then valid, each by date and name", () => {
+    const order = ["expired", "warn", "problem-a", "problem-b", "ok-early", "ok-tie-a", "ok-tie-b", "ok-late"];
+    expect(names(sortServerVhosts(mixed))).toEqual(order);
+    expect(names(sortServerVhosts(mixed, "urgency"))).toEqual(order);
+    expect(defaultServerSort).toBe("urgency");
+  });
+  it("puts vhosts without a date last within their tier and keeps the input untouched", () => {
+    const input = [noDate("nodate"), host("problem", 90, { chain: { status: "invalid" } }), host("fine", 90)];
+    expect(names(sortServerVhosts(input))).toEqual(["problem", "nodate", "fine"]);
+    expect(names(input)).toEqual(["nodate", "problem", "fine"]);
+  });
+  it("sorts by earliest certificate date in expiry mode", () => {
+    const base = host("multi", 90);
+    const multi = { ...base, certificates: [{ ...base.certificates[0], notAfter: now + 90 * day }, { ...base.certificates[0], notAfter: now + 3 * day }] };
+    expect(names(sortServerVhosts([...mixed, noDate("nodate"), multi], "expiry"))).toEqual(
+      ["expired", "multi", "warn", "ok-early", "problem-a", "problem-b", "ok-tie-a", "ok-tie-b", "ok-late", "nodate"].map(name => name));
+  });
+  it("sorts by name in name mode, using the TLS name when present", () => {
+    const tls = host("zzz", 90, { tls: { ...host("zzz", 90).tls, serverName: "aaa.example.test" } });
+    expect(names(sortServerVhosts([host("b", 1), host("c", -1), tls, host("a", 90)], "name"))).toEqual(["a", "zzz", "b", "c"]);
+  });
+  it("renders the list in urgency order with a labelled select", () => {
+    setLanguage("en");
+    const html = renderSection("", false, { ...scan, vhosts: mixed });
+    const positions = ["expired", "warn", "problem-a", "problem-b", "ok-early", "ok-tie-a", "ok-tie-b", "ok-late"]
+      .map(label => html.indexOf(`<h4>${label}.example.test</h4>`));
+    expect(positions.every(position => position >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+    expect(html).toMatch(/<label[^>]*>Sort<select[^>]*>/);
+    expect(html).toContain("Urgency");
+    expect(renderSection("", false, { ...scan, vhosts: [host("only", 90)] })).not.toContain("<select");
+  });
+});
+
+describe("uncoveredNames", () => {
+  const withSans = (sans: string[][], patch: Partial<ScannedVhost> = {}) => {
+    const base = host("alpha", 90, patch);
+    return { ...base, certificates: sans.map(list => ({ ...base.certificates[0], sans: list })) };
+  };
+  it("returns nothing for covered names and without certificates", () => {
+    expect(uncoveredNames(withSans([["DNS:alpha.example.test"]]))).toEqual([]);
+    expect(uncoveredNames({ ...host("alpha", 90), certificates: [], aliases: ["x.example.test"] })).toEqual([]);
+  });
+  it("matches wildcards on exactly one leftmost label, case-insensitively", () => {
+    const sans = [["DNS:*.EXAMPLE.test"]];
+    const vhost = withSans(sans, { serverName: "Alpha.example.test", aliases: ["a.b.example.test", "example.test", "www.example.test"] });
+    expect(uncoveredNames(vhost)).toEqual(["a.b.example.test", "example.test"]);
+  });
+  it("treats wildcard names as covered only by the identical SAN", () => {
+    const vhost = withSans([["DNS:*.example.test"]], { serverName: "*.example.test", aliases: ["*.sub.example.test"] });
+    expect(uncoveredNames(vhost)).toEqual(["*.sub.example.test"]);
+  });
+  it("requires every certificate to cover the name", () => {
+    const vhost = withSans([["DNS:alpha.example.test", "DNS:www.alpha.example.test"], ["DNS:alpha.example.test"]],
+      { aliases: ["www.alpha.example.test"] });
+    expect(uncoveredNames(vhost)).toEqual(["www.alpha.example.test"]);
+  });
+  it("deduplicates names, prefers the TLS name and strips ports", () => {
+    const vhost = withSans([["DNS:alpha.example.test"]], {
+      serverName: "legacy.example.test", aliases: ["WWW.example.test", "alpha.example.test:443"],
+      tls: { ...host("alpha", 90).tls, serverName: "alpha.example.test:443", aliases: ["www.example.test"] },
+    });
+    expect(uncoveredNames(vhost)).toEqual(["WWW.example.test"]);
+  });
 });
 
 it("hides vhosts without TLS from list and problem filter and counts them", () => {

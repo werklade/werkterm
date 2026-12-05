@@ -110,6 +110,14 @@ it("checks the active SSH session and stores the sudo password only through the 
   expect(JSON.stringify(normalizeSettings({ serverConnections: [onUpsert.mock.calls[0][0]] }))).not.toContain(secret);
 });
 
+it("labels the scheme folder example as a placeholder and describes it with a hint", () => {
+  const { editor } = harness();
+  const input = find(editor(), node => node.type === "input" && node.props["aria-describedby"] === "server-scheme-folder-hint")!;
+  expect(input.props.placeholder).toBe(t("server.schemeFolder.placeholder"));
+  expect(input.props.value).toBe("");
+  expect(find(editor(), node => node.props.id === "server-scheme-folder-hint")!.props.children).toBe(t("server.schemeFolder.hint"));
+});
+
 it("rejects passwords with line breaks or NUL and keeps the field", async () => {
   const { editor, onUpsert } = harness();
   await flush();

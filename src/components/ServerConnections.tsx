@@ -92,9 +92,10 @@ function ServerConnectionEditor({ connection, sessions, busy, onSave, onDeletePa
       }}>{t("server.password.delete")}</button></div>
     </div>}
     <label className="cert-input">{t("server.schemeFolder")}
-      <input value={schemeFolder ?? ""} placeholder="/etc/apache2/cer" spellCheck={false} disabled={busy}
-        onChange={event => patch({ schemeFolder: event.target.value })} />
+      <input value={schemeFolder ?? ""} placeholder={t("server.schemeFolder.placeholder")} aria-describedby="server-scheme-folder-hint"
+        spellCheck={false} disabled={busy} onChange={event => patch({ schemeFolder: event.target.value })} />
     </label>
+    <p className="cert-hint cert-muted" id="server-scheme-folder-hint">{t("server.schemeFolder.hint")}</p>
     <label className="cert-input">{t("server.warnDays")}
       <input type="number" min={1} max={365} value={warnDays || ""} disabled={busy}
         onChange={event => patch({ warnDays: Number(event.target.value) })} />
