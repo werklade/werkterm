@@ -260,6 +260,7 @@ export interface StoreCertificate {
   selfSigned: SelfSigned; matchesRequest: boolean | null; sha256?: string; subjectOrg?: SubjectOrg;
 }
 export interface StoreEntry {
+  renewal?: { mode: "server" | "local"; serverName: string; period: string | null; keyOnServer: boolean };
   folderName: string; path: string; domain: string; created: string | null;
   /** Project folder the entry lies in; null directly in the main folder. */
   project: string | null;

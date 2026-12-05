@@ -1,7 +1,7 @@
 //! Apache certificate inventory over saved SSH sessions.
 mod discovery;
 mod exec;
-mod parse;
+pub(super) mod parse;
 mod remote;
 mod write;
 

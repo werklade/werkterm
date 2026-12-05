@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
-import { setLanguage } from "../i18n";
+import { getLanguage, setLanguage } from "../i18n";
 import type { NpmSnapshot, NpmConnection } from "../lib/npm";
 import { CertificateRemoveDialog } from "./CertificateRemoveDialog";
 import type { CertInfo, CertView, FetchResult, StoreEntry } from "../lib/certs";
@@ -274,6 +274,28 @@ describe("overview toolbar, summary and sections", () => {
     errors: [],
   });
   const entries = [item("a", "Kunde A", NOW + 90 * DAY), item("b", "Kunde A", NOW - DAY), item("c", null, null)];
+  describe("server renewals", () => {
+    const previousLanguage = getLanguage();
+    afterEach(() => setLanguage(previousLanguage));
+
+    it.each([
+      ["de", "Schlüssel auf Server Gateway", "Zeitraum", "Schlüsseldatei fehlt"],
+      ["en", "Key on server Gateway", "Period", "key file missing"],
+    ] as const)("shows server renewal details in %s", (language, server, periodLabel, missing) => {
+      setLanguage(language);
+      const renewal = { mode: "server", serverName: "Gateway", period: "2026.12-2027.12", keyOnServer: true } as const;
+      const entry = { ...entries[2], key: null, renewal };
+      const card = (value: StoreEntry) =>
+        render(<EntryCard entry={value} now={NOW} onView={noop} onReveal={noop} onExport={noop} />);
+      const html = card(entry);
+      expect(html).toContain(`class="cert-muted cert-hint">${server} · ${periodLabel} ${renewal.period}</p>`);
+      expect(html).toContain("RSA 3072");
+      expect(html).not.toContain(missing);
+      expect(card({ ...entry, renewal: { ...renewal, period: null } })).toContain(`>${server}</p>`);
+      expect(card({ ...entry, renewal: undefined })).toContain(missing);
+    });
+  });
+
   const toolbar = (view = defaultOverviewView, copied = false) =>
     render(<OverviewToolbar view={view} query="" copied={copied} projectFormOpen={false} onQuery={noop} onView={noop} onNewProject={noop} onCopyList={noop} />);
   const results = (collapsed: string[] = [], groupMode: "none" | "project" = "project", total = entries.length, groups = groupEntries(entries, groupMode, NOW, "de-DE")) =>

@@ -1,5 +1,6 @@
 use super::{
     FAILED, base_directory, file_error, file_too_large, project,
+    renewal_record::{self, Mode},
     view::{self, CertInfo, MAX_FILE_BYTES, UNRECOGNISED, escape_ui},
 };
 use crate::ui_error::{code_of, ui_err};
@@ -34,7 +35,18 @@ struct StoreEntry {
     csr: Option<StoreCsr>,
     key: Option<StoreKey>,
     certificate: Option<StoreCertificate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    renewal: Option<StoreRenewal>,
     errors: Vec<StoreError>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StoreRenewal {
+    mode: Mode,
+    server_name: String,
+    period: Option<String>,
+    key_on_server: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -272,6 +284,8 @@ fn file_paths(entry: &mut StoreEntry, path: &Path) -> Vec<PathBuf> {
         }
     };
     let mut paths = Vec::new();
+    let files = files
+        .filter(|file| !matches!(file, Ok(file) if file.file_name() == renewal_record::FILE_NAME));
     for (index, file) in files.enumerate() {
         if index == MAX_FOLDER_ENTRIES {
             entry.error(entry.folder_name.clone(), &too_many_files());
@@ -316,8 +330,21 @@ fn inspect_folder(path: &Path, project: Option<&str>, now: i64) -> StoreEntry {
         csr: None,
         key: None,
         certificate: None,
+        renewal: None,
         errors: Vec::new(),
     };
+    match renewal_record::read_record(path) {
+        Ok(Some(record)) => {
+            entry.renewal = Some(StoreRenewal {
+                mode: record.mode,
+                server_name: record.details.server_name,
+                period: record.details.period.map(|period| period.name),
+                key_on_server: record.mode == Mode::Server,
+            });
+        }
+        Ok(None) => {}
+        Err(error) => entry.error(renewal_record::FILE_NAME.into(), &error),
+    }
     let mut spki = None;
     let mut best_certificate = None;
     let mut paths = file_paths(&mut entry, path);
@@ -945,6 +972,43 @@ mod tests {
         assert!(cert["subject"].as_str().unwrap().contains("example.com"));
         assert_eq!(cert["issuer"], cert["subject"]);
         assert_eq!(issued["entries"][0]["errors"], json!([]));
+    }
+
+    #[test]
+    fn renewal_record_does_not_count_toward_folder_file_cap() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = fixture(temp.path());
+        let params = CertificateParams::new(vec!["example.com".into()]).unwrap();
+        let key = Zeroizing::new(KeyPair::generate().unwrap());
+        let csr = params.serialize_request(&*key).unwrap();
+        fs::write(folder.join("z.csr"), csr.der()).unwrap();
+        let key_pem = Zeroizing::new(key.serialize_pem());
+        fs::write(folder.join("z.key"), key_pem.as_bytes()).unwrap();
+        fs::write(
+            folder.join("z.crt"),
+            params.self_signed(&*key).unwrap().pem(),
+        )
+        .unwrap();
+        for index in 0..MAX_FOLDER_FILES - 3 {
+            fs::write(folder.join(format!("extra-{index}.txt")), b"").unwrap();
+        }
+        let record = json!({
+            "version": 1, "mode": "local", "createdAt": 0,
+            "serverId": "server", "serverName": "server", "certificatePath": "/etc/ssl/z.crt",
+            "previousFingerprintSha256": "ab".repeat(32), "layout": "none",
+            "remote": { "previousFiles": {} }, "names": ["example.com"]
+        });
+        fs::write(folder.join(renewal_record::FILE_NAME), record.to_string()).unwrap();
+
+        let entry = list(temp.path().to_str().unwrap(), LIMITS)
+            .unwrap()
+            .entries
+            .remove(0);
+        assert_eq!(entry.csr.unwrap().file, "z.csr");
+        assert_eq!(entry.key.unwrap().file, "z.key");
+        assert_eq!(entry.certificate.unwrap().file, "z.crt");
+        assert!(entry.renewal.is_some());
+        assert!(entry.errors.is_empty());
     }
 
     #[test]

@@ -166,7 +166,15 @@ export function EntryCard({ entry, now, onView, onReveal, onExport, onMove, onAr
   const expired = !!certificate && certificate.notAfter <= now;
   const uploadReasonId = useId();
   const names = certificate?.names ?? entry.csr?.names ?? [];
-  const keyText = [entry.csr?.keyDescription, entry.key ? (entry.key.encrypted ? t("cert.overview.key.encrypted") : t("cert.overview.key.plain")) : t("cert.overview.key.missing")].filter(Boolean).join(", ");
+  const renewal = entry.renewal;
+  const keyFileText = entry.key
+    ? t(entry.key.encrypted ? "cert.overview.key.encrypted" : "cert.overview.key.plain")
+    : renewal?.keyOnServer ? "" : t("cert.overview.key.missing");
+  const keyText = [entry.csr?.keyDescription, keyFileText].filter(Boolean).join(", ");
+  const renewalText = [
+    renewal?.keyOnServer && t("cert.overview.key.onServer", { server: renewal.serverName }),
+    renewal?.period && t("cert.overview.renewalPeriod", { period: renewal.period }),
+  ].filter(Boolean).join(" · ");
   const days = state.daysLeft;
   const remaining = certificate && days !== null ? (days < 0 ? tp("cert.overview.daysAgo", Math.max(1, -days)) : days === 0 ? t("cert.overview.expiresToday") : tp("cert.overview.daysLeft", days)) : "";
   return <article className="cert-card" aria-label={entry.domain}>
@@ -181,10 +189,11 @@ export function EntryCard({ entry, now, onView, onReveal, onExport, onMove, onAr
       {entry.project && <div className="cert-field"><dt>{t("cert.project.label")}</dt><dd>{entry.project}</dd></div>}
       {certificate && <div className="cert-field"><dt>{t("cert.overview.validUntil")}</dt><dd>{`${formatDate(certificate.notAfter)} (${remaining})`}</dd></div>}
       {certificate && <div className="cert-field"><dt>{t("cert.field.issuer")}</dt><dd>{certificate.issuer || "–"}</dd></div>}
-      <div className="cert-field"><dt>{t("cert.overview.key")}</dt><dd>{keyText}</dd></div>
+      {keyText && <div className="cert-field"><dt>{t("cert.overview.key")}</dt><dd>{keyText}</dd></div>}
       {profile && <CertificateProfileField {...profile} subject={entrySubjectOrg(entry)} project={entry.project} />}
       <div className="cert-field cert-field-wide"><dt>{t("cert.req.result.names")}</dt><dd>{names.length ? <ul className="cert-sans">{names.map(name => <li key={name}>{name}</li>)}</ul> : "–"}</dd></div>
     </dl>
+    {renewalText && <p className="cert-muted cert-hint">{renewalText}</p>}
     {state.kind === "mismatch" && <p className="cert-notice cert-notice-bad">{t("cert.overview.mismatchNote")}</p>}
     {entry.errors.length > 0 && <div className="cert-notice cert-notice-warn"><ul className="cert-store-errors">{entry.errors.map((item, index) => <li key={index}>{`${item.file}: ${errorText(item.code)}`}</li>)}</ul></div>}
     <div className="cert-row cert-store-actions">

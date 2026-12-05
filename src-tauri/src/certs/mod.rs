@@ -6,6 +6,7 @@ pub mod export;
 pub mod fetch;
 mod keys;
 pub mod project;
+pub mod renewal_record;
 pub mod request;
 mod secure;
 // used by the server certificate commands (#67)

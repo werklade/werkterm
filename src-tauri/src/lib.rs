@@ -227,6 +227,7 @@ pub fn run() {
             keygen::keygen_save,
             keygen::keygen_close,
             certs::request::cert_request_create,
+            certs::renewal_record::cert_renewal_create_local,
             certs::store::cert_store_list,
             certs::archive::cert_store_archive,
             certs::archive::cert_store_archive_list,
