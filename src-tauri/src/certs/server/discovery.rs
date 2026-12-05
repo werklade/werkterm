@@ -1181,7 +1181,12 @@ pub(super) async fn discover<'a>(
                     .prepared_periods(&mut lookup, config, &summary.path, key)
                     .await
                 {
-                    Ok(periods) => summary.prepared_periods = periods,
+                    Ok(prepared) => {
+                        summary.prepared_periods = prepared.periods;
+                        if prepared.had_error {
+                            warn_once(&mut vhost.warnings, PREPARED_UNREADABLE);
+                        }
+                    }
                     // The scan reports the read limit once.
                     Err(ReadError::Limit) => {}
                     Err(_) => warn_once(&mut vhost.warnings, PREPARED_UNREADABLE),

@@ -2742,6 +2742,28 @@ async fn renewal_plans_flat_names_and_checks_fingerprint_and_openssl() {
 }
 
 #[tokio::test]
+async fn renewal_plan_uses_default_key_name_for_combined_pem() {
+    let previous = "/certs/renewal.example.test-2027.08-2027.11";
+    let leaf = format!("{previous}/combined.pem");
+    let (mut remote, target) = renewal_fixture(&leaf, &leaf);
+    tree_dirs(&mut remote, &[previous]);
+    tree_files(&mut remote, &[&leaf, &format!("{previous}/unrelated.key")]);
+
+    let plan = renewal_plan(&mut remote, &config(), target).await.unwrap();
+    assert_eq!(plan["previousFiles"]["key"], leaf);
+    assert_eq!(
+        plan["keyPath"],
+        "/certs/renewal.example.test-2027.12-2028.03/renewal.example.test.key"
+    );
+    assert!(
+        plan["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("SERVER_CERTS_RENEWAL_PREVIOUS_UNRESOLVED"))
+    );
+}
+
+#[tokio::test]
 async fn renewal_nested_uses_period_order_and_reads_previous_symlink_with_sudo() {
     let host = "renewal.example.test";
     let old = "08.2027-11.2027";
@@ -3957,6 +3979,29 @@ async fn scan_lists_renewals_prepared_in_the_nested_layout() {
             .any(|(path, _)| path.contains("2025.01-2025.12"))
     );
 
+    remote.write_errors.insert(
+        "/keys/a.example.test/2026.12-2027.06".into(),
+        WriteError::Denied,
+    );
+    let result = scan(&mut remote, &nested, None).await;
+    let vhost = &result["vhosts"][0];
+    assert_eq!(result["sudoStatus"], "off");
+    assert_eq!(
+        vhost["certificates"][0]["preparedPeriods"],
+        json!([{"period": "05.2027-11.2027", "keyPath": null,
+                "csrPath": "/csrs/a.example.test/05.2027-11.2027/manual.csr"}])
+    );
+    assert_eq!(
+        vhost["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|warning| warning.as_str() == Some("SERVER_CERTS_PREPARED_UNREADABLE"))
+            .count(),
+        1
+    );
+    remote.write_errors.clear();
+
     // A denied listing without sudo skips the lookup with a warning; the scan still succeeds.
     remote
         .write_errors
@@ -3971,6 +4016,32 @@ async fn scan_lists_renewals_prepared_in_the_nested_layout() {
             .contains(&json!("SERVER_CERTS_PREPARED_UNREADABLE"))
     );
     assert!(remote.write_calls.is_empty());
+}
+
+#[tokio::test]
+async fn scan_searches_past_newer_issued_periods_for_prepared_renewals() {
+    let key = KeyPair::generate().unwrap();
+    let host = "b.example.test";
+    let current = format!("/certs/{host}-2026.01-2026.12");
+    let certificate = format!("{current}/cert.pem");
+    let current_key = format!("{current}/key.pem");
+    let mut remote =
+        prepared_remote(&[(host, &certificate, &current_key, leaf_pem(host, None, &key))]);
+    let prepared = format!("/certs/{host}-2027.01-2027.12");
+    let prepared_key = format!("{prepared}/key.pem");
+    tree_dirs(&mut remote, &["/certs", &current, &prepared]);
+    tree_files(&mut remote, &[&prepared_key]);
+    for year in 2028..=2036 {
+        let issued = format!("/certs/{host}-{year}.01-{year}.12");
+        tree_dirs(&mut remote, &[&issued]);
+        tree_files(&mut remote, &[&format!("{issued}/cert.pem")]);
+    }
+
+    let result = scan(&mut remote, &config(), None).await;
+    assert_eq!(
+        result["vhosts"][0]["certificates"][0]["preparedPeriods"],
+        json!([{"period": "2027.01-2027.12", "keyPath": prepared_key, "csrPath": null}])
+    );
 }
 
 #[tokio::test]

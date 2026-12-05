@@ -12,8 +12,9 @@ use crate::certs::server::{
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
 
-/// Newest candidate periods inspected per certificate.
+/// Maximum number of candidates without an issued certificate to inspect.
 const MAX_CANDIDATES: usize = 8;
+const MAX_INSPECTED: usize = 2 * MAX_CANDIDATES;
 pub(in crate::certs::server) const PREPARED_UNREADABLE: &str = "SERVER_CERTS_PREPARED_UNREADABLE";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -22,6 +23,12 @@ pub(in crate::certs::server) struct PreparedPeriod {
     period: String,
     key_path: Option<String>,
     csr_path: Option<String>,
+}
+
+#[derive(Default)]
+pub(in crate::certs::server) struct PreparedPeriods {
+    pub periods: Vec<PreparedPeriod>,
+    pub had_error: bool,
 }
 
 type Listing = Vec<(String, FileKind)>;
@@ -97,6 +104,25 @@ impl<R: RemoteWrite> Discovery<'_, R> {
         result
     }
 
+    async fn candidate_listing(
+        &mut self,
+        lookup: &mut PreparedLookup,
+        path: Option<&str>,
+        result: &mut PreparedPeriods,
+    ) -> Result<Option<Listing>, ReadError> {
+        let Some(path) = path else {
+            return Ok(Some(Vec::new()));
+        };
+        match self.prepared_listing(lookup, path).await {
+            Ok(listing) => Ok(Some(listing)),
+            Err(ReadError::Limit) => Err(ReadError::Limit),
+            Err(_) => {
+                result.had_error = true;
+                Ok(None)
+            }
+        }
+    }
+
     async fn list_counted(
         &mut self,
         path: &str,
@@ -125,12 +151,12 @@ impl<R: RemoteWrite> Discovery<'_, R> {
         config: &ServerConfig,
         certificate: &str,
         key: Option<&str>,
-    ) -> Result<Vec<PreparedPeriod>, ReadError> {
+    ) -> Result<PreparedPeriods, ReadError> {
         if validate_write_path(certificate).is_err() {
-            return Ok(Vec::new());
+            return Ok(PreparedPeriods::default());
         }
         let Ok(Some(store)) = Store::locate(config, certificate) else {
-            return Ok(Vec::new());
+            return Ok(PreparedPeriods::default());
         };
         let certificate_name = basename(certificate);
         let default_key = format!("{}.key", store.domain);
@@ -141,7 +167,7 @@ impl<R: RemoteWrite> Discovery<'_, R> {
         match store.layout {
             Layout::Nested => {
                 let Some(current) = parse_period(store.previous) else {
-                    return Ok(Vec::new());
+                    return Ok(PreparedPeriods::default());
                 };
                 let current = (current.from, current.to);
                 let (Some(key_domain), Some(csr_domain), Some(cert_domain)) = (
@@ -149,7 +175,7 @@ impl<R: RemoteWrite> Discovery<'_, R> {
                     child(store.csr_root, store.domain),
                     child(store.cert_root, store.domain),
                 ) else {
-                    return Ok(Vec::new());
+                    return Ok(PreparedPeriods::default());
                 };
                 let key_periods = self.prepared_listing(lookup, &key_domain).await?;
                 let csr_periods = self.prepared_listing(lookup, &csr_domain).await?;
@@ -163,11 +189,15 @@ impl<R: RemoteWrite> Discovery<'_, R> {
                     }
                 }
                 if candidates.is_empty() {
-                    return Ok(Vec::new());
+                    return Ok(PreparedPeriods::default());
                 }
                 let cert_periods = self.prepared_listing(lookup, &cert_domain).await?;
-                let mut result = Vec::new();
-                for (_, _, name) in candidates.into_iter().rev().take(MAX_CANDIDATES) {
+                let mut result = PreparedPeriods::default();
+                let mut remaining = MAX_CANDIDATES;
+                for (_, _, name) in candidates.into_iter().rev().take(MAX_INSPECTED) {
+                    if remaining == 0 {
+                        break;
+                    }
                     let is_dir = |listing: &Listing| {
                         listing
                             .iter()
@@ -184,27 +214,43 @@ impl<R: RemoteWrite> Discovery<'_, R> {
                         if !is_dir(&cert_periods) {
                             continue;
                         }
-                        let certs = self.prepared_listing(lookup, &cert_dir).await?;
+                        let Some(certs) = self
+                            .candidate_listing(lookup, Some(&cert_dir), &mut result)
+                            .await?
+                        else {
+                            continue;
+                        };
                         if has_certificate(&certs, certificate_name, preferred_key) {
                             continue;
                         }
                     }
-                    let keys = if is_dir(&key_periods) {
-                        self.prepared_listing(lookup, &key_dir).await?
-                    } else {
-                        Vec::new()
+                    let Some(keys) = self
+                        .candidate_listing(
+                            lookup,
+                            is_dir(&key_periods).then_some(key_dir.as_str()),
+                            &mut result,
+                        )
+                        .await?
+                    else {
+                        continue;
                     };
-                    let csrs = if is_dir(&csr_periods) {
-                        self.prepared_listing(lookup, &csr_dir).await?
-                    } else {
-                        Vec::new()
+                    let Some(csrs) = self
+                        .candidate_listing(
+                            lookup,
+                            is_dir(&csr_periods).then_some(csr_dir.as_str()),
+                            &mut result,
+                        )
+                        .await?
+                    else {
+                        continue;
                     };
                     let key_path =
                         pick(&keys, preferred_key, ".key").and_then(|file| child(&key_dir, file));
                     let csr_path =
                         pick(&csrs, &preferred_csr, ".csr").and_then(|file| child(&csr_dir, file));
                     if key_path.is_some() || csr_path.is_some() {
-                        result.push(PreparedPeriod {
+                        remaining -= 1;
+                        result.periods.push(PreparedPeriod {
                             period: name,
                             key_path,
                             csr_path,
@@ -215,7 +261,7 @@ impl<R: RemoteWrite> Discovery<'_, R> {
             }
             Layout::Flat => {
                 let Some(current) = parse_scheme_dir(store.previous) else {
-                    return Ok(Vec::new());
+                    return Ok(PreparedPeriods::default());
                 };
                 let current = (current.from, current.to);
                 let root = if store.cert_root.is_empty() {
@@ -234,12 +280,21 @@ impl<R: RemoteWrite> Discovery<'_, R> {
                         candidates.insert((scheme.to, scheme.from, name.clone()));
                     }
                 }
-                let mut result = Vec::new();
-                for (_, _, name) in candidates.into_iter().rev().take(MAX_CANDIDATES) {
+                let mut result = PreparedPeriods::default();
+                let mut remaining = MAX_CANDIDATES;
+                for (_, _, name) in candidates.into_iter().rev().take(MAX_INSPECTED) {
+                    if remaining == 0 {
+                        break;
+                    }
                     let Some(dir) = child(root, &name) else {
                         continue;
                     };
-                    let files = self.prepared_listing(lookup, &dir).await?;
+                    let Some(files) = self
+                        .candidate_listing(lookup, Some(&dir), &mut result)
+                        .await?
+                    else {
+                        continue;
+                    };
                     if has_certificate(&files, certificate_name, preferred_key) {
                         continue;
                     }
@@ -253,7 +308,8 @@ impl<R: RemoteWrite> Discovery<'_, R> {
                             .and_then(|rest| rest.strip_prefix('-'))
                             .unwrap_or(&name)
                             .to_owned();
-                        result.push(PreparedPeriod {
+                        remaining -= 1;
+                        result.periods.push(PreparedPeriod {
                             period,
                             key_path,
                             csr_path,
@@ -262,7 +318,7 @@ impl<R: RemoteWrite> Discovery<'_, R> {
                 }
                 Ok(result)
             }
-            Layout::None => Ok(Vec::new()),
+            Layout::None => Ok(PreparedPeriods::default()),
         }
     }
 }

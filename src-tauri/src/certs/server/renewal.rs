@@ -547,25 +547,31 @@ impl<'a> Store<'a> {
             Vec::new()
         };
         let key_files;
-        let key_name = match plan.previous_files.key.as_deref().filter(|path| {
-            resolved_key
-                .as_ref()
-                .is_some_and(|(resolved, _)| parent(path) == old_key || parent(path) == resolved)
-        }) {
-            Some(path) if valid_path_segment(basename(path)) => basename(path),
-            Some(_) => &default_key,
-            None => {
-                let files = if nested {
-                    key_files = if let Some((dir, Some(_))) = resolved_key {
-                        discovery.files(dir).await?
+        let configured_key = plan.previous_files.key.as_deref();
+        let key_name = if configured_key == Some(plan.previous_files.certificate.as_str()) {
+            warn_once(&mut plan.warnings, PREVIOUS_UNRESOLVED);
+            &default_key
+        } else {
+            match configured_key.filter(|path| {
+                resolved_key.as_ref().is_some_and(|(resolved, _)| {
+                    parent(path) == old_key || parent(path) == resolved
+                })
+            }) {
+                Some(path) if valid_path_segment(basename(path)) => basename(path),
+                Some(_) => &default_key,
+                None => {
+                    let files = if nested {
+                        key_files = if let Some((dir, Some(_))) = resolved_key {
+                            discovery.files(dir).await?
+                        } else {
+                            Vec::new()
+                        };
+                        &key_files
                     } else {
-                        Vec::new()
+                        &csr_files
                     };
-                    &key_files
-                } else {
-                    &csr_files
-                };
-                previous_file_name(files, ".key", &default_key)
+                    previous_file_name(files, ".key", &default_key)
+                }
             }
         };
         let csr_name = previous_file_name(&csr_files, ".csr", &default_csr);
