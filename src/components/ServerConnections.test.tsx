@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { t } from "../i18n";
 import { normalizeSettings } from "../lib/settings";
 import type { SavedSession } from "../lib/sessions";
-import type { ServerConnection, ServerScan } from "../lib/servers";
+import { serverScanKey, type ServerConnection, type ServerScan } from "../lib/servers";
 import type { SshPrompt } from "../lib/ssh";
 import { ServerSection } from "./ServerSection";
 import { ServerConnections } from "./ServerConnections";
@@ -193,19 +193,55 @@ it("removes a connection even when the keyring fails and shows the error", async
   expect(JSON.stringify(dialog())).toContain(t("error.SERVER_CERTS_UNAVAILABLE"));
 });
 
-it("disconnects the old session when the scan key changes during a pending scan", async () => {
-  vi.mocked(invoke).mockImplementation(command => command === "server_certs_scan" ? new Promise(() => undefined) : Promise.resolve(undefined));
+it("waits for the disconnect and only scans the latest SSH route", async () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>(done => { resolve = done; });
+    return { promise, resolve };
+  }
+  const oldScan = deferred<ServerScan>();
+  const disconnect = deferred<void>();
+  const newScan = deferred<ServerScan>();
+  const snapshot: ServerScan = {
+    serverId: server.id, scannedAt: 1_800_000_000, status: "apacheNotFound", apacheFound: false, serverRoot: null,
+    sudoStatus: "notNeeded", vhosts: [], folders: [], warnings: [], skipped: 0,
+  };
+  vi.mocked(invoke).mockReturnValueOnce(oldScan.promise).mockReturnValueOnce(disconnect.promise)
+    .mockReturnValueOnce(newScan.promise);
   const slots: unknown[] = [];
-  const view = (revision: number) => render(slots, () => ServerSection({
-    connection: server, revision, active: true, paused: false, query: "", onlyProblems: false,
-    onSnapshot: vi.fn(), promptChannel: () => ({}) as Channel<SshPrompt>, onEdit: vi.fn(),
+  const onSnapshot = vi.fn();
+  const view = (sessions: SavedSession[]) => render(slots, () => ServerSection({
+    connection: server, scanKey: serverScanKey(server, 0, sessions), active: true, paused: false, query: "", onlyProblems: false,
+    onSnapshot, promptChannel: () => ({}) as Channel<SshPrompt>, onEdit: vi.fn(),
   }));
-  view(0);
+  const target = { ...ssh, jumpSessionId: otherSsh.id };
+  view([target, otherSsh]);
   await flush();
   expect(invoke).toHaveBeenCalledExactlyOnceWith("server_certs_scan", expect.anything());
-  view(1);
+
+  const editedTarget = { ...target, host: "edited.example.test" };
+  view([editedTarget, otherSsh]);
   await flush();
-  expect(invoke).toHaveBeenCalledWith("server_certs_disconnect", { id: server.id });
+  const latest = [editedTarget, { ...otherSsh, port: 2222 }];
+  view(latest);
+  oldScan.resolve(snapshot);
+  await flush();
+  expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
+    "server_certs_scan", "server_certs_disconnect",
+  ]);
+  expect(onSnapshot).not.toHaveBeenCalledWith(snapshot);
+
+  disconnect.resolve();
+  await flush();
+  expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
+    "server_certs_scan", "server_certs_disconnect", "server_certs_scan",
+  ]);
+  expect(view(latest).props.state).toEqual({ kind: "loading" });
+
+  newScan.resolve(snapshot);
+  await flush();
+  expect(onSnapshot).toHaveBeenLastCalledWith(snapshot);
+  expect(view(latest).props.state).toEqual({ kind: "data", scan: snapshot });
 });
 
 it("scans on activation and refresh, passes the SSH channel, and disconnects on unmount", async () => {
@@ -220,7 +256,7 @@ it("scans on activation and refresh, passes the SSH channel, and disconnects on 
   const onEdit = vi.fn();
   const slots: unknown[] = [];
   const view = (active: boolean) => render(slots, () => ServerSection({
-    connection: server, revision: 0, active, paused: false, query: "", onlyProblems: false,
+    connection: server, scanKey: "0", active, paused: false, query: "", onlyProblems: false,
     onSnapshot, promptChannel, onEdit,
   }));
   view(false);

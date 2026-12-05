@@ -2336,6 +2336,7 @@
   "server.folders": "Scheme folders in {path}",
   "server.folders.empty": "No folder entries found.",
   "server.folders.unclassified": "Other entry",
+  "server.folders.linkTarget": "Points to {name}",
   "server.folders.used": "Used",
   "server.folders.unused": "Not used by any vhost",
   "error.SERVER_CERTS_INVALID_CONFIG": "Invalid server configuration.",

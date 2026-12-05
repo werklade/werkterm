@@ -17,7 +17,7 @@ import { NewProjectForm, MoveDialog } from "./CertificateProjects";
 import { CertGuide, CertSetupPanel, chooseCertFolder } from "./CertificateSetup";
 import { ServerConnections } from "./ServerConnections";
 import { ServerSection } from "./ServerSection";
-import { filterServerVhosts, serverExpiryLines, type ServerConnection, type ServerScan } from "../lib/servers";
+import { filterServerVhosts, serverExpiryLines, serverScanKey, type ServerConnection, type ServerScan } from "../lib/servers";
 import { NpmConnections } from "./NpmConnections";
 import { NpmSection } from "./NpmSection";
 import { CertificateRemoveDialog, type CertificateUsage } from "./CertificateRemoveDialog";
@@ -394,8 +394,8 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   const [npmRevisions, setNpmRevisions] = useState(() => new Map<string, number>());
   const [serverDialog, setServerDialog] = useState<{ id: string | null } | null>(null);
   const [serverRevisions, setServerRevisions] = useState(() => new Map<string, number>());
-  const [serverSnapshots, setServerSnapshots] = useState(() => new Map<string, { connection: string; revision: number; scan: ServerScan }>());
-  const updateServerSnapshot = (id: string, snapshot: { connection: string; revision: number; scan: ServerScan } | null) =>
+  const [serverSnapshots, setServerSnapshots] = useState(() => new Map<string, { key: string; scan: ServerScan }>());
+  const updateServerSnapshot = (id: string, snapshot: { key: string; scan: ServerScan } | null) =>
     setServerSnapshots(current => {
       const next = new Map(current);
       if (snapshot) next.set(id, snapshot);
@@ -620,10 +620,12 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
 
   const entries = list?.entries ?? [];
   const model = buildOverview(entries, view, query, now, list?.projects ?? []);
-  const serverLines = serverConnections.flatMap(connection => {
+  const serverScans = serverConnections.map(connection => ({
+    connection, key: serverScanKey(connection, serverRevisions.get(connection.id) ?? 0, sessions),
+  }));
+  const serverLines = serverScans.flatMap(({ connection, key }) => {
     const snapshot = serverSnapshots.get(connection.id);
-    if (!snapshot || snapshot.connection !== JSON.stringify(connection)
-      || snapshot.revision !== (serverRevisions.get(connection.id) ?? 0)) return [];
+    if (!snapshot || snapshot.key !== key) return [];
     const { scan } = snapshot;
     const vhosts = filterServerVhosts(scan, query, view.onlyProblems);
     return serverExpiryLines({ ...scan, vhosts }, Math.floor(Date.now() / 1000), connection.name, connection.warnDays);
@@ -710,11 +712,11 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       notice={npmWriteNotice?.id === connection.id ? errorText(npmWriteNotice.error) : undefined}
       snapshot={npmSnapshots.get(connection.id)} onSnapshot={snapshot => updateNpmSnapshot(connection.id, snapshot)}
       onAction={action => openNpmAction(action, connection.id)} />)}
-    {serverConnections.map(connection => <ServerSection key={connection.id} connection={connection}
-      revision={serverRevisions.get(connection.id) ?? 0} active={active} paused={!!(serverDialog || npmDialog || npmAction)}
+    {serverScans.map(({ connection, key }) => <ServerSection key={connection.id} connection={connection}
+      scanKey={key} active={active} paused={!!(serverDialog || npmDialog || npmAction)}
       promptChannel={npmPromptChannel} query={query} onlyProblems={view.onlyProblems}
       onSnapshot={scan => updateServerSnapshot(connection.id, scan ? {
-        connection: JSON.stringify(connection), revision: serverRevisions.get(connection.id) ?? 0, scan,
+        key, scan,
       } : null)} onEdit={() => setServerDialog({ id: connection.id })} />)}
     {serverDialog && <ServerConnections connections={serverConnections} sessions={sessions} initialId={serverDialog.id}
       onUpsert={connection => onServerChange(current => current.some(item => item.id === connection.id)

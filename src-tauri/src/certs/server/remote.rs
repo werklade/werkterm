@@ -1,6 +1,6 @@
 use super::{
     PHASE,
-    discovery::{MAX_ENTRIES, ReadError, Remote, SudoStatus},
+    discovery::{FolderItem, MAX_ENTRIES, ReadError, Remote, SudoStatus},
     error,
     exec::{
         ExecChannel, ExecOutput, PasswordSource, SessionChannel, collect, exec_capped,
@@ -153,12 +153,23 @@ impl Remote for SshRemote<'_> {
         .await
     }
 
-    async fn list_dir(&mut self, path: &str, elevated: bool) -> Result<Vec<String>, ReadError> {
+    async fn list_dir(&mut self, path: &str, elevated: bool) -> Result<Vec<FolderItem>, ReadError> {
         self.with_sftp(elevated, async |raw| {
             let handle = raw.opendir(path).await.map_err(read_error)?.handle;
             let result = list_dir(raw, path, &handle).await;
             raw.close(handle).await.map_err(|_| ReadError::Other)?;
             result
+        })
+        .await
+    }
+
+    async fn read_link(&mut self, path: &str, elevated: bool) -> Result<String, ReadError> {
+        self.with_sftp(elevated, async |raw| {
+            let mut names = raw.readlink(path).await.map_err(read_error)?.files;
+            match names.pop() {
+                Some(entry) if names.is_empty() => Ok(entry.filename),
+                _ => Err(ReadError::Other),
+            }
         })
         .await
     }
@@ -245,7 +256,7 @@ async fn list_dir(
     raw: &RawSftpSession,
     path: &str,
     handle: &str,
-) -> Result<Vec<String>, ReadError> {
+) -> Result<Vec<FolderItem>, ReadError> {
     let mut names = Vec::new();
     let mut read = 0;
     loop {
@@ -271,19 +282,18 @@ async fn list_dir(
             if validate_remote_path(&child).is_err() {
                 continue;
             }
-            let directory = if entry.attrs.file_type().is_dir() {
-                true
-            } else if entry.attrs.file_type().is_symlink() || entry.attrs.permissions.is_none() {
-                match raw.stat(child).await {
-                    Ok(attrs) => attrs.attrs.file_type().is_dir(),
-                    Err(error) if status(&error, StatusCode::NoSuchFile) => false,
+            let file_type = if entry.attrs.permissions.is_none() {
+                match raw.lstat(child).await {
+                    Ok(attrs) => attrs.attrs.file_type(),
+                    Err(error) if status(&error, StatusCode::NoSuchFile) => continue,
                     Err(error) => return Err(read_error(error)),
                 }
             } else {
-                false
+                entry.attrs.file_type()
             };
-            if directory {
-                names.push(name);
+            let symlink = file_type.is_symlink();
+            if symlink || file_type.is_dir() {
+                names.push(FolderItem { name, symlink });
             }
         }
     }

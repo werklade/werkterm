@@ -6,10 +6,11 @@ import de from "../i18n/de.json";
 import { formatDate } from "../lib/certs";
 import { getDesign } from "../lib/designs";
 import {
-  defaultServerSort, isTlsVhost, normalizeServerConnections, serverErrorText, serverExpiryLines, sortServerVhosts, sudoStatusText,
+  defaultServerSort, isTlsVhost, normalizeServerConnections, serverErrorText, serverExpiryLines, serverScanKey, sortServerVhosts, sudoStatusText,
   uncoveredNames, vhostState,
   type ServerConnection, type ServerScan, type ScannedVhost, type SudoStatus,
 } from "../lib/servers";
+import type { SavedSession } from "../lib/sessions";
 import { defaultSettings, interpretLoaded, localOnlyKeys, mergeSettings, normalizeSettings, serializeSettings } from "../lib/settings";
 import { toolSettingsPatch, toolSnapshotFor, updateToolSettings } from "../lib/windowSync";
 import { ServerSectionView } from "./ServerSection";
@@ -42,8 +43,8 @@ const scan: ServerScan = {
     host("protected", 90, { key: { status: "notReadable", sudoNeeded: true } }),
   ],
   folders: [
-    { kind: "scheme", name: "unused.example.test-2025.10-2026.10", fqdn: "unused.example.test", from: [2025, 10], to: [2026, 10], used: false },
-    { kind: "other", name: "legacy", used: true },
+    { kind: "scheme", name: "unused.example.test-2025.10-2026.10", fqdn: "unused.example.test", from: [2025, 10], to: [2026, 10], used: false, linkTarget: null },
+    { kind: "other", name: "eta.example.test-current", used: true, linkTarget: "eta.example.test-2026.11-2027.03" },
   ],
   warnings: ["SERVER_CERTS_READ_LIMIT"], skipped: 0,
 };
@@ -151,10 +152,29 @@ it("renders scan diagnostics, certificate expiry, and scheme folders", () => {
     "Apache found", "sudo requires a password", "Set sudo password", "alias.example.test", "secure.conf:12", "ca.example.test",
     "cert-badge-ok", "cert-badge-warn", "cert-badge-bad", "5 days left", "Expired", "Does not match the certificate",
     "Not readable, sudo needed", "In &lt;IfModule&gt;", "Uses macros or variables, not evaluated", "Not used by any vhost",
-    "2025-10–2026-10", "Other entry", "Server scan reached its read limit",
+    "2025-10–2026-10", "Points to eta.example.test-2026.11-2027.03", "Other entry", "Server scan reached its read limit",
   ]) expect(html).toContain(value);
   expect(renderSection("", false, { ...scan, sudoStatus: "wrongPassword" })).toContain("Set sudo password");
   expect(renderSection("", false, { ...scan, sudoStatus: "off" })).not.toContain("Set sudo password");
+});
+
+it("changes the scan identity when an SSH target or a jump host changes", () => {
+  const target: SavedSession = {
+    id: connection.sessionId, name: "target.example.test", host: "target.example.test", kind: "ssh",
+    folder: "", user: "ops", port: 22, auth: { type: "keyFile", path: "/keys/target" }, source: null,
+    jumpSessionId: "jump-1",
+  };
+  const jump = { ...target, id: "jump-1", host: "jump.example.test", jumpSessionId: "jump-2" };
+  const outerJump = { ...jump, id: "jump-2", host: "outer.example.test", jumpSessionId: null };
+  const original = serverScanKey(connection, 0, [target, jump, outerJump]);
+  for (const patch of [
+    { host: "edited.example.test" }, { port: 2222 }, { user: "admin" }, { jumpSessionId: null },
+    { auth: { type: "keyFile", path: "/keys/replacement" } }, { auth: { type: "ask" } },
+  ] satisfies Partial<SavedSession>[]) {
+    expect(serverScanKey(connection, 0, [{ ...target, ...patch }, jump, outerJump])).not.toBe(original);
+  }
+  expect(serverScanKey(connection, 0, [target, jump, { ...outerJump, user: "admin" }])).not.toBe(original);
+  expect(serverScanKey(connection, 0, [outerJump, jump, { ...target, name: "renamed.example.test" }])).toBe(original);
 });
 
 it("filters vhosts by alias and problem state", () => {

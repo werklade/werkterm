@@ -380,12 +380,16 @@ fn arguments(mut input: &str) -> Vec<String> {
 }
 
 pub(crate) fn validate_remote_path(path: &str) -> Result<String, ParseError> {
-    if !path.starts_with('/') || path.len() > MAX_FIELD || path.chars().any(|ch| {
-        ch.is_control() || matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    }) {
+    if !path.starts_with('/') || !valid_remote_path_text(path) {
         return Err(ParseError::InvalidPath);
     }
     Ok(path.to_owned())
+}
+
+pub(super) fn valid_remote_path_text(path: &str) -> bool {
+    !path.is_empty() && path.len() <= MAX_FIELD && !path.chars().any(|ch| {
+        ch.is_control() || matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    })
 }
 
 pub(crate) fn parse_scheme_dir(name: &str) -> Option<SchemeDir> {

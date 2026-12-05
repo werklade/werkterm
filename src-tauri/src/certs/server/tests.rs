@@ -1,5 +1,5 @@
 use super::{
-    discovery::{ReadError, Remote, SudoStatus, discover},
+    discovery::{FolderItem, ReadError, Remote, SudoStatus, discover},
     exec::{
         ExecChannel, ExecOutput, MAX_BYTES, PasswordSource, SUDO_PROMPT, SUDO_READY, collect,
         exec_capped, negotiate_sudo, sudo_command,
@@ -176,6 +176,7 @@ struct FakeRemote {
     reads: Vec<(String, bool)>,
     commands: Vec<String>,
     entries: Vec<String>,
+    links: HashMap<String, (Result<String, ReadError>, bool)>,
     dump: String,
     apache_missing: bool,
     protected_dump: bool,
@@ -249,12 +250,30 @@ impl Remote for FakeRemote {
         Ok(bytes.clone())
     }
 
-    async fn list_dir(&mut self, path: &str, elevated: bool) -> Result<Vec<String>, ReadError> {
+    async fn list_dir(&mut self, path: &str, elevated: bool) -> Result<Vec<FolderItem>, ReadError> {
         assert_eq!(path, FOLDER);
         if self.protected_folder && !elevated {
             return Err(ReadError::Denied);
         }
-        Ok(self.entries.clone())
+        Ok(self
+            .entries
+            .iter()
+            .map(|name| FolderItem {
+                name: name.clone(),
+                symlink: self.links.contains_key(name),
+            })
+            .collect())
+    }
+
+    async fn read_link(&mut self, path: &str, elevated: bool) -> Result<String, ReadError> {
+        self.reads.push((path.into(), elevated));
+        assert!(!elevated || self.elevated);
+        let name = path.strip_prefix("/certs/").unwrap();
+        let (target, protected) = &self.links[name];
+        if *protected && !elevated {
+            return Err(ReadError::Denied);
+        }
+        target.clone()
     }
 }
 
@@ -537,6 +556,95 @@ async fn apache_missing_and_sudo_password_outcomes() {
             .iter()
             .all(|command| !command.contains(PASSWORD))
     );
+}
+
+#[tokio::test]
+async fn resolves_scheme_folder_symlinks() {
+    const LINK: &str = "eta.example.test-current";
+    const TARGET: &str = "eta.example.test-2026.11-2027.03";
+    let mut remote = FakeRemote::test_bed();
+    remote.entries.push(TARGET.into());
+    remote.entries.push("loop.example.test".into());
+    remote
+        .links
+        .insert("loop.example.test".into(), (Ok(LINK.into()), false));
+    let mut config = config();
+    for (target, expected, used, protected) in [
+        (
+            Ok(format!("./nested/../{TARGET}")),
+            json!(TARGET),
+            true,
+            false,
+        ),
+        (
+            Ok(format!("{FOLDER}/./{TARGET}")),
+            json!(TARGET),
+            true,
+            true,
+        ),
+        (
+            Ok(format!("../other/{TARGET}")),
+            json!(format!("/other/{TARGET}")),
+            false,
+            false,
+        ),
+        (Ok(LINK.into()), Value::Null, false, false),
+        (Ok("loop.example.test".into()), Value::Null, false, false),
+        (Ok("bad\n.example.test".into()), Value::Null, false, false),
+        (Ok("a".repeat(4097)), Value::Null, false, false),
+        (Err(ReadError::Denied), Value::Null, false, false),
+    ] {
+        remote.links.insert(LINK.into(), (target, protected));
+        remote.reads.clear();
+        config.sudo = protected;
+        remote.nopasswd = protected;
+        let result = scan(&mut remote, &config, None).await;
+        let entries = result["folders"].as_array().unwrap();
+        let entry = |name| entries.iter().find(|entry| entry["name"] == name).unwrap();
+        assert_eq!(entry(LINK)["used"], true);
+        assert_eq!(entry(LINK)["linkTarget"], expected);
+        assert_eq!(entry(TARGET)["used"], used);
+        assert_eq!(entry(TARGET)["linkTarget"], Value::Null);
+        let path = format!("{FOLDER}/{LINK}");
+        let reads: Vec<_> = remote
+            .reads
+            .iter()
+            .filter(|(read, _)| read == &path)
+            .map(|(_, elevated)| *elevated)
+            .collect();
+        assert_eq!(
+            reads,
+            if protected {
+                vec![false, true]
+            } else {
+                vec![false]
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn counts_link_reads_against_the_scan_read_limit() {
+    let mut remote = FakeRemote {
+        dump: "VirtualHost configuration:\n192.0.2.1:443 eta.example.test (/conf/missing:1)\n"
+            .into(),
+        ..FakeRemote::default()
+    };
+    for index in 0..500 {
+        let name = format!("link-{index:03}.example.test");
+        remote.entries.push(name.clone());
+        remote
+            .links
+            .insert(name, (Ok("/other/eta.example.test".into()), false));
+    }
+    let result = scan(&mut remote, &config(), None).await;
+    assert_eq!(remote.reads.len(), 500);
+    assert_eq!(result["warnings"], json!(["SERVER_CERTS_READ_LIMIT"]));
+    assert_eq!(
+        result["folders"][498]["linkTarget"],
+        "/other/eta.example.test"
+    );
+    assert_eq!(result["folders"][499]["linkTarget"], Value::Null);
 }
 
 #[tokio::test]

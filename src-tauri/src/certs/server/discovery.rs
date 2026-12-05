@@ -3,7 +3,7 @@ use super::{
     exec::{ExecOutput, MAX_BYTES, PasswordSource},
     parse::{
         SchemeDir, VhostRef, VhostTls, parse_scheme_dir, parse_vhost_block, parse_vhosts_dump,
-        validate_remote_path,
+        valid_remote_path_text, validate_remote_path,
     },
 };
 use crate::{
@@ -50,6 +50,11 @@ impl ReadError {
     }
 }
 
+pub(super) struct FolderItem {
+    pub name: String,
+    pub symlink: bool,
+}
+
 pub(super) trait Remote {
     async fn exec(&mut self, command: &str) -> Result<ExecOutput, String>;
     async fn elevated_dump(
@@ -67,7 +72,8 @@ pub(super) trait Remote {
         max_bytes: usize,
         elevated: bool,
     ) -> Result<Vec<u8>, ReadError>;
-    async fn list_dir(&mut self, path: &str, elevated: bool) -> Result<Vec<String>, ReadError>;
+    async fn list_dir(&mut self, path: &str, elevated: bool) -> Result<Vec<FolderItem>, ReadError>;
+    async fn read_link(&mut self, path: &str, elevated: bool) -> Result<String, ReadError>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -201,6 +207,7 @@ enum KeyStatus {
 struct SchemeFolderEntry {
     name: String,
     used: bool,
+    link_target: Option<String>,
     #[serde(flatten)]
     kind: FolderKind,
 }
@@ -246,12 +253,17 @@ impl<R: Remote> Discovery<'_, R> {
         !self.sftp_failed
     }
 
-    async fn read(&mut self, path: &str, elevated: bool) -> Result<Zeroizing<Vec<u8>>, ReadError> {
+    fn count_read(&mut self) -> Result<(), ReadError> {
         if self.file_reads >= MAX_READS {
             self.hit_read_limit = true;
             return Err(ReadError::Limit);
         }
         self.file_reads += 1;
+        Ok(())
+    }
+
+    async fn read(&mut self, path: &str, elevated: bool) -> Result<Zeroizing<Vec<u8>>, ReadError> {
+        self.count_read()?;
         let bytes = Zeroizing::new(self.remote.read_file(path, MAX_BYTES, elevated).await?);
         if bytes.len() > MAX_BYTES {
             return Err(ReadError::TooLarge);
@@ -449,18 +461,104 @@ impl<R: Remote> Discovery<'_, R> {
                     .map(|(entry, _)| entry)
             })
             .collect();
-        let mut entries: Vec<_> = names
-            .into_iter()
-            .map(|name| SchemeFolderEntry {
+        let normalized_folder = normalize_absolute_path(folder);
+        let normalized_prefix = format!("{}/", normalized_folder.trim_end_matches('/'));
+        let mut entries = Vec::with_capacity(names.len());
+        let mut targets = Vec::with_capacity(names.len());
+        for FolderItem { name, symlink } in names {
+            let path = format!("{prefix}{name}");
+            let target = if symlink && validate_remote_path(&path).is_ok() {
+                self.link_target(&path, &normalized_prefix).await
+            } else {
+                None
+            };
+            targets.push(target);
+            entries.push(SchemeFolderEntry {
                 used: used.contains(name.as_str()),
                 kind: parse_scheme_dir(&name)
                     .map_or(FolderKind::Other, |scheme| FolderKind::Scheme { scheme }),
                 name,
+                link_target: None,
+            });
+        }
+        let by_name: HashMap<_, _> = entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.name.as_str(), index))
+            .collect();
+        let children: Vec<_> = targets
+            .iter()
+            .map(|target| {
+                let child = direct_child(target.as_deref()?, &normalized_prefix)?;
+                by_name.get(child).copied()
             })
             .collect();
+
+        // Follow only links between listed siblings. This detects cycles without resolving remote paths.
+        'targets: for (index, target) in targets.into_iter().enumerate() {
+            let Some(target) = target else { continue };
+            let mut visited = HashSet::from([index]);
+            let mut next = children[index];
+            while let Some(child) = next {
+                if !visited.insert(child) {
+                    continue 'targets;
+                }
+                next = children[child];
+            }
+            if entries[index].used {
+                for child in visited {
+                    entries[child].used = true;
+                }
+            }
+            entries[index].link_target = Some(
+                direct_child(&target, &normalized_prefix)
+                    .map(str::to_owned)
+                    .unwrap_or(target),
+            );
+        }
         entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         Ok(entries)
     }
+
+    async fn link_target(&mut self, path: &str, prefix: &str) -> Option<String> {
+        self.count_read().ok()?;
+        let target = match self.remote.read_link(path, false).await {
+            Err(ReadError::Denied) if self.file_reads < MAX_READS && self.elevated().await => {
+                self.count_read().ok()?;
+                self.remote.read_link(path, true).await
+            }
+            result => result,
+        }
+        .ok()?;
+        if !valid_remote_path_text(&target) {
+            return None;
+        }
+        let absolute = if target.starts_with('/') {
+            target
+        } else {
+            format!("{prefix}{target}")
+        };
+        validate_remote_path(&normalize_absolute_path(&absolute)).ok()
+    }
+}
+
+fn normalize_absolute_path(path: &str) -> String {
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+fn direct_child<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    path.strip_prefix(prefix)
+        .filter(|child| !child.is_empty() && !child.contains('/'))
 }
 
 fn tls_paths(tls: &VhostTls) -> impl Iterator<Item = &String> {

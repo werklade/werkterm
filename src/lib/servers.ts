@@ -2,6 +2,7 @@ import { invoke, type Channel } from "@tauri-apps/api/core";
 import { t } from "../i18n";
 import { errorText } from "./backendError";
 import { expiryListCell, formatDate } from "./certs";
+import type { SavedSession } from "./sessions";
 import type { SshPrompt } from "./ssh";
 
 export interface ServerConnection {
@@ -64,7 +65,7 @@ export interface ScannedVhost {
 }
 
 export type SchemeMonth = [year: number, month: number];
-export type SchemeFolderEntry = { name: string; used: boolean } & (
+export type SchemeFolderEntry = { name: string; used: boolean; linkTarget: string | null } & (
   | { kind: "scheme"; fqdn: string; from: SchemeMonth; to: SchemeMonth }
   | { kind: "other" }
 );
@@ -104,6 +105,21 @@ export function normalizeServerConnections(input: unknown): ServerConnection[] {
     seen.add(id);
   }
   return result;
+}
+
+export function serverScanKey(connection: ServerConnection, revision: number, sessions: readonly SavedSession[]): string {
+  const route = [];
+  const seen = new Set<string>();
+  let id: string | null | undefined = connection.sessionId;
+  while (id && !seen.has(id)) {
+    seen.add(id);
+    const session = sessions.find(item => item.id === id);
+    if (!session) break;
+    const { kind, host, port, user, auth, sshOptions, jumpSessionId } = session;
+    route.push([id, kind, host, port, user, auth.type, auth.type === "keyFile" ? auth.path : null, sshOptions, jumpSessionId ?? null]);
+    id = jumpSessionId;
+  }
+  return JSON.stringify([connection, revision, route]);
 }
 
 export const serverScan = (server: ServerConnection, onPrompt: Channel<SshPrompt>) =>

@@ -2336,6 +2336,7 @@
   "server.folders": "Schema-Ordner in {path}",
   "server.folders.empty": "Keine Ordnereinträge gefunden.",
   "server.folders.unclassified": "Sonstiger Eintrag",
+  "server.folders.linkTarget": "Verweist auf {name}",
   "server.folders.used": "Verwendet",
   "server.folders.unused": "Von keinem virtuellen Host verwendet",
   "error.SERVER_CERTS_INVALID_CONFIG": "Serverkonfiguration ist ungültig.",

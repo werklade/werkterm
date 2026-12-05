@@ -128,6 +128,7 @@ export function ServerSectionView({ connection, state, query, onlyProblems, paus
           <ul className="cert-store-list">{scan.folders.map(folder => <li key={folder.name} className="cert-card npm-connection">
             <strong>{folder.name}</strong>
             <span>{folder.kind === "scheme" ? `${folder.fqdn} · ${schemeMonth(folder.from)}–${schemeMonth(folder.to)}` : t("server.folders.unclassified")}</span>
+            {folder.linkTarget && <span className="cert-muted">{t("server.folders.linkTarget", { name: folder.linkTarget })}</span>}
             <span className="cert-muted">{t(folder.used ? "server.folders.used" : "server.folders.unused")}</span>
           </li>)}</ul>
         </section>}
@@ -138,9 +139,9 @@ export function ServerSectionView({ connection, state, query, onlyProblems, paus
   </section>;
 }
 
-export function ServerSection({ connection, revision, active, paused, promptChannel, query, onlyProblems, onSnapshot, onEdit }: {
+export function ServerSection({ connection, scanKey, active, paused, promptChannel, query, onlyProblems, onSnapshot, onEdit }: {
   connection: ServerConnection;
-  revision: number;
+  scanKey: string;
   active: boolean;
   paused: boolean;
   promptChannel: NpmPromptChannel;
@@ -149,11 +150,12 @@ export function ServerSection({ connection, revision, active, paused, promptChan
   onSnapshot(scan: ServerScan | null): void;
   onEdit(): void;
 }) {
-  const scanKey = JSON.stringify([connection, revision]);
   const [result, setResult] = useState<{ key: string; state: ServerLoadState } | null>(null);
   const mounted = useRef(false);
   const requested = useRef<string | null>(null);
   const pending = useRef<symbol | null>(null);
+  const disconnecting = useRef<Promise<void> | null>(null);
+  const previousKey = useRef(scanKey);
   const currentKey = useRef(scanKey);
   currentKey.current = scanKey;
   const load = async () => {
@@ -164,6 +166,8 @@ export function ServerSection({ connection, revision, active, paused, promptChan
     onSnapshot(null);
     const isCurrent = () => mounted.current && currentKey.current === scanKey && pending.current === attempt;
     try {
+      if (disconnecting.current) await disconnecting.current;
+      if (!isCurrent()) return;
       const scan = await serverScan(connection, promptChannel());
       if (isCurrent()) {
         setResult({ key: scanKey, state: { kind: "data", scan } });
@@ -183,9 +187,18 @@ export function ServerSection({ connection, revision, active, paused, promptChan
     };
   }, [connection.id]);
   useEffect(() => {
-    // Invalidating a previously edited connection also invalidates its in-flight result and its old session.
-    if (pending.current) void serverDisconnect(connection.id).catch(() => undefined);
+    if (previousKey.current === scanKey) return;
+    previousKey.current = scanKey;
+    // Reuse the same disconnect for edits made while a replacement is waiting.
+    if (pending.current && !disconnecting.current) {
+      disconnecting.current = serverDisconnect(connection.id).catch(() => undefined).finally(() => {
+        disconnecting.current = null;
+      });
+    }
     pending.current = null;
+    requested.current = null;
+    setResult(null);
+    onSnapshot(null);
   }, [scanKey]);
   useEffect(() => {
     if (!active) requested.current = null;
