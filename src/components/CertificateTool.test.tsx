@@ -279,9 +279,9 @@ describe("overview toolbar, summary and sections", () => {
     afterEach(() => setLanguage(previousLanguage));
 
     it.each([
-      ["de", "Schlüssel auf Server Gateway", "Zeitraum", "Schlüsseldatei fehlt"],
-      ["en", "Key on server Gateway", "Period", "key file missing"],
-    ] as const)("shows server renewal details in %s", (language, server, periodLabel, missing) => {
+      ["de", "Schlüssel auf Server Gateway", "Zeitraum", "Schlüsseldatei fehlt", "unverschlüsselt"],
+      ["en", "Key on server Gateway", "Period", "key file missing", "unencrypted"],
+    ] as const)("shows server renewal details in %s", (language, server, periodLabel, missing, plain) => {
       setLanguage(language);
       const renewal = { mode: "server", serverName: "Gateway", period: "2026.12-2027.12", keyOnServer: true } as const;
       const entry = { ...entries[2], key: null, renewal };
@@ -293,6 +293,11 @@ describe("overview toolbar, summary and sections", () => {
       expect(html).not.toContain(missing);
       expect(card({ ...entry, renewal: { ...renewal, period: null } })).toContain(`>${server}</p>`);
       expect(card({ ...entry, renewal: undefined })).toContain(missing);
+      const withLocalKey = card({ ...entry, key: entries[2].key, renewal: { ...renewal, keyOnServer: false } });
+      expect(withLocalKey).toContain(plain);
+      expect(withLocalKey).toContain(periodLabel);
+      expect(withLocalKey).not.toContain(server);
+      expect(withLocalKey).not.toContain(missing);
     });
   });
 

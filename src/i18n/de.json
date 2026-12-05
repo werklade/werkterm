@@ -2055,6 +2055,8 @@
   "error.CERT_FETCH_TLS": "TLS-Verbindung fehlgeschlagen",
   "error.CERT_FETCH_TIMEOUT": "Zeitüberschreitung beim Abruf",
   "error.CERT_FETCH_NO_CERT": "Server hat kein Zertifikat gesendet",
+  "error.CERT_RENEWAL_CSR_INVALID": "Ungültige Zertifikatsanforderung für die Erneuerung",
+  "error.CERT_RENEWAL_COMMON_NAME_TOO_LONG": "Der primäre Name darf höchstens 64 Zeichen lang sein, damit er in den Common Name (CN) passt.",
   "error.CERT_RENEWAL_RECORD_INVALID": "Ungültiger Verlängerungseintrag",
   "error.CERT_INVALID_INPUT": "Ungültige Eingabe",
   "error.CERT_FAILED": "Vorgang fehlgeschlagen",

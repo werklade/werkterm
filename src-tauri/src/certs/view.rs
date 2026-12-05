@@ -2,6 +2,7 @@ use crate::ui_error::ui_code;
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 use std::{
+    collections::HashSet,
     fmt::Write as _,
     fs::OpenOptions,
     io::{self, Read},
@@ -10,6 +11,7 @@ use std::{
 };
 use x509_parser::{
     certification_request::X509CertificationRequest,
+    cri_attributes::ParsedCriAttribute,
     error::X509Error,
     pem::parse_x509_pem,
     prelude::{
@@ -303,11 +305,50 @@ fn view_pem(data: &[u8], now: i64, capture: &mut impl FnMut(&[u8])) -> Result<Ce
     view.finish()
 }
 
-fn parse_csr(data: &[u8]) -> Option<CsrView> {
+fn parse_csr_der(data: &[u8]) -> Option<X509CertificationRequest<'_>> {
     let (rest, csr) = X509CertificationRequest::from_der(data).ok()?;
+    rest.is_empty().then_some(csr)
+}
+
+pub(super) fn verified_csr_dns_names(pem: &str) -> Option<HashSet<String>> {
+    let pem = pem.trim();
+    let (header, _) = pem.split_once('\n')?;
+    let label = header
+        .trim_end_matches('\r')
+        .strip_prefix("-----BEGIN ")?
+        .strip_suffix("-----")?;
+    if !matches!(label, "CERTIFICATE REQUEST" | "NEW CERTIFICATE REQUEST")
+        || pem.lines().last()? != format!("-----END {label}-----")
+    {
+        return None;
+    }
+    let (rest, pem) = parse_x509_pem(pem.as_bytes()).ok()?;
     if !rest.is_empty() {
         return None;
     }
+    let csr = parse_csr_der(&pem.contents)?;
+    csr.verify_signature().ok()?;
+    csr.certification_request_info
+        .iter_attributes()
+        .filter_map(|attribute| match attribute.parsed_attribute() {
+            ParsedCriAttribute::ExtensionRequest(requested) => Some(&requested.extensions),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|extension| match extension.parsed_extension() {
+            ParsedExtension::SubjectAlternativeName(san) => Some(&san.general_names),
+            _ => None,
+        })
+        .flatten()
+        .map(|name| match name {
+            GeneralName::DNSName(name) => Some(name.to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn parse_csr(data: &[u8]) -> Option<CsrView> {
+    let csr = parse_csr_der(data)?;
     let subject = &csr.certification_request_info.subject;
     Some(CsrView {
         common_name: subject

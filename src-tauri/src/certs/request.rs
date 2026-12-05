@@ -189,6 +189,14 @@ fn secure_folder(folder: &Path) -> Result<(), String> {
     restrict_to_user(folder, true).map_err(restrict_error)
 }
 
+pub(super) fn normalize_names(names: &mut Vec<String>) {
+    let mut seen = HashSet::new();
+    names.retain_mut(|name| {
+        *name = name.trim().to_ascii_lowercase();
+        seen.insert(name.clone())
+    });
+}
+
 pub(super) fn validate_names(names: &[String]) -> Result<(), String> {
     if names.is_empty() || names.len() > csr::MAX_NAMES {
         return Err(invalid("sans").into());

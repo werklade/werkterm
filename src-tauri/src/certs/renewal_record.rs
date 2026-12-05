@@ -1,19 +1,20 @@
 use super::{
     FAILED,
     csr::OrgInput,
-    invalid,
+    file_error, invalid,
     request::{
         KeyChoice, RequestResult, create_request_with_names, deserialize_passphrase, local_date,
-        request_base, request_stem, reserve_folder, validate_names,
+        normalize_names, request_base, request_stem, reserve_folder, validate_names,
     },
     server::parse::validate_remote_path,
     store::read_file_with_limit,
-    view::escape_ui,
+    view::{escape_ui, verified_csr_dns_names},
     write_atomic,
 };
 use crate::ui_error::ui_code;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -24,6 +25,7 @@ use zeroize::Zeroizing;
 
 pub(super) const FILE_NAME: &str = "werkterm-renewal.json";
 const MAX_BYTES: u64 = 64 * 1024;
+const CSR_INVALID: &str = ui_code("CERT_RENEWAL_CSR_INVALID");
 const INVALID: &str = ui_code("CERT_RENEWAL_RECORD_INVALID");
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -80,12 +82,16 @@ pub struct RecordDetails {
     pub names: Vec<String>,
 }
 
+/// Record paths are not an authorization source. Later server steps must build a
+/// fresh plan using the server ID, fingerprint, and certificate path to re-derive targets.
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Record {
     pub version: u8,
     pub mode: Mode,
     pub created_at: i64,
+    // RecordDetails claims its fields from Serde's flatten buffer. Record's
+    // deny_unknown_fields rejects any fields left in that buffer.
     #[serde(flatten)]
     pub details: RecordDetails,
 }
@@ -121,14 +127,20 @@ impl Record {
             remote.previous_files.key.as_deref(),
             remote.previous_files.chain.as_deref(),
         ];
+        let now = OffsetDateTime::now_utc().unix_timestamp();
         if self.version != 1
+            || !(0..=now + 86_400).contains(&self.created_at)
+            || (details.layout == Layout::None && paths[1..].iter().any(Option::is_some))
+            || (self.mode == Mode::Local && remote.key_path.is_some())
             || !valid_text(&details.server_id)
             || !valid_text(&details.server_name)
             || !valid_fingerprint(&details.previous_fingerprint_sha256)
-            || paths
-                .into_iter()
-                .flatten()
-                .any(|path| !valid_text(path) || validate_remote_path(path).is_err())
+            || paths.into_iter().flatten().any(|path| {
+                !valid_text(path)
+                    || validate_remote_path(path).is_err()
+                    || path.contains("//")
+                    || path.split('/').any(|segment| matches!(segment, "." | ".."))
+            })
             || details.period.as_ref().is_some_and(|period| {
                 !valid_text(&period.name)
                     || !(1..=12).contains(&period.from.1)
@@ -153,13 +165,29 @@ fn serialize_record(record: &Record) -> Result<Vec<u8>, String> {
 }
 
 pub fn read_record(folder: &Path) -> Result<Option<Record>, String> {
-    let path = folder.join(FILE_NAME);
-    match fs::symlink_metadata(&path) {
-        Ok(_) => {}
+    let files = match fs::read_dir(folder) {
+        Ok(files) => files,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(INVALID.into()),
+        Err(error) => return Err(file_error(error)),
+    };
+    let mut path = None;
+    // Same budget as the store scan, so large folders cannot slow every refresh.
+    for file in files.take(super::store::MAX_FOLDER_ENTRIES) {
+        let file = file.map_err(file_error)?;
+        if file.file_name().eq_ignore_ascii_case(FILE_NAME) {
+            if path.is_some() {
+                return Err(INVALID.into());
+            }
+            path = Some(file.path());
+        }
     }
-    let bytes = read_file_with_limit(&path, MAX_BYTES, "64 KiB").map_err(|_| INVALID)?;
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    if !fs::symlink_metadata(&path).map_err(file_error)?.is_file() {
+        return Err(INVALID.into());
+    }
+    let bytes = read_file_with_limit(&path, MAX_BYTES, "64 KiB")?;
     let record: Record = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
     record.validate()?;
     Ok(Some(record))
@@ -177,6 +205,19 @@ pub fn create_server_record_folder(
     let bytes = serialize_record(record)?;
     if record.mode != Mode::Server || stem != request_stem(&record.details.names[0]) {
         return Err(INVALID.into());
+    }
+    if csr_pem.len() as u64 > MAX_BYTES {
+        return Err(CSR_INVALID.into());
+    }
+    let names = verified_csr_dns_names(csr_pem).ok_or(CSR_INVALID)?;
+    let expected: HashSet<_> = record
+        .details
+        .names
+        .iter()
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    if names != expected {
+        return Err(CSR_INVALID.into());
     }
     let base = request_base(base, project)?;
     let now = OffsetDateTime::now_utc();
@@ -213,10 +254,16 @@ pub struct LocalRenewalResult {
 }
 
 fn create_local(
-    request: LocalRenewalInput,
+    mut request: LocalRenewalInput,
     now: OffsetDateTime,
+    write_record: impl FnOnce(&Path, &[u8], bool, bool) -> Result<(), String>,
 ) -> Result<LocalRenewalResult, String> {
+    normalize_names(&mut request.names);
+    normalize_names(&mut request.renewal.names);
     validate_names(&request.names)?;
+    if request.names[0].chars().count() > 64 {
+        return Err(ui_code("CERT_RENEWAL_COMMON_NAME_TOO_LONG").into());
+    }
     if request.names != request.renewal.names {
         return Err(invalid("sans").into());
     }
@@ -239,7 +286,7 @@ fn create_local(
         local_date(now).unwrap_or_else(|| now.date()),
     )?;
     let folder = Path::new(&result.folder);
-    if let Err(error) = write_atomic(&folder.join(FILE_NAME), &bytes, false, false) {
+    if let Err(error) = write_record(&folder.join(FILE_NAME), &bytes, false, false) {
         let _ = fs::remove_file(&result.key_path);
         let _ = fs::remove_file(&result.csr_path);
         let _ = fs::remove_dir(folder);
@@ -255,7 +302,7 @@ fn create_local(
 pub async fn cert_renewal_create_local(
     request: LocalRenewalInput,
 ) -> Result<LocalRenewalResult, String> {
-    spawn_blocking(move || create_local(request, OffsetDateTime::now_utc()))
+    spawn_blocking(move || create_local(request, OffsetDateTime::now_utc(), write_atomic))
         .await
         .map_err(|_| FAILED)?
 }
@@ -289,12 +336,13 @@ mod tests {
             version: 1,
             mode: Mode::Server,
             details: serde_json::from_value(details()).unwrap(),
-            created_at: 1_796_515_200,
+            created_at: 0,
         }
     }
 
     fn local_input(base: &Path) -> Value {
-        let renewal = details();
+        let mut renewal = details();
+        renewal["remote"]["keyPath"] = Value::Null;
         json!({
             "baseDir": base,
             "names": renewal["names"],
@@ -316,7 +364,7 @@ mod tests {
         let mut expected = details();
         expected["version"] = json!(1);
         expected["mode"] = json!("server");
-        expected["createdAt"] = json!(1_796_515_200);
+        expected["createdAt"] = json!(0);
         assert_eq!(stored, expected);
     }
 
@@ -423,6 +471,7 @@ mod tests {
             .unwrap_err(),
             INVALID,
         );
+        record.details.remote.key_path = None;
         let input = serde_json::from_value(json!({
             "baseDir": missing_base,
             "names": record.details.names,
@@ -431,12 +480,15 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            create_local(input, OffsetDateTime::now_utc()).unwrap_err(),
+            create_local(input, OffsetDateTime::now_utc(), write_atomic).unwrap_err(),
             INVALID
         );
 
         fs::write(temp.path().join(FILE_NAME), bytes).unwrap();
-        assert_eq!(read_record(temp.path()).unwrap_err(), INVALID);
+        assert_eq!(
+            read_record(temp.path()).unwrap_err(),
+            super::super::file_too_large("64 KiB")
+        );
     }
 
     #[test]
@@ -489,6 +541,11 @@ mod tests {
         assert!(entry["key"].is_null());
         assert_eq!(entry["errors"], json!([]));
 
+        fs::write(folder.join("local.key"), b"key").unwrap();
+        let listed = list();
+        assert_eq!(listed["entries"][0]["key"]["file"], "local.key");
+        assert_eq!(listed["entries"][0]["renewal"]["keyOnServer"], false);
+
         fs::write(folder.join(FILE_NAME), b"{}").unwrap();
         let listed = list();
         let entry = &listed["entries"][0];
@@ -502,9 +559,13 @@ mod tests {
     #[test]
     fn local_renewal_uses_arbitrary_sans_and_wildcard_stem() {
         let temp = tempfile::tempdir().unwrap();
-        let input = serde_json::from_value(local_input(temp.path())).unwrap();
-        let now = OffsetDateTime::from_unix_timestamp(1_796_515_200).unwrap();
-        let result = create_local(input, now).unwrap();
+        let mut input = local_input(temp.path());
+        input["names"] = json!([" *.A.EXAMPLE.TEST ", "b.example.test", "*.a.example.test"]);
+        input["renewal"]["names"] =
+            json!(["*.a.example.test", " B.EXAMPLE.TEST ", "b.example.test"]);
+        let input = serde_json::from_value(input).unwrap();
+        let now = OffsetDateTime::UNIX_EPOCH;
+        let result = create_local(input, now, write_atomic).unwrap();
         let folder = Path::new(&result.request.folder);
         assert!(Path::new(&result.request.key_path).ends_with("wildcard.a.example.test.key"));
         let csr = fs::read(&result.request.csr_path).unwrap();
@@ -515,11 +576,151 @@ mod tests {
         );
         let record = read_record(folder).unwrap().unwrap();
         assert_eq!(record.mode, Mode::Local);
+        assert_eq!(json!(record.details.names), details()["names"]);
         assert_eq!(record.created_at, now.unix_timestamp());
         let wire = serde_json::to_value(&result).unwrap();
         assert_eq!(wire["names"], details()["names"]);
         assert_eq!(wire["recordFile"], folder.join(FILE_NAME).to_str().unwrap());
         assert_eq!(wire["folder"], result.request.folder);
+    }
+
+    #[test]
+    fn rejects_noncanonical_paths_and_inconsistent_record_fields() {
+        let baseline = serde_json::to_value(server_record()).unwrap();
+        for pointer in [
+            "/certificatePath",
+            "/domainFolder",
+            "/remote/keyPath",
+            "/remote/csrPath",
+            "/remote/certFolder",
+            "/remote/previousFiles/certificate",
+            "/remote/previousFiles/key",
+            "/remote/previousFiles/chain",
+        ] {
+            for path in ["/etc/./a", "/etc/../a", "/etc//a"] {
+                let mut value = baseline.clone();
+                *value.pointer_mut(pointer).unwrap() = json!(path);
+                let record: Record = serde_json::from_value(value).unwrap();
+                assert_eq!(record.validate().unwrap_err(), INVALID, "{pointer} {path}");
+            }
+        }
+        for (field, value) in [
+            ("createdAt", json!(-1)),
+            (
+                "createdAt",
+                json!(OffsetDateTime::now_utc().unix_timestamp() + 86_460),
+            ),
+            ("layout", json!("none")),
+            ("mode", json!("local")),
+        ] {
+            let mut record = baseline.clone();
+            record[field] = value;
+            let record: Record = serde_json::from_value(record).unwrap();
+            assert_eq!(record.validate().unwrap_err(), INVALID, "{field}");
+        }
+    }
+
+    #[test]
+    fn directory_record_is_invalid() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir(temp.path().join(FILE_NAME)).unwrap();
+        assert_eq!(read_record(temp.path()).unwrap_err(), INVALID);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_record_is_invalid() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("valid.json");
+        fs::write(&target, serialize_record(&server_record()).unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, temp.path().join(FILE_NAME)).unwrap();
+        assert_eq!(read_record(temp.path()).unwrap_err(), INVALID);
+    }
+
+    #[test]
+    fn rejects_bad_server_csrs_before_reserving_folder() {
+        use base64ct::{Base64, Encoding};
+        use x509_parser::pem::parse_x509_pem;
+
+        let temp = tempfile::tempdir().unwrap();
+        let record = server_record();
+        let (key, _) = super::super::keys::generate("p256", None).unwrap();
+        let make_csr = |names: &[String]| {
+            let (params, _) = super::super::csr::prepare(names, OrgInput::default()).unwrap();
+            super::super::csr::create(&key, &params).unwrap()
+        };
+        let matching = make_csr(&[
+            "B.EXAMPLE.TEST".into(),
+            "*.A.EXAMPLE.TEST".into(),
+            "b.example.test".into(),
+        ]);
+        let (_, mut tampered) = parse_x509_pem(matching.as_bytes()).unwrap();
+        *tampered.contents.last_mut().unwrap() ^= 1;
+        let tampered = format!(
+            "-----BEGIN CERTIFICATE REQUEST-----\n{}\n-----END CERTIFICATE REQUEST-----\n",
+            Base64::encode_string(&tampered.contents)
+        );
+        let create = |csr: &str| {
+            create_server_record_folder(
+                temp.path().to_str().unwrap(),
+                None,
+                "wildcard.a.example.test",
+                csr,
+                &record,
+            )
+        };
+        for csr in [
+            String::new(),
+            " ".repeat(MAX_BYTES as usize + 1),
+            format!("{matching}{matching}"),
+            format!("{matching}trailing text"),
+            make_csr(&["different.example.test".into()]),
+            tampered,
+        ] {
+            assert_eq!(create(&csr).unwrap_err(), CSR_INVALID);
+            assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+        }
+        assert!(create(&matching).unwrap().is_dir());
+    }
+
+    #[test]
+    fn local_renewal_rejects_long_primary_name_before_writing() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut input = local_input(temp.path());
+        input["names"] = json!([format!("{}.test", "a".repeat(60))]);
+        input["renewal"]["names"] = input["names"].clone();
+        let input = serde_json::from_value(input).unwrap();
+        assert_eq!(
+            create_local(input, OffsetDateTime::now_utc(), write_atomic).unwrap_err(),
+            ui_code("CERT_RENEWAL_COMMON_NAME_TOO_LONG")
+        );
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn local_renewal_removes_folder_when_record_write_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let input = serde_json::from_value(local_input(temp.path())).unwrap();
+        let mut expected = None;
+        let result = create_local(
+            input,
+            OffsetDateTime::now_utc(),
+            |path, data, private, overwrite| {
+                let folder = path.parent().unwrap();
+                assert!(folder.join("wildcard.a.example.test.key").is_file());
+                assert!(folder.join("wildcard.a.example.test.csr").is_file());
+                let result = write_atomic(
+                    &folder.join("missing").join(FILE_NAME),
+                    data,
+                    private,
+                    overwrite,
+                );
+                expected = Some(result.as_ref().unwrap_err().clone());
+                result
+            },
+        );
+        assert_eq!(result.unwrap_err(), expected.unwrap());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -529,7 +730,7 @@ mod tests {
         input["renewal"]["certificatePath"] = json!("relative/a.example.test.crt");
         let input = serde_json::from_value(input).unwrap();
         assert_eq!(
-            create_local(input, OffsetDateTime::now_utc()).unwrap_err(),
+            create_local(input, OffsetDateTime::now_utc(), write_atomic).unwrap_err(),
             INVALID
         );
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);

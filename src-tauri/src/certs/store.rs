@@ -285,7 +285,7 @@ fn file_paths(entry: &mut StoreEntry, path: &Path) -> Vec<PathBuf> {
     };
     let mut paths = Vec::new();
     let files = files
-        .filter(|file| !matches!(file, Ok(file) if file.file_name() == renewal_record::FILE_NAME));
+        .filter(|file| !matches!(file, Ok(file) if file.file_name().eq_ignore_ascii_case(renewal_record::FILE_NAME)));
     for (index, file) in files.enumerate() {
         if index == MAX_FOLDER_ENTRIES {
             entry.error(entry.folder_name.clone(), &too_many_files());
@@ -295,7 +295,14 @@ fn file_paths(entry: &mut StoreEntry, path: &Path) -> Vec<PathBuf> {
             Ok(file) => {
                 let path = file.path();
                 match fs::symlink_metadata(&path) {
-                    Ok(metadata) if metadata.is_file() => paths.push(path),
+                    Ok(metadata) if metadata.is_file() => {
+                        if let Some(renewal) = &mut entry.renewal
+                            && extension(&path) == "key"
+                        {
+                            renewal.key_on_server = false;
+                        }
+                        paths.push(path);
+                    }
                     Ok(_) => {}
                     Err(error) => entry.error(filename(&path), &file_error(error)),
                 }
@@ -419,6 +426,9 @@ fn inspect_folder(path: &Path, project: Option<&str>, now: i64) -> StoreEntry {
                 }
             }
         }
+    }
+    if let Some(renewal) = &mut entry.renewal {
+        renewal.key_on_server &= entry.key.is_none();
     }
     entry.certificate = best_certificate.map(|(_, certificate)| certificate);
     entry
@@ -998,7 +1008,7 @@ mod tests {
             "previousFingerprintSha256": "ab".repeat(32), "layout": "none",
             "remote": { "previousFiles": {} }, "names": ["example.com"]
         });
-        fs::write(folder.join(renewal_record::FILE_NAME), record.to_string()).unwrap();
+        fs::write(folder.join("WERKTERM-RENEWAL.JSON"), record.to_string()).unwrap();
 
         let entry = list(temp.path().to_str().unwrap(), LIMITS)
             .unwrap()

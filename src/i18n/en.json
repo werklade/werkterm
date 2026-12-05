@@ -2055,6 +2055,8 @@
   "error.CERT_FETCH_TLS": "TLS connection failed",
   "error.CERT_FETCH_TIMEOUT": "Fetching timed out",
   "error.CERT_FETCH_NO_CERT": "Server sent no certificate",
+  "error.CERT_RENEWAL_CSR_INVALID": "Invalid renewal certificate signing request",
+  "error.CERT_RENEWAL_COMMON_NAME_TOO_LONG": "The primary name must be at most 64 characters to fit in the Common Name (CN).",
   "error.CERT_RENEWAL_RECORD_INVALID": "Invalid renewal record",
   "error.CERT_INVALID_INPUT": "Invalid input",
   "error.CERT_FAILED": "Operation failed",
