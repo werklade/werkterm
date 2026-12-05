@@ -1588,3 +1588,257 @@ async fn chain_via_ca_file() {
         );
     }
 }
+
+fn detection_vhost(certificates: &[&str], keys: &[&str]) -> parse::VhostTls {
+    parse::VhostTls {
+        certificate_files: certificates.iter().map(|path| (*path).into()).collect(),
+        certificate_key_files: keys.iter().map(|path| (*path).into()).collect(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn infers_the_store_with_the_most_distinct_vhosts_and_both_period_formats() {
+    let tls: Vec<_> = (0..10)
+        .map(|index| {
+            let domain = format!("site{index}.example.test");
+            let cert = if index < 8 {
+                let period = if index % 2 == 0 {
+                    "01.2026-02.2027"
+                } else {
+                    "2026.01-2027.02"
+                };
+                format!("/srv/a.example.test-store/./certs/{domain}/{period}/leaf.crt")
+            } else {
+                format!("/flat/{domain}-2026.01-2027.02/leaf.crt")
+            };
+            let key = format!("/keys/{domain}/2026.01-2027.02/leaf.key");
+            detection_vhost(&[&cert, &cert], &[&key])
+        })
+        .collect();
+    let result = serde_json::to_value(discovery::infer_store(&tls)).unwrap();
+    assert_eq!(
+        result,
+        json!({
+            "layout": "nested", "schemeFolder": "/srv/a.example.test-store/certs",
+            "keyFolder": "/keys", "matched": 8, "total": 10, "reason": null,
+        })
+    );
+}
+
+#[test]
+fn detection_ties_prefer_nested_then_the_smallest_root() {
+    let flat = "/a/a.example.test-2026.01-2027.01/leaf.crt";
+    let tls = [
+        detection_vhost(
+            &[flat, flat],
+            &["/a/a.example.test/2026.01-2027.01/leaf.key"],
+        ),
+        detection_vhost(&["/z/b.example.test/2026.01-2027.01/leaf.crt"], &[]),
+        detection_vhost(
+            &["/b/c.example.test/2026.01-2027.01/leaf.crt"],
+            &[
+                "/z/c.example.test/2026.01-2027.01/leaf.key",
+                "/z/c.example.test/2026.01-2027.01/duplicate.key",
+                "/b/c.example.test/2026.01-2027.01/leaf.key",
+            ],
+        ),
+    ];
+    let result = serde_json::to_value(discovery::infer_store(&tls)).unwrap();
+    assert_eq!(result["layout"], "nested");
+    assert_eq!(result["schemeFolder"], "/b");
+    assert_eq!(result["keyFolder"], "/b");
+    assert_eq!(result["matched"], 1);
+    let result = serde_json::to_value(discovery::infer_store(&tls[..1])).unwrap();
+    assert_eq!(result["layout"], "flat");
+    assert_eq!(result["schemeFolder"], "/a");
+    assert_eq!(result["keyFolder"], Value::Null);
+}
+
+fn detection_remote() -> FakeRemote {
+    FakeRemote {
+        dump: "VirtualHost configuration:\nServerRoot: \"/etc/apache2\"\n".into(),
+        ..Default::default()
+    }
+}
+
+fn add_detection_vhost(remote: &mut FakeRemote, index: usize, directives: &str, protected: bool) {
+    let domain = format!("site{index}.example.test");
+    let file = format!("/sites/{domain}.conf");
+    let vhosts = format!("192.0.2.1:443 {domain} ({file}:1)\n");
+    let position = remote.dump.find("ServerRoot:").unwrap();
+    remote.dump.insert_str(position, &vhosts);
+    remote.file(
+        file,
+        format!("<VirtualHost *:443>\n{directives}\n</VirtualHost>\n"),
+        protected,
+    );
+}
+
+const NESTED_DIRECTIVES: &str = "SSLCertificateFile /ssl.crt/a.example.test/01.2026-02.2027/leaf.crt\nSSLCertificateKeyFile /ssl.key/a.example.test/01.2026-02.2027/leaf.key";
+
+async fn detect(remote: &mut FakeRemote, sudo: bool) -> Value {
+    let config = ServerConfig { sudo, ..config() };
+    let mut status = if sudo {
+        SudoStatus::NotNeeded
+    } else {
+        SudoStatus::Off
+    };
+    let password: &PasswordSource<'_> = &|| Box::pin(async { Ok(None) });
+    let suggestion = discovery::detect_store(remote, &config, password, &mut status)
+        .await
+        .unwrap();
+    assert!(
+        remote
+            .reads
+            .iter()
+            .all(|(path, _)| !path.ends_with(".crt") && !path.ends_with(".key"))
+    );
+    serde_json::to_value(suggestion).unwrap()
+}
+
+#[tokio::test]
+async fn detection_probes_only_the_nested_csr_sibling_and_accepts_denied() {
+    let mut remote = detection_remote();
+    add_detection_vhost(&mut remote, 0, NESTED_DIRECTIVES, false);
+    assert_eq!(detect(&mut remote, false).await["csrFolder"], Value::Null);
+    for protected in [false, true] {
+        remote
+            .directories
+            .insert("/ssl.csr".into(), (vec![], protected));
+        assert_eq!(
+            detect(&mut remote, false).await,
+            json!({
+                "status": "ok", "sudoStatus": "off", "layout": "nested", "matched": 1, "total": 1,
+                "schemeFolder": "/ssl.crt", "keyFolder": "/ssl.key", "csrFolder": "/ssl.csr", "reason": null, "warnings": [],
+            })
+        );
+    }
+    assert_eq!(remote.listings, vec![("/ssl.csr".into(), false); 3]);
+    assert_eq!(
+        remote.reads,
+        vec![("/sites/site0.example.test.conf".into(), false); 3]
+    );
+}
+
+#[tokio::test]
+async fn detection_reuses_elevated_dump_config_and_listing() {
+    let mut remote = detection_remote();
+    remote.protected_dump = true;
+    remote.nopasswd = true;
+    add_detection_vhost(&mut remote, 0, NESTED_DIRECTIVES, true);
+    remote.directories.insert("/ssl.csr".into(), (vec![], true));
+    let result = detect(&mut remote, true).await;
+    assert_eq!(result["status"], "ok");
+    assert_eq!(result["sudoStatus"], "nopasswd");
+    assert_eq!(result["csrFolder"], "/ssl.csr");
+    assert_eq!(
+        remote.reads,
+        [
+            ("/sites/site0.example.test.conf".into(), false),
+            ("/sites/site0.example.test.conf".into(), true)
+        ]
+    );
+    assert_eq!(
+        remote.listings,
+        [("/ssl.csr".into(), false), ("/ssl.csr".into(), true)]
+    );
+}
+
+#[tokio::test]
+async fn detection_ignores_relative_and_variable_paths_and_reports_denied_config() {
+    let mut remote = detection_remote();
+    add_detection_vhost(&mut remote, 0, NESTED_DIRECTIVES, true);
+    add_detection_vhost(&mut remote, 1, "SSLEngine on", false);
+    let result = detect(&mut remote, false).await;
+    assert_eq!(result["layout"], "none");
+    assert_eq!(result["reason"], "noTlsVhosts");
+    assert_eq!(result["warnings"], json!(["SERVER_CERTS_FILE_DENIED"]));
+
+    add_detection_vhost(
+        &mut remote,
+        2,
+        "SSLCertificateFile certs/a.example.test/2026.01-2027.01/leaf.crt\nSSLCertificateFile /${VAR}/a.example.test/2026.01-2027.01/leaf.crt",
+        false,
+    );
+    let result = detect(&mut remote, false).await;
+    assert_eq!(result["layout"], "none");
+    assert_eq!(result["reason"], "noPattern");
+    assert_eq!(result["total"], 1);
+    assert!(remote.listings.is_empty());
+}
+
+#[tokio::test]
+async fn detection_counts_csr_probes_against_the_config_read_limit() {
+    let mut remote = detection_remote();
+    add_detection_vhost(&mut remote, 0, NESTED_DIRECTIVES, false);
+    for index in 1..500 {
+        add_detection_vhost(&mut remote, index, "", false);
+    }
+    remote
+        .directories
+        .insert("/ssl.csr".into(), (vec![], false));
+    let result = detect(&mut remote, false).await;
+    assert_eq!(result["layout"], "nested");
+    assert_eq!(result["csrFolder"], Value::Null);
+    assert_eq!(result["warnings"], json!(["SERVER_CERTS_READ_LIMIT"]));
+    assert_eq!(remote.reads.len(), 500);
+    assert!(remote.listings.is_empty());
+}
+
+#[tokio::test]
+async fn detection_checks_csr_candidates_in_order() {
+    let mut remote = detection_remote();
+    add_detection_vhost(
+        &mut remote,
+        0,
+        &NESTED_DIRECTIVES.replace("ssl.crt", "certs"),
+        false,
+    );
+    remote.directories.insert("/csrs".into(), (vec![], false));
+    assert_eq!(detect(&mut remote, false).await["csrFolder"], "/csrs");
+    assert_eq!(
+        remote.listings,
+        [("/csr".into(), false), ("/csrs".into(), false)]
+    );
+}
+
+#[test]
+fn detection_cancellation_matches_the_run_and_leaves_the_slot_connected() {
+    let manager = ServerCertsManager::default();
+    let id = "test-1";
+    let slot = manager.slot(id);
+    let cancel = manager.start_detection(id, 1).unwrap();
+    let other = manager.start_detection(id, 2).unwrap();
+
+    manager.cancel_detection(id, 3);
+    assert!(!*cancel.borrow());
+    assert!(!*other.borrow());
+    assert!(!*slot.cancel.borrow());
+
+    manager.cancel_detection(id, 1);
+    assert!(*cancel.borrow());
+    assert!(!*other.borrow());
+    assert!(!*slot.cancel.borrow());
+    assert!(Arc::ptr_eq(&slot, &manager.slot(id)));
+
+    // A cancel that arrives before its run registers stops that run from starting.
+    let early = manager.start_detection(id, 3).unwrap_err();
+    assert!(early.contains("SERVER_CERTS_CANCELLED"));
+    assert!(manager.start_detection(id, 3).is_ok());
+}
+
+#[test]
+fn detection_rejects_filesystem_root_as_a_store() {
+    for path in [
+        "/a.example.test/2026.01-2027.01/cert.pem",
+        "/a.example.test-2026.01-2027.01/cert.pem",
+    ] {
+        let tls = [detection_vhost(&[path], &[])];
+        let result = serde_json::to_value(discovery::infer_store(&tls)).unwrap();
+        assert_eq!(result["layout"], "none");
+        assert_eq!(result["schemeFolder"], Value::Null);
+        assert_eq!(result["matched"], 0);
+        assert_eq!(result["reason"], "noPattern");
+    }
+}

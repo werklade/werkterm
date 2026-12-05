@@ -744,7 +744,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       onSnapshot={scan => updateServerSnapshot(connection.id, scan ? {
         key, scan,
       } : null)} onEdit={() => setServerDialog({ id: connection.id })} />)}
-    {serverDialog && <ServerConnections connections={serverConnections} sessions={sessions} initialId={serverDialog.id}
+    {serverDialog && <ServerConnections connections={serverConnections} sessions={sessions} initialId={serverDialog.id} promptChannel={npmPromptChannel}
       onUpsert={connection => onServerChange(current => current.some(item => item.id === connection.id)
         ? current.map(item => item.id === connection.id ? connection : item) : [...current, connection])}
       onDelete={id => {

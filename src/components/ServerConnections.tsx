@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { useT, type TextKey } from "../i18n";
-import { newConnectionId } from "../lib/npm";
+import { newConnectionId, type NpmPromptChannel } from "../lib/npm";
 import {
-  defaultServerWarnDays, serverDeletePassword, serverDisconnect, serverErrorText, serverHasPassword, serverSetPassword,
-  validServerFolder, validServerName, validServerPassword, validServerWarnDays, type ServerConnection,
+  cancelServerDetect, defaultServerWarnDays, detectServerStore, serverDeletePassword, serverDisconnect, serverErrorText, serverHasPassword, serverSetPassword, sudoStatusText,
+  validServerFolder, validServerName, validServerPassword, validServerWarnDays, type ServerConnection, type StoreSuggestion,
 } from "../lib/servers";
 import type { SavedSession } from "../lib/sessions";
 import { sessionRoute } from "../lib/tunnels";
@@ -17,10 +17,53 @@ const nestedFolders = {
 } as const;
 const nestedFolderFields = ["schemeFolder", "keyFolder", "csrFolder"] as const;
 
-function ServerConnectionEditor({ connection, sessions, busy, onSave, onDeletePassword, onCancel }: {
+function StoreProposal({ suggestion, detecting, onApply, onDiscard }: {
+  suggestion: StoreSuggestion | null;
+  detecting: boolean;
+  onApply(): void;
+  onDiscard(): void;
+}) {
+  const t = useT();
+  const sudoProblem = suggestion && ["passwordMissing", "wrongPassword", "denied", "failed"].includes(suggestion.sudoStatus);
+  const layout = suggestion?.layout;
+  const detected = suggestion?.status === "ok" && (layout === "nested" || layout === "flat") && suggestion.schemeFolder;
+  const notice = sudoProblem || suggestion?.warnings.length ? "cert-notice-warn" : "cert-notice-info";
+  let summary = "";
+  if (detecting) summary = t("server.detect.running");
+  else if (suggestion?.status === "apacheNotFound") summary = t("server.apache.missing");
+  else if (suggestion?.status === "dumpUnavailable") summary = serverErrorText("SERVER_CERTS_DUMP_UNAVAILABLE");
+  else if (suggestion?.reason) summary = t(`server.detect.${suggestion.reason}`);
+  else if (detected) {
+    const { matched, total } = suggestion;
+    summary = t("server.detect.summary", { layout: t(`server.detect.${layout}`), matched, total });
+  }
+
+  return <div className={suggestion ? `cert-section cert-notice ${notice}` : undefined}>
+    <div role="status" aria-live="polite" className={detecting ? "cert-hint cert-muted" : undefined}>{summary}</div>
+    {suggestion && <>
+      <div>
+        {detected && <>
+          <p>{t("server.detect.certPath", { path: detected })}</p>
+          <p>{suggestion.keyFolder ? t("server.detect.keyPath", { path: suggestion.keyFolder })
+            : t(suggestion.layout === "flat" ? "server.detect.sharedKeys" : "server.detect.noKeys")}</p>
+          <p>{suggestion.csrFolder ? t("server.detect.csrPath", { path: suggestion.csrFolder }) : t("server.detect.noCsr")}</p>
+        </>}
+        {sudoProblem && <p>{sudoStatusText(suggestion.sudoStatus)}</p>}
+        {suggestion.warnings.filter(code => code !== "SERVER_CERTS_DUMP_UNAVAILABLE").map(code => <p key={code}>{serverErrorText(code)}</p>)}
+      </div>
+      <div className="cert-row">
+        {detected && <button type="button" onClick={onApply}>{t("server.detect.apply")}</button>}
+        <button type="button" onClick={onDiscard}>{t("server.detect.discard")}</button>
+      </div>
+    </>}
+  </div>;
+}
+
+function ServerConnectionEditor({ connection, sessions, busy: saving, promptChannel, onSave, onDeletePassword, onCancel }: {
   connection: ServerConnection;
   sessions: SavedSession[];
   busy: boolean;
+  promptChannel: NpmPromptChannel;
   onSave(connection: ServerConnection, password: string): Promise<boolean>;
   onDeletePassword(id: string): Promise<boolean>;
   onCancel(): void;
@@ -37,6 +80,11 @@ function ServerConnectionEditor({ connection, sessions, busy, onSave, onDeletePa
   const [passwordStatus, setPasswordStatus] = useState<{ sessionId: string; stored: boolean } | null>(null);
   const [lookupError, setLookupError] = useState<unknown>(null);
   const password = useRef<HTMLInputElement>(null);
+  const [detecting, setDetecting] = useState(false);
+  const [suggestion, setSuggestion] = useState<StoreSuggestion | null>(null);
+  const [detectError, setDetectError] = useState("");
+  const detection = useRef<number | null>(null);
+  const busy = saving || detecting;
   const patch = (change: Partial<ServerConnection>) => setDraft(value => ({ ...value, ...change }));
   const sshSessions = sessions.filter(session => session.kind === "ssh");
   const { id, sessionId, sudo, keyFolder, csrFolder, warnDays = defaultServerWarnDays } = draft;
@@ -66,6 +114,38 @@ function ServerConnectionEditor({ connection, sessions, busy, onSave, onDeletePa
     return () => { current = false; };
   }, [id, sessionId, sudo, hasSession]);
 
+  useEffect(() => () => {
+    const run = detection.current;
+    if (run === null) return;
+    detection.current = null;
+    void cancelServerDetect(id, run).catch(() => {});
+  }, [id]);
+
+  const clearDetection = () => {
+    setSuggestion(null);
+    setDetectError("");
+  };
+  const detect = async () => {
+    if (!hasSession || busy || detection.current !== null) return;
+    const token = crypto.getRandomValues(new Uint32Array(1))[0];
+    detection.current = token;
+    clearDetection();
+    setDetecting(true);
+    try {
+      const result = await detectServerStore({
+        id, name: draft.name.trim().slice(0, 200) || id, sessionId, sudo, warnDays: defaultServerWarnDays,
+      }, promptChannel(), token);
+      if (detection.current === token) setSuggestion(result);
+    } catch (reason) {
+      if (detection.current === token) setDetectError(serverErrorText(reason));
+    } finally {
+      if (detection.current === token) {
+        detection.current = null;
+        setDetecting(false);
+      }
+    }
+  };
+
   return <form className="cert-section" noValidate onSubmit={event => {
     event.preventDefault();
     setSubmitted(true);
@@ -87,6 +167,7 @@ function ServerConnectionEditor({ connection, sessions, busy, onSave, onDeletePa
     <label className="cert-input">{t("tunnel.field.session")}
       <select value={hasSession ? sessionId : ""} disabled={busy} onChange={event => {
         if (password.current) password.current.value = "";
+        clearDetection();
         patch({ sessionId: event.target.value });
       }}>
         <option value="">{t("tunnel.field.sessionPick")}</option>
@@ -94,7 +175,7 @@ function ServerConnectionEditor({ connection, sessions, busy, onSave, onDeletePa
       </select>
     </label>
     <label className="cert-check"><input type="checkbox" checked={sudo} disabled={busy}
-      onChange={event => patch({ sudo: event.target.checked })} />{t("server.sudo.use")}</label>
+      onChange={event => { clearDetection(); patch({ sudo: event.target.checked }); }} />{t("server.sudo.use")}</label>
     {sudo && <div className="cert-section">
       {hasSession && (lookupError !== null
         ? <p className="cert-notice cert-notice-bad" role="alert">{serverErrorText(lookupError)}</p>
@@ -111,20 +192,34 @@ function ServerConnectionEditor({ connection, sessions, busy, onSave, onDeletePa
         void onDeletePassword(id).then(deleted => { if (deleted) setPasswordStatus({ sessionId, stored: false }); });
       }}>{t("server.password.delete")}</button></div>
     </div>}
-    <label className="cert-input">{t("server.store.select")}
-      <select value={store} disabled={busy} onChange={event => {
-        const next = event.target.value as typeof store;
-        setStore(next);
-        if (next === "nested") {
-          setCertFolder(certFolder || nestedFolders.schemeFolder);
-          patch({ keyFolder: keyFolder || nestedFolders.keyFolder, csrFolder: csrFolder || nestedFolders.csrFolder });
-        }
-      }}>
-        <option value="none">{t("server.store.none")}</option>
-        <option value="flat">{t("server.store.flat")}</option>
-        <option value="nested">{t("server.store.nested")}</option>
-      </select>
-    </label>
+    <div className="cert-row">
+      <label className="cert-input">{t("server.store.select")}
+        <select value={store} disabled={busy} onChange={event => {
+          const next = event.target.value as typeof store;
+          setStore(next);
+          if (next === "nested") {
+            setCertFolder(certFolder || nestedFolders.schemeFolder);
+            patch({ keyFolder: keyFolder || nestedFolders.keyFolder, csrFolder: csrFolder || nestedFolders.csrFolder });
+          }
+        }}>
+          <option value="none">{t("server.store.none")}</option>
+          <option value="flat">{t("server.store.flat")}</option>
+          <option value="nested">{t("server.store.nested")}</option>
+        </select>
+      </label>
+      <button type="button" disabled={busy || !hasSession} onClick={() => void detect()}>{t("server.detect.start")}</button>
+    </div>
+    {detectError && <p className="cert-notice cert-notice-bad" role="alert">{detectError}</p>}
+    <StoreProposal suggestion={suggestion} detecting={detecting} onDiscard={clearDetection} onApply={() => {
+      if (!suggestion || suggestion.layout === "none" || !suggestion.schemeFolder) return;
+      setStore(suggestion.layout);
+      setCertFolder(suggestion.layout === "nested" ? suggestion.schemeFolder : "");
+      setFlatFolder(suggestion.layout === "flat" ? suggestion.schemeFolder : "");
+      patch(suggestion.layout === "nested"
+        ? { keyFolder: suggestion.keyFolder ?? keyFolder, csrFolder: suggestion.csrFolder ?? csrFolder }
+        : { keyFolder: undefined, csrFolder: undefined });
+      clearDetection();
+    }} />
     {store === "flat" && <>
       <label className="cert-input">{t("server.schemeFolder")}
         <input value={flatFolder} placeholder={t("server.schemeFolder.placeholder")} aria-describedby="server-scheme-folder-hint"
@@ -150,16 +245,17 @@ function ServerConnectionEditor({ connection, sessions, busy, onSave, onDeletePa
     </label>
     {submitted && validation && <p className="cert-notice cert-notice-bad" role="alert">{t(validation)}</p>}
     <div className="dialog-actions">
-      <button type="button" disabled={busy} onClick={onCancel}>{t("common.cancel")}</button>
+      <button type="button" disabled={saving} onClick={onCancel}>{t("common.cancel")}</button>
       <button type="submit" className="cert-primary" disabled={busy}>{t("common.save")}</button>
     </div>
   </form>;
 }
 
-export function ServerConnections({ connections, sessions, initialId, onUpsert, onDelete, onSaved, onClose }: {
+export function ServerConnections({ connections, sessions, initialId, promptChannel, onUpsert, onDelete, onSaved, onClose }: {
   connections: ServerConnection[];
   sessions: SavedSession[];
   initialId: string | null;
+  promptChannel: NpmPromptChannel;
   onUpsert(connection: ServerConnection): void;
   onDelete(id: string): void;
   onSaved(id: string): void;
@@ -207,7 +303,7 @@ export function ServerConnections({ connections, sessions, initialId, onUpsert, 
     onCancel={event => { event.preventDefault(); event.stopPropagation(); cancel(); }}>
     <div className="cert-section">
       <h2 id="server-dialog-title">{t("server.connections.open")}</h2>
-      {editing ? <ServerConnectionEditor key={editing.id} connection={editing} sessions={sessions} busy={busy} onSave={save} onCancel={cancel}
+      {editing ? <ServerConnectionEditor key={editing.id} connection={editing} sessions={sessions} busy={busy} promptChannel={promptChannel} onSave={save} onCancel={cancel}
         onDeletePassword={id => perform(async () => {
           await serverDeletePassword(id);
           onSaved(id);

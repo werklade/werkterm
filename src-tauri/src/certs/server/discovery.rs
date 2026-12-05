@@ -2,8 +2,9 @@ use super::{
     ServerConfig, StoreLayout, error,
     exec::{ExecOutput, MAX_BYTES, PasswordSource},
     parse::{
-        SchemeDir, SchemePeriodRange, VhostRef, VhostTls, parse_period, parse_scheme_dir,
-        parse_vhost_block, parse_vhosts_dump, valid_remote_path_text, validate_remote_path,
+        SchemeDir, SchemePeriodRange, VhostDump, VhostRef, VhostTls, parse_period,
+        parse_scheme_dir, parse_vhost_block, parse_vhosts_dump, valid_remote_path_text,
+        validate_remote_path,
     },
 };
 use crate::{
@@ -17,6 +18,7 @@ use crate::{
 use der::Document;
 use serde::Serialize;
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     net::IpAddr,
 };
@@ -944,6 +946,123 @@ fn has_vhosts(output: &ExecOutput) -> bool {
         .any(|line| line.trim() == "VirtualHost configuration:")
 }
 
+impl<'a, R: Remote> Discovery<'a, R> {
+    fn new(
+        remote: &'a mut R,
+        get_password: &'a PasswordSource<'a>,
+        sudo_status: &'a mut SudoStatus,
+    ) -> Self {
+        Self {
+            remote,
+            sudo_status,
+            get_password,
+            sftp_failed: false,
+            file_reads: 0,
+            hit_read_limit: false,
+            certs: HashMap::new(),
+            keys: HashMap::new(),
+            embedded_keys: HashMap::new(),
+        }
+    }
+
+    async fn apache_dump(&mut self) -> Result<(ScanStatus, VhostDump, Vec<&'static str>), String> {
+        let mut output = self.remote.exec(DUMP).await?;
+        if !self.sudo_status.blocks_elevation() && output.exit != Some(127) && !has_vhosts(&output)
+        {
+            match self.remote.elevated_dump(DUMP, self.get_password).await {
+                Ok((status, elevated)) => {
+                    self.record_sudo(status);
+                    output = elevated;
+                }
+                Err(status) => self.record_sudo(status),
+            }
+        }
+        let apache_found = output.exit != Some(127);
+        let status = if !apache_found {
+            ScanStatus::ApacheNotFound
+        } else if !has_vhosts(&output) {
+            ScanStatus::DumpUnavailable
+        } else {
+            ScanStatus::Ok
+        };
+        let mut warnings = Vec::new();
+        if matches!(status, ScanStatus::DumpUnavailable) {
+            warnings.push("SERVER_CERTS_DUMP_UNAVAILABLE");
+        }
+        if apache_found && output.exit.is_some_and(|code| code != 0) {
+            warnings.push("SERVER_CERTS_DUMP_FAILED");
+        }
+        let dump = if apache_found {
+            parse_vhosts_dump(&String::from_utf8_lossy(&output.stdout))
+                .map_err(|e| error(e.code()))?
+        } else {
+            Default::default()
+        };
+        Ok((status, dump, warnings))
+    }
+
+    async fn vhost_blocks(
+        &mut self,
+        references: Vec<VhostRef>,
+        server_root: Option<&str>,
+    ) -> Vec<ScannedVhost> {
+        let mut groups = Vec::<Vec<usize>>::new();
+        let mut config_indices = HashMap::new();
+        let mut vhosts: Vec<_> = references
+            .into_iter()
+            .enumerate()
+            .map(|(index, reference)| {
+                let group = *config_indices
+                    .entry(reference.file.clone())
+                    .or_insert_with(|| {
+                        groups.push(Vec::new());
+                        groups.len() - 1
+                    });
+                groups[group].push(index);
+                ScannedVhost {
+                    reference,
+                    tls: VhostTls::default(),
+                    certificates: Vec::new(),
+                    certificate_error: None,
+                    chain: ChainStatus::Missing,
+                    key: KeyStatus::Missing,
+                    keys: Vec::new(),
+                    san_covers_name: false,
+                    expiry_state: None,
+                    warnings: Vec::new(),
+                }
+            })
+            .collect();
+        for indices in groups {
+            let path = &vhosts[indices[0]].reference.file;
+            let bytes = self.file(path).await;
+            for index in indices {
+                tokio::task::yield_now().await;
+                let vhost = &mut vhosts[index];
+                match &bytes {
+                    Ok(bytes) => match parse_vhost_block(
+                        &String::from_utf8_lossy(bytes),
+                        vhost.reference.line,
+                        server_root,
+                    ) {
+                        Ok(tls) => vhost.tls = tls,
+                        Err(error) => vhost.warnings.push(error.code()),
+                    },
+                    Err(error) => {
+                        vhost.warnings.push(error.code());
+                        vhost.certificate_error = Some(error.code());
+                        vhost.chain = ChainStatus::Unreadable;
+                        vhost.key = KeyStatus::NotReadable {
+                            sudo_needed: *error == ReadError::Denied,
+                        };
+                    }
+                }
+            }
+        }
+        vhosts
+    }
+}
+
 pub(super) async fn discover<'a>(
     remote: &'a mut impl Remote,
     config: &ServerConfig,
@@ -951,106 +1070,16 @@ pub(super) async fn discover<'a>(
     get_password: &'a PasswordSource<'a>,
     sudo_status: &'a mut SudoStatus,
 ) -> Result<ServerScan, String> {
-    let mut discovery = Discovery {
-        remote,
-        sudo_status,
-        get_password,
-        sftp_failed: false,
-        file_reads: 0,
-        hit_read_limit: false,
-        certs: HashMap::new(),
-        keys: HashMap::new(),
-        embedded_keys: HashMap::new(),
-    };
-    let mut output = discovery.remote.exec(DUMP).await?;
-    if !discovery.sudo_status.blocks_elevation() && output.exit != Some(127) && !has_vhosts(&output)
-    {
-        match discovery
-            .remote
-            .elevated_dump(DUMP, discovery.get_password)
-            .await
-        {
-            Ok((status, elevated)) => {
-                discovery.record_sudo(status);
-                output = elevated;
-            }
-            Err(status) => discovery.record_sudo(status),
-        }
-    }
-    let apache_found = output.exit != Some(127);
-    let status = if !apache_found {
-        ScanStatus::ApacheNotFound
-    } else if !has_vhosts(&output) {
-        ScanStatus::DumpUnavailable
-    } else {
-        ScanStatus::Ok
-    };
-    let mut warnings = Vec::new();
-    if matches!(status, ScanStatus::DumpUnavailable) {
-        warnings.push("SERVER_CERTS_DUMP_UNAVAILABLE");
-    }
-    if apache_found && output.exit.is_some_and(|code| code != 0) {
-        warnings.push("SERVER_CERTS_DUMP_FAILED");
-    }
-    let dump = if apache_found {
-        parse_vhosts_dump(&String::from_utf8_lossy(&output.stdout)).map_err(|e| error(e.code()))?
-    } else {
-        Default::default()
-    };
-    let mut groups = Vec::<Vec<usize>>::new();
-    let mut config_indices = HashMap::new();
-    let mut vhosts: Vec<_> = dump
-        .vhosts
-        .into_iter()
-        .enumerate()
-        .map(|(index, reference)| {
-            let group = *config_indices
-                .entry(reference.file.clone())
-                .or_insert_with(|| {
-                    groups.push(Vec::new());
-                    groups.len() - 1
-                });
-            groups[group].push(index);
-            ScannedVhost {
-                reference,
-                tls: VhostTls::default(),
-                certificates: Vec::new(),
-                certificate_error: None,
-                chain: ChainStatus::Missing,
-                key: KeyStatus::Missing,
-                keys: Vec::new(),
-                san_covers_name: false,
-                expiry_state: None,
-                warnings: Vec::new(),
-            }
-        })
-        .collect();
-    for indices in groups {
-        let path = &vhosts[indices[0]].reference.file;
-        let bytes = discovery.file(path).await;
-        for index in indices {
-            tokio::task::yield_now().await;
-            let vhost = &mut vhosts[index];
-            match &bytes {
-                Ok(bytes) => match parse_vhost_block(
-                    &String::from_utf8_lossy(bytes),
-                    vhost.reference.line,
-                    dump.server_root.as_deref().unwrap_or_default(),
-                ) {
-                    Ok(tls) => vhost.tls = tls,
-                    Err(error) => vhost.warnings.push(error.code()),
-                },
-                Err(error) => {
-                    vhost.warnings.push(error.code());
-                    vhost.certificate_error = Some(error.code());
-                    vhost.chain = ChainStatus::Unreadable;
-                    vhost.key = KeyStatus::NotReadable {
-                        sudo_needed: *error == ReadError::Denied,
-                    };
-                }
-            }
-        }
-    }
+    let mut discovery = Discovery::new(remote, get_password, sudo_status);
+    let (status, dump, mut warnings) = discovery.apache_dump().await?;
+    let apache_found = !matches!(status, ScanStatus::ApacheNotFound);
+    // The scan resolves relative directives against Apache's ServerRoot.
+    let mut vhosts = discovery
+        .vhost_blocks(
+            dump.vhosts,
+            Some(dump.server_root.as_deref().unwrap_or_default()),
+        )
+        .await;
     for vhost in &mut vhosts {
         tokio::task::yield_now().await;
         if vhost.certificate_error.is_none() {
@@ -1089,5 +1118,199 @@ pub(super) async fn discover<'a>(
         domains,
         warnings,
         skipped: dump.skipped,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreSuggestion {
+    status: ScanStatus,
+    sudo_status: SudoStatus,
+    #[serde(flatten)]
+    inference: Inference,
+    csr_folder: Option<String>,
+    warnings: Vec<&'static str>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum SuggestedLayout {
+    Nested,
+    Flat,
+    None,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum NoStoreReason {
+    NoTlsVhosts,
+    NoPattern,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Inference {
+    layout: SuggestedLayout,
+    scheme_folder: Option<String>,
+    key_folder: Option<String>,
+    matched: usize,
+    total: usize,
+    reason: Option<NoStoreReason>,
+}
+
+fn parent_and_name(path: &str) -> Option<(&str, &str)> {
+    let (parent, name) = path.rsplit_once('/')?;
+    Some((if parent.is_empty() { "/" } else { parent }, name))
+}
+
+fn store_candidate(path: &str) -> Option<(SuggestedLayout, String)> {
+    validate_remote_path(path).ok()?;
+    if path.contains("${") {
+        return None;
+    }
+    let path = normalize_absolute_path(path);
+    let (folder, _) = parent_and_name(&path)?;
+    let (parent, name) = parent_and_name(folder)?;
+    let (layout, root) = if parse_period(name).is_some() && parent != "/" {
+        (SuggestedLayout::Nested, parent_and_name(parent)?.0)
+    } else if parse_scheme_dir(name).is_some() {
+        (SuggestedLayout::Flat, parent)
+    } else {
+        return None;
+    };
+    if root == "/" {
+        return None;
+    }
+    Some((layout, validate_remote_path(root).ok()?.to_owned()))
+}
+
+pub(super) fn infer_store(tls: &[VhostTls]) -> Inference {
+    let mut total = 0;
+    let mut votes: HashMap<_, Vec<_>> = HashMap::new();
+    for vhost in tls
+        .iter()
+        .filter(|vhost| !vhost.certificate_files.is_empty())
+    {
+        total += 1;
+        let candidates: HashSet<_> = vhost
+            .certificate_files
+            .iter()
+            .filter_map(|path| store_candidate(path))
+            .collect();
+        for candidate in candidates {
+            votes.entry(candidate).or_default().push(vhost);
+        }
+    }
+    let Some(((layout, root), vhosts)) = votes
+        .into_iter()
+        .min_by(|(a, av), (b, bv)| (Reverse(av.len()), a).cmp(&(Reverse(bv.len()), b)))
+    else {
+        return Inference {
+            layout: SuggestedLayout::None,
+            scheme_folder: None,
+            key_folder: None,
+            matched: 0,
+            total,
+            reason: Some(if total == 0 {
+                NoStoreReason::NoTlsVhosts
+            } else {
+                NoStoreReason::NoPattern
+            }),
+        };
+    };
+    let key_folder = if layout == SuggestedLayout::Nested {
+        let mut keys = HashMap::new();
+        for vhost in &vhosts {
+            let roots: HashSet<_> = vhost
+                .certificate_key_files
+                .iter()
+                .filter_map(|path| match store_candidate(path) {
+                    Some((SuggestedLayout::Nested, root)) => Some(root),
+                    _ => None,
+                })
+                .collect();
+            for root in roots {
+                *keys.entry(root).or_insert(0) += 1;
+            }
+        }
+        keys.into_iter()
+            .min_by(|(a, av), (b, bv)| (Reverse(av), a).cmp(&(Reverse(bv), b)))
+            .map(|(root, _)| root)
+    } else {
+        None
+    };
+    Inference {
+        layout,
+        scheme_folder: Some(root),
+        key_folder,
+        matched: vhosts.len(),
+        total,
+        reason: None,
+    }
+}
+
+fn csr_candidates(root: &str) -> impl Iterator<Item = String> {
+    let (parent, name) = parent_and_name(root).expect("absolute store root");
+    let patterns: &[_] = if name.contains("crt") {
+        &["crt"]
+    } else {
+        &["certs", "cert"]
+    };
+    let mut seen = HashSet::new();
+    patterns.iter().filter_map(move |pattern| {
+        let candidate = child_path(parent, &name.replace(pattern, "csr"));
+        (candidate != root
+            && validate_remote_path(&candidate).is_ok()
+            && seen.insert(candidate.clone()))
+        .then_some(candidate)
+    })
+}
+
+pub(super) async fn detect_store<'a>(
+    remote: &'a mut impl Remote,
+    _config: &ServerConfig,
+    get_password: &'a PasswordSource<'a>,
+    sudo_status: &'a mut SudoStatus,
+) -> Result<StoreSuggestion, String> {
+    let mut discovery = Discovery::new(remote, get_password, sudo_status);
+    let (status, dump, mut warnings) = discovery.apache_dump().await?;
+    let mut tls = Vec::new();
+    if matches!(status, ScanStatus::Ok) {
+        // Evaluate absolute directives as written, without assuming a root for relative paths.
+        for vhost in discovery.vhost_blocks(dump.vhosts, None).await {
+            for code in vhost.warnings {
+                warn_once(&mut warnings, code);
+            }
+            tls.push(vhost.tls);
+        }
+    }
+    let mut inference = infer_store(&tls);
+    if !matches!(status, ScanStatus::Ok) {
+        inference.reason = None;
+    }
+    let mut csr_folder = None;
+    if inference.layout == SuggestedLayout::Nested
+        && let Some(root) = &inference.scheme_folder
+    {
+        for candidate in csr_candidates(root) {
+            match discovery.nested_listing(&candidate, false).await {
+                Ok(_) | Err(ReadError::Denied) => {
+                    csr_folder = Some(candidate);
+                    break;
+                }
+                Err(ReadError::NotFound) => {}
+                Err(error) => warn_once(&mut warnings, error.code()),
+            }
+        }
+    }
+    if discovery.hit_read_limit {
+        warn_once(&mut warnings, ReadError::Limit.code());
+    }
+    Ok(StoreSuggestion {
+        status,
+        sudo_status: *discovery.sudo_status,
+        inference,
+        csr_folder,
+        warnings,
     })
 }
