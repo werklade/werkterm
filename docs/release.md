@@ -220,6 +220,13 @@ Scheitert `release`/`release-test` nach einem erfolgreichen `deb`/`deb-test`, is
 `latest.json` aber unverändert. Denselben Aufruf wiederholen: `deb`, `deb-test` und `release` sind für denselben
 Inhalt idempotent.
 
+## Handbuch
+
+Vor jeder stabilen Version (x.y.0) das Handbuch in `docs/manual/de/` und `docs/manual/en/` an die neuen und
+geänderten Funktionen des Meilensteins anpassen (CHANGELOG-Abschnitt als Liste) und die Versionsangabe auf den
+Startseiten erhöhen. Beide Sprachen gleich halten. Die AppStream-Metainfo verlinkt das Handbuch auf `main`
+(`<url type="help">`).
+
 ## AppStream-Daten und Screenshots
 
 Nach jedem stabilen Release `npm run publish-appstream -- --dist stable` ausführen.

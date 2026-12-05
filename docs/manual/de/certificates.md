@@ -1,0 +1,151 @@
+# Zertifikate
+
+[Handbuch](README.md) · English: [Certificates](../en/certificates.md)
+
+Das Zertifikatswerkzeug überwacht einen Ordner mit Zertifikaten, erzeugt Schlüssel und Zertifikatsanträge (CSR), zeigt Zertifikatsdateien an, prüft TLS-Server und verwaltet Zertifikate in Nginx Proxy Manager (NPM). Es öffnet sich über **Werkzeuge > Zertifikate** und hat die Bereiche **Übersicht**, **Antrag**, **Ansehen** und **Server prüfen**. Die Seite gilt für Werkterm 1.8.
+
+Ob das Werkzeug als Tab oder in einem eigenen Fenster öffnet, steuert **Einstellungen > Allgemein > Werkzeuge öffnen als**.
+
+## Hauptordner festlegen
+
+Beim ersten Öffnen verlangt die Übersicht einen Hauptordner. Später ändert man ihn über **Ändern…** in der Übersicht oder unter **Einstellungen > Allgemein > Hauptordner für Zertifikate**.
+
+1. In der Übersicht **Ordner wählen…** klicken.
+2. Einen Ordner wählen, in dem Anträge und Zertifikate liegen sollen.
+
+Werkterm legt für jeden Antrag einen Ordner `<domain>-<Datum>` mit CSR und Schlüssel an. Ausgestellte Zertifikate (`.crt`, `.cer`, `.pem`) gehören in den passenden Domain-Ordner. Für vorhandene Zertifikate ohne Antrag einen eigenen Ordner anlegen. Die Schaltfläche **Hinweis** wiederholt diese Erklärung.
+
+## Übersicht
+
+Die Übersicht listet die Domain-Ordner mit Gültigkeit, Zustand und der Prüfung, ob Zertifikat und Schlüssel zusammenpassen.
+
+Zustände: **Antrag offen**, **Gültig**, **Läuft bald ab**, **Abgelaufen**, **Passt nicht zum Schlüssel**, **Noch nicht gültig**, **Nur Zertifikat**, **Leer**.
+
+| Bedienelement | Wirkung |
+| --- | --- |
+| **Suchen** | Filtert nach Text |
+| **Sortieren nach** | **Handlungsbedarf**, **Ablaufdatum**, **Ausstellungsdatum**, **Antragsdatum**, **Domain**; **Absteigend** kehrt um |
+| **Gruppieren nach** | **Keine**, **Projekt**, **Ablaufmonat**, **Zustand** |
+| **Nur mit Handlungsbedarf** | Blendet unauffällige Einträge aus |
+| **Ablaufliste kopieren** | Kopiert die Liste der Ablaufdaten |
+| **Ordner öffnen** | Öffnet den Hauptordner im Dateimanager |
+
+### Projekte nutzen
+
+Projekte bündeln Domain-Ordner. **Neues Projekt…** legt eines an (Projektname ohne `/ \ : * ? " < > |`, ohne Punkt am Ende). **In Projekt verschieben…** ordnet einen Antragsordner ein.
+
+### Zertifikat exportieren
+
+1. Bei einem Eintrag **Exportieren…** wählen.
+2. **Format** wählen: PEM nur Zertifikat, PEM mit Kette (`fullchain.pem`), DER, PKCS#7 (PEM oder DER) oder PKCS#12 (`.pfx` mit Schlüssel und Kette).
+3. Für PKCS#12 ein **Exportpasswort** vergeben. Die Datei enthält den privaten Schlüssel; das Passwort schützt ihn. PKCS#12 braucht genau eine passende Schlüsseldatei im Ordner. Ist der Schlüssel verschlüsselt, fragt Werkterm die **Passphrase des Schlüssels**.
+4. Zieldatei wählen.
+
+### Archivieren und löschen
+
+Warnung: **Endgültig löschen** entfernt Ordner dauerhaft. Schlüsseldateien werden nicht sicher überschrieben. Vorher **Vorher exportieren…** nutzen.
+
+1. **Archivieren** verschiebt einen Ordner oder ein Projekt ins Archiv. Der Dialog zeigt Zahl der Anträge, Schlüssel und Zertifikate sowie die Verwendung in NPM.
+2. **Archiv anzeigen** listet das Archiv; dort **Wiederherstellen** oder **Endgültig löschen**. Das Löschen verlangt die Bestätigung **Schlüssel und Zertifikat werden nicht mehr gebraucht**.
+
+Archivieren betrifft nur die lokale Kopie. NPM läuft unverändert weiter.
+
+## Antrag erstellen
+
+Der Bereich **Antrag** erzeugt Schlüssel und CSR in einem Schritt im Hauptordner.
+
+1. **Zertifikatstyp** wählen: **Einzeldomain** (optional **www-Variante einschließen**), **Mehrere Domains (SAN)** oder **Wildcard** (deckt `*.example.com` und `example.com`).
+2. **Domain** eintragen, z. B. `example.com`. Umlaut-Domains als `xn--…`. Bei SAN weitere Namen über **Hinzufügen** ergänzen.
+3. Optional die Felder unter **Organisation** ausfüllen. Bei DV-Zertifikaten ignoriert die CA diese Angaben.
+4. **Schlüsseltyp** wählen. Eine **Passphrase (optional)** verschlüsselt den Schlüssel mit AES-256. Ohne Passphrase können nginx und Apache ihn direkt lesen.
+5. **Antrag erstellen** klicken. Das Ergebnis zeigt Ordner und Namen; **CSR kopieren** legt den Antrag in die Zwischenablage, **Zur Übersicht** wechselt zurück.
+
+Profile speichern Organisationsangaben und Schlüsseltyp: **Profil speichern**, **Profil löschen**, **Als Standard festlegen**, **Verknüpftes Projekt**.
+
+## Zertifikat ansehen
+
+Der Bereich **Ansehen** zeigt Zertifikate, Ketten, CSRs und PKCS#12-Dateien.
+
+1. **Datei öffnen…** wählen. Alternativ im [SSH-Browser](ssh-browser.md) **Als Zertifikat öffnen** wählen.
+2. Bei PKCS#12 oder verschlüsselten Dateien das **Passwort der Datei** eingeben.
+3. Die Karten zeigen Inhaber, Aussteller, Gültigkeit, alternative Namen (SAN), Schlüsselverwendung, Fingerabdrücke und mehr.
+
+Private Schlüssel zeigt Werkterm nie an. Ist eine Kette nicht geordnet, weist Werkterm darauf hin.
+
+## Server prüfen
+
+Der Bereich **Server prüfen** liest die Zertifikatskette eines TLS-Servers.
+
+1. **Host** eintragen, z. B. `server.example.com`, und **Port** (z. B. 443).
+2. Optional **Servername (SNI, optional)** setzen.
+3. **Kette abrufen** klicken.
+
+Angezeigt werden Adresse, TLS-Version, Cipher-Suite, Namensprüfung und die Kette. Die Funktion zeigt nur an und führt keine Vertrauensprüfung durch. Werkterm verbindet sich ausschließlich mit dem eingetragenen Ziel.
+
+## Nginx Proxy Manager verwalten
+
+Werkterm kann Zertifikate in Nginx-Proxy-Manager-Instanzen ansehen und ändern. Der Zugriff erfolgt nur auf Klick oder beim Öffnen der Übersicht, nicht im Hintergrund.
+
+### Verbindung einrichten
+
+1. In der Übersicht **NPM-Verbindungen…** wählen, dann **Verbindung hinzufügen**.
+2. **Verbindungsart** wählen:
+   - **Über SSH-Sitzung (empfohlen)**: Zugriff durch einen SSH-Tunnel einer gespeicherten Sitzung. Als Ziel gilt die Sicht des SSH-Servers; `localhost` ist der SSH-Server selbst.
+   - **HTTPS**: Werkterm merkt sich den SHA-256-Fingerabdruck des Serverzertifikats (**Fingerabdruck vertrauen**). Ändert er sich, fragt Werkterm vor dem Ersetzen.
+   - **HTTP (unverschlüsselt)**: nur nach **Unverschlüsselte Verbindung zulassen**; Passwort und Token gehen unverschlüsselt durchs Netz.
+3. **E-Mail** und **Passwort** des NPM-Benutzers eintragen. Das Passwort liegt im Schlüsselbund, das Anmeldetoken nur im Arbeitsspeicher. Bei Zwei-Faktor-Anmeldung fragt Werkterm den **Einmalcode**.
+
+### Zertifikate bearbeiten
+
+Welche Aktionen möglich sind, bestimmt die NPM-Benutzerrolle (**Nur lesen** oder **Lesen und schreiben**).
+
+| Aktion | Wirkung |
+| --- | --- |
+| **Let’s Encrypt anlegen…** | NPM fordert ein Zertifikat per HTTP-Verfahren an; Port 80 muss für alle Domains erreichbar sein, kein DNS-Verfahren. Die Bedingungen von Let’s Encrypt sind zu akzeptieren. |
+| **Erneuern…** | Nur Let’s-Encrypt-Zertifikate |
+| **Zuweisen…** | Ordnet einem Proxy-Host ein Zertifikat zu; SSL erzwingen, HTTP/2 und HSTS bleiben unverändert |
+| **Löschen…** | Löscht das Zertifikat dauerhaft aus NPM; NPM lehnt das ab, solange es zugewiesen ist |
+| **Nach NPM hochladen…** | Lädt ein lokales Zertifikat hoch, als neues oder ersetzend (nur eigene Zertifikate). Der private Schlüssel geht dabei an NPM. |
+
+Einige Aktionen dauern Minuten.
+
+## Server-Zertifikate (ab 1.8.0)
+
+Die Übersicht zeigt zusätzlich die Zertifikate von Apache-Servern, die Werkterm über eine gespeicherte SSH-Sitzung abfragt. Unterstützt ist nur Apache. Werkterm fragt die eingetragenen Server beim Öffnen der Übersicht und beim Zurückwechseln in den Bereich **Übersicht** ab, nach dem Bearbeiten eines Servers und über **Aktualisieren**; im Hintergrund fragt es nicht.
+
+### Server hinzufügen
+
+1. In der Übersicht **Server verwalten** wählen, dann **Server hinzufügen**.
+2. **Name** vergeben und unter **Sitzung** die gespeicherte SSH-Sitzung wählen.
+3. Optional **Schlüssel und geschützte Konfiguration mit sudo lesen** aktivieren. Das **sudo-Passwort** liegt im Schlüsselbund und geht erst an sudo, wenn sudo danach fragt. Bei `NOPASSWD` ist keines nötig.
+4. Optional **Schema-Ordner (optional)** angeben, z. B. `/etc/apache2/cer` (absoluter Pfad). Er enthält Zertifikatsordner wie `fqdn-2025.07-2026.06`.
+5. **Tage bis zur Ablaufwarnung** setzen (1 bis 365).
+6. **Speichern**.
+
+### Ergebnis lesen
+
+Die Übersicht zeigt je Server einen Abschnitt **Server: <Name>** und je virtuellem Host mit TLS eine Karte: **Konfigurationsdatei**, **Zertifikatskette**, **Schlüssel** (passt oder nicht, fehlt, verschlüsselt, nicht lesbar), **Namensabdeckung**, **Allgemeiner Name (CN)** und Gültigkeit. Hosts ohne TLS blendet Werkterm aus. Hosts mit Makros oder Variablen wertet Werkterm nicht aus; Hosts in `<IfModule>` sind markiert.
+
+- **Sortieren**: **Dringlichkeit**, **Ablaufdatum**, **Name**.
+- **Aktualisieren** fragt den Server erneut ab.
+- Ist ein Schema-Ordner gesetzt, zeigt Werkterm jeden Eintrag als **Verwendet** oder **Von keinem virtuellen Host verwendet**.
+- Fehlt das sudo-Passwort oder lehnt sudo es ab, erscheint **sudo-Passwort festlegen**.
+
+## Verifikation
+
+- Antrag: Im Hauptordner liegt ein neuer Ordner `<domain>-<Datum>` mit CSR und Schlüssel; die Übersicht zeigt **Antrag offen**.
+- Zertifikat im Ordner: Die Übersicht zeigt **Gültig** mit Ablaufdatum.
+
+## Fehlerbehebung
+
+| Meldung | Ursache und Abhilfe |
+| --- | --- |
+| **Passt nicht zum Schlüssel** | Zertifikat gehört nicht zum Schlüssel im Ordner. Passende Dateien zusammenlegen. |
+| Schlüssel ist verschlüsselt | Passphrase eingeben. Alte Schlüsselverschlüsselung wird nicht unterstützt; mit `openssl pkcs8 -topk8 -v2 aes-256-cbc` umwandeln. |
+| RSA-Schlüssel unter 2048 Bit werden nicht unterstützt | Neuen Schlüssel erzeugen. |
+| Das Serverzertifikat hat sich geändert | NPM über HTTPS: neuen Fingerabdruck prüfen, dann **Neuen Fingerabdruck vertrauen**. |
+| NPM-Anmeldung fehlgeschlagen | Zugangsdaten prüfen; nach Änderung von Weg, Host oder Port das Passwort neu eingeben. |
+| Unklar, ob NPM den Eintrag angelegt hat | Liste neu laden und prüfen. |
+| **sudo hat das Passwort abgelehnt** | Bei **Server verwalten** das sudo-Passwort neu festlegen. |
+
+Weiter: [SSH-Tunnel](tunnels.md)
