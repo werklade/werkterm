@@ -2452,6 +2452,7 @@
   "error.SERVER_CERTS_RENEWAL_PERIOD_EXISTS": "Ein Zielordner für den Zeitraum existiert bereits.",
   "error.SERVER_CERTS_RENEWAL_PREVIOUS_UNRESOLVED": "Vorheriger Zeitraum nicht auflösbar.",
   "error.SERVER_CERTS_RENEWAL_NAMES_DROPPED": "Einige Zertifikatsnamen wurden ausgelassen.",
+  "error.SERVER_CERTS_PREPARED_UNREADABLE": "Vorbereitete Erneuerung nicht lesbar.",
   "error.SERVER_CERTS_INVALID_PATH": "Ungültiger Pfad auf dem Server.",
   "error.SERVER_CERTS_KEY_FOLDER_UNREADABLE": "Schlüsselordner nicht lesbar, sudo nötig",
   "error.SERVER_CERTS_CSR_FOLDER_UNREADABLE": "CSR-Ordner nicht lesbar, sudo nötig",

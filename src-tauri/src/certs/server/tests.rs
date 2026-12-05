@@ -3767,3 +3767,271 @@ async fn renewal_names_openssl_exec_failures_separately_from_the_scan() {
         assert_eq!(error, expected);
     }
 }
+
+fn prepared_remote(hosts: &[(&str, &str, &str, String)]) -> FakeRemote {
+    let mut remote = FakeRemote {
+        dump: "VirtualHost configuration:\n".into(),
+        ..FakeRemote::default()
+    };
+    let mut conf = String::new();
+    for (name, certificate, key, pem) in hosts {
+        let line = conf.lines().count() + 1;
+        remote
+            .dump
+            .push_str(&format!("192.0.2.1:443 {name} (/sites.conf:{line})\n"));
+        conf.push_str(&format!("<VirtualHost *:443>\nServerName {name}\nSSLCertificateFile {certificate}\nSSLCertificateKeyFile {key}\n</VirtualHost>\n"));
+        remote.file(*certificate, pem.clone(), false);
+    }
+    remote.file("/sites.conf", conf, false);
+    remote
+}
+
+fn leaf_pem(name: &str, organization: Option<&str>, key: &KeyPair) -> String {
+    let mut params = CertificateParams::new(vec![name.to_owned()]).unwrap();
+    params.distinguished_name.push(DnType::CommonName, name);
+    if let Some(organization) = organization {
+        params
+            .distinguished_name
+            .push(DnType::OrganizationName, organization);
+    }
+    params.self_signed(key).unwrap().pem()
+}
+
+fn tree_dirs(remote: &mut FakeRemote, paths: &[&str]) {
+    for path in paths {
+        remote
+            .tree
+            .insert((*path).into(), FakeNode::new(FileKind::Dir, 0o755, b""));
+    }
+}
+
+fn tree_files(remote: &mut FakeRemote, paths: &[&str]) {
+    for path in paths {
+        remote.tree.insert(
+            (*path).into(),
+            FakeNode::new(FileKind::File, 0o600, b"-----BEGIN PRIVATE KEY-----"),
+        );
+    }
+}
+
+#[tokio::test]
+async fn scan_describes_public_keys_and_subject_organization() {
+    let (rsa, _) = crate::certs::keys::generate("rsa", Some(2048)).unwrap();
+    let rsa =
+        KeyPair::from_pkcs8_der_and_sign_algo(&rsa.der.as_slice().into(), &rcgen::PKCS_RSA_SHA256)
+            .unwrap();
+    let ec = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+    let ed = KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let mut remote = prepared_remote(&[
+        (
+            "rsa.example.test",
+            "/elsewhere/rsa.crt",
+            "/elsewhere/rsa.key",
+            leaf_pem("rsa.example.test", Some("Example Org"), &rsa),
+        ),
+        (
+            "ec.example.test",
+            "/elsewhere/ec.crt",
+            "/elsewhere/ec.key",
+            leaf_pem("ec.example.test", None, &ec),
+        ),
+        (
+            "ed.example.test",
+            "/elsewhere/ed.crt",
+            "/elsewhere/ed.key",
+            leaf_pem("ed.example.test", None, &ed),
+        ),
+    ]);
+    let result = scan(&mut remote, &config(), None).await;
+    let certificate = |index: usize| result["vhosts"][index]["certificates"][0].clone();
+    assert_eq!(certificate(0)["path"], "/elsewhere/rsa.crt");
+    assert_eq!(
+        certificate(0)["publicKey"],
+        json!({"kind":"rsa", "bits":2048})
+    );
+    assert_eq!(certificate(0)["subjectOrg"], "Example Org");
+    assert_eq!(certificate(1)["path"], "/elsewhere/ec.crt");
+    assert_eq!(
+        certificate(1)["publicKey"],
+        json!({"kind":"ec", "curve":"P-384"})
+    );
+    assert_eq!(certificate(1)["subjectOrg"], Value::Null);
+    assert_eq!(certificate(2)["publicKey"], json!({"kind":"ed25519"}));
+    for index in 0..3 {
+        assert_eq!(certificate(index)["preparedPeriods"], json!([]));
+    }
+    // Certificates outside the store layout cost no listing or lstat calls.
+    assert_eq!(remote.reads.len(), remote.file_reads.len());
+}
+
+#[tokio::test]
+async fn scan_lists_renewals_prepared_in_the_nested_layout() {
+    let key = KeyPair::generate().unwrap();
+    let host = "a.example.test";
+    let current = "2026.01-2026.12";
+    let certificate = format!("/certs/{host}/{current}/leaf.crt");
+    let current_key = format!("/keys/{host}/{current}/site.key");
+    let mut remote =
+        prepared_remote(&[(host, &certificate, &current_key, leaf_pem(host, None, &key))]);
+    tree_dirs(
+        &mut remote,
+        &[
+            "/certs",
+            "/keys",
+            "/csrs",
+            "/certs/a.example.test",
+            "/certs/a.example.test/2026.01-2026.12",
+            "/certs/a.example.test/2027.01-2027.12",
+            "/keys/a.example.test",
+            "/keys/a.example.test/2025.01-2025.12",
+            "/keys/a.example.test/2026.01-2026.12",
+            "/keys/a.example.test/2026.12-2027.06",
+            "/keys/a.example.test/2027.01-2027.12",
+            "/csrs/a.example.test",
+            "/csrs/a.example.test/2025.01-2025.12",
+            "/csrs/a.example.test/2026.12-2027.06",
+            "/csrs/a.example.test/2027.01-2027.12",
+            "/csrs/a.example.test/05.2027-11.2027",
+        ],
+    );
+    tree_files(
+        &mut remote,
+        &[
+            "/certs/a.example.test/2027.01-2027.12/leaf.crt",
+            "/keys/a.example.test/2025.01-2025.12/site.key",
+            "/keys/a.example.test/2026.12-2027.06/other.key",
+            "/keys/a.example.test/2026.12-2027.06/site.key",
+            "/keys/a.example.test/2027.01-2027.12/site.key",
+            "/csrs/a.example.test/2025.01-2025.12/a.example.test.csr",
+            "/csrs/a.example.test/2026.12-2027.06/a.example.test.csr",
+            "/csrs/a.example.test/2027.01-2027.12/a.example.test.csr",
+            "/csrs/a.example.test/05.2027-11.2027/manual.csr",
+        ],
+    );
+    let nested = ServerConfig {
+        layout: StoreLayout::Nested,
+        key_folder: Some("/keys".into()),
+        csr_folder: Some("/csrs".into()),
+        ..config()
+    };
+    let result = scan(&mut remote, &nested, None).await;
+    let vhost = &result["vhosts"][0];
+    assert_eq!(vhost["certificates"][0]["path"], certificate);
+    // Newest first; the period with a certificate and the older period are skipped.
+    assert_eq!(
+        vhost["certificates"][0]["preparedPeriods"],
+        json!([
+            {"period": "05.2027-11.2027", "keyPath": null,
+             "csrPath": "/csrs/a.example.test/05.2027-11.2027/manual.csr"},
+            {"period": "2026.12-2027.06",
+             "keyPath": "/keys/a.example.test/2026.12-2027.06/site.key",
+             "csrPath": "/csrs/a.example.test/2026.12-2027.06/a.example.test.csr"},
+        ])
+    );
+    assert!(
+        !vhost["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("SERVER_CERTS_PREPARED_UNREADABLE"))
+    );
+    assert!(remote.write_calls.is_empty());
+    // Only the configuration, the certificate and its configured key are read; never a prepared key.
+    assert!(
+        remote.file_reads.iter().all(|path| [
+            &"/sites.conf".to_owned(),
+            &certificate,
+            &current_key
+        ]
+        .contains(&path))
+    );
+    // The period with the certificate is listed in the certificate tree, the older one never.
+    assert!(
+        remote
+            .reads
+            .contains(&("/certs/a.example.test/2027.01-2027.12".into(), false))
+    );
+    assert!(
+        !remote
+            .reads
+            .iter()
+            .any(|(path, _)| path.contains("2025.01-2025.12"))
+    );
+
+    // A denied listing without sudo skips the lookup with a warning; the scan still succeeds.
+    remote
+        .write_errors
+        .insert("/keys/a.example.test".into(), WriteError::Denied);
+    let result = scan(&mut remote, &nested, None).await;
+    let vhost = &result["vhosts"][0];
+    assert_eq!(vhost["certificates"][0]["preparedPeriods"], json!([]));
+    assert!(
+        vhost["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("SERVER_CERTS_PREPARED_UNREADABLE"))
+    );
+    assert!(remote.write_calls.is_empty());
+}
+
+#[tokio::test]
+async fn scan_lists_renewals_prepared_in_the_flat_layout() {
+    let key = KeyPair::generate().unwrap();
+    let host = "b.example.test";
+    let current = format!("/certs/{host}-2026.01-2026.12");
+    let certificate = format!("{current}/cert.pem");
+    let current_key = format!("{current}/key.pem");
+    let mut remote =
+        prepared_remote(&[(host, &certificate, &current_key, leaf_pem(host, None, &key))]);
+    tree_dirs(
+        &mut remote,
+        &[
+            "/certs",
+            &current,
+            "/certs/b.example.test-2025.01-2025.12",
+            "/certs/b.example.test-2026.12-2027.06",
+            "/certs/b.example.test-2027.01-2027.12",
+            "/certs/other.example.test-2027.01-2027.12",
+        ],
+    );
+    remote.tree.insert(
+        "/certs/b.example.test-2027.02-2027.12".into(),
+        FakeNode::new(FileKind::Link, 0o777, b""),
+    );
+    tree_files(
+        &mut remote,
+        &[
+            "/certs/b.example.test-2025.01-2025.12/key.pem",
+            "/certs/b.example.test-2026.12-2027.06/key.pem",
+            "/certs/b.example.test-2026.12-2027.06/b.example.test.csr",
+            "/certs/b.example.test-2027.01-2027.12/key.pem",
+            "/certs/b.example.test-2027.01-2027.12/cert.pem",
+            "/certs/other.example.test-2027.01-2027.12/key.pem",
+        ],
+    );
+    let result = scan(&mut remote, &config(), None).await;
+    let summary = &result["vhosts"][0]["certificates"][0];
+    assert_eq!(
+        summary["preparedPeriods"],
+        json!([{
+            "period": "2026.12-2027.06",
+            "keyPath": "/certs/b.example.test-2026.12-2027.06/key.pem",
+            "csrPath": "/certs/b.example.test-2026.12-2027.06/b.example.test.csr",
+        }])
+    );
+    assert!(remote.write_calls.is_empty());
+    assert!(
+        remote.file_reads.iter().all(|path| [
+            &"/sites.conf".to_owned(),
+            &certificate,
+            &current_key
+        ]
+        .contains(&path))
+    );
+    for skipped in [
+        "/certs/b.example.test-2025.01-2025.12",
+        "/certs/other.example.test-2027.01-2027.12",
+        "/certs/b.example.test-2027.02-2027.12",
+    ] {
+        assert!(!remote.reads.iter().any(|(path, _)| path == skipped));
+    }
+}

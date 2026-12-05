@@ -25,14 +25,30 @@ export type ChainStatus = { status: "present" | "viaCaFile"; count: number } | {
 export type KeyStatus = { status: "match" | "missing" | "mismatch" | "encrypted" | "invalid" }
   | { status: "notReadable"; sudoNeeded: boolean };
 
+export type PublicKeyInfo = { kind: "rsa"; bits: number } | { kind: "ec"; curve: string } | { kind: "ed25519" } | { kind: "unknown" };
+
+/** Period folder newer than the certificate's period with a key and/or CSR but no certificate yet. */
+export interface PreparedPeriod {
+  period: string;
+  keyPath: string | null;
+  csrPath: string | null;
+}
+
 export interface CertificateSummary {
+  /** SSLCertificateFile path as configured. */
+  path: string;
   subjectCn: string | null;
+  /** Subject O of the leaf; null when absent (e.g. DV certificates). */
+  subjectOrg: string | null;
+  publicKey: PublicKeyInfo;
   sans: string[];
   issuer: string;
   notBefore: number;
   notAfter: number;
   fingerprintSha256: string;
   daysLeft: number;
+  /** Only filled for certificates inside the configured store layout. */
+  preparedPeriods: PreparedPeriod[];
 }
 
 export interface VhostTls {

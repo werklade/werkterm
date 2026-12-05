@@ -29,8 +29,9 @@ const host = (label: string, daysLeft: number, patch: Partial<ScannedVhost> = {}
       serverName: null, aliases: [], sslEngine: "on", certificateFiles: ["/certs/leaf.pem"], certificateKeyFiles: ["/certs/key.pem"],
       certificateChainFiles: [], caCertificateFiles: [], macroUses: [], conditional: label === "protected", unresolved: label === "protected",
     },
-    certificates: [{ subjectCn: name, sans: [`DNS:${name}`], issuer: "ca.example.test", notBefore: now - 90 * day,
-      notAfter: now + daysLeft * day, fingerprintSha256: "ab".repeat(32), daysLeft }],
+    certificates: [{ path: "/certs/leaf.pem", subjectCn: name, subjectOrg: null, publicKey: { kind: "ec", curve: "P-256" }, sans: [`DNS:${name}`],
+      issuer: "ca.example.test", notBefore: now - 90 * day, notAfter: now + daysLeft * day, fingerprintSha256: "ab".repeat(32), daysLeft,
+      preparedPeriods: [] }],
     certificateError: null, chain: { status: "present", count: 2 }, key: { status: "match" }, keys: [{ status: "match" }],
     sanCoversName: true, expiryState: daysLeft < 0 ? "expired" : daysLeft <= 30 ? "warn" : "ok", warnings: [], ...patch,
   };

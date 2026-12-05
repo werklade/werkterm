@@ -1,4 +1,5 @@
 pub(super) mod prepare;
+pub(super) mod prepared;
 
 use super::{
     ServerConfig, StoreLayout, SudoStatus,
@@ -91,6 +92,36 @@ enum Layout {
 enum SuggestedKey {
     Rsa { bits: usize },
     Ec { curve: String },
+}
+
+/// Short public key descriptor shared by the scan and the renewal plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(super) enum PublicKeyInfo {
+    Rsa { bits: usize },
+    Ec { curve: String },
+    Ed25519,
+    Unknown,
+}
+
+impl PublicKeyInfo {
+    /// Maps the description produced by `view::public_key` ("RSA 3072", "ECDSA P-256", ...).
+    pub(super) fn from_description(description: &str) -> Self {
+        if let Some(curve) = description.strip_prefix("ECDSA ") {
+            Self::Ec {
+                curve: curve.to_owned(),
+            }
+        } else if let Some(bits) = description
+            .strip_prefix("RSA ")
+            .and_then(|bits| bits.parse::<usize>().ok())
+        {
+            Self::Rsa { bits }
+        } else if description == "Ed25519" {
+            Self::Ed25519
+        } else {
+            Self::Unknown
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -262,26 +293,18 @@ fn certificate_names(
 }
 
 fn describe_key(public_key: String, warnings: &mut Vec<&'static str>) -> (String, SuggestedKey) {
-    if let Some(curve) = public_key.strip_prefix("ECDSA ") {
-        (
-            format!("EC {curve}"),
-            SuggestedKey::Ec {
-                curve: curve.to_owned(),
-            },
-        )
-    } else {
-        let bits = public_key
-            .strip_prefix("RSA ")
-            .and_then(|bits| bits.parse::<usize>().ok());
-        if bits.is_none() {
-            warn_once(warnings, KEY_TYPE_CHANGED);
-        }
-        (
+    match PublicKeyInfo::from_description(&public_key) {
+        PublicKeyInfo::Ec { curve } => (format!("EC {curve}"), SuggestedKey::Ec { curve }),
+        PublicKeyInfo::Rsa { bits } => (
             public_key,
             SuggestedKey::Rsa {
-                bits: bits.unwrap_or(3072).max(3072),
+                bits: bits.max(3072),
             },
-        )
+        ),
+        PublicKeyInfo::Ed25519 | PublicKeyInfo::Unknown => {
+            warn_once(warnings, KEY_TYPE_CHANGED);
+            (public_key, SuggestedKey::Rsa { bits: 3072 })
+        }
     }
 }
 
@@ -826,6 +849,33 @@ mod tests {
             assert!(matches!(suggested, SuggestedKey::Rsa { bits: actual } if actual == bits));
             assert_eq!(warnings.contains(&KEY_TYPE_CHANGED), changed);
         }
+    }
+
+    #[test]
+    fn describes_public_keys_from_view_descriptions() {
+        for (description, expected) in [
+            ("RSA 3072", PublicKeyInfo::Rsa { bits: 3072 }),
+            (
+                "ECDSA P-256",
+                PublicKeyInfo::Ec {
+                    curve: "P-256".into(),
+                },
+            ),
+            ("Ed25519", PublicKeyInfo::Ed25519),
+            ("Ed448", PublicKeyInfo::Unknown),
+            ("RSA x", PublicKeyInfo::Unknown),
+            ("1.2.840.10045.2.1", PublicKeyInfo::Unknown),
+        ] {
+            assert_eq!(PublicKeyInfo::from_description(description), expected);
+        }
+        assert_eq!(
+            serde_json::to_value(PublicKeyInfo::Rsa { bits: 2048 }).unwrap(),
+            serde_json::json!({"kind": "rsa", "bits": 2048})
+        );
+        assert_eq!(
+            serde_json::to_value(PublicKeyInfo::Ed25519).unwrap(),
+            serde_json::json!({"kind": "ed25519"})
+        );
     }
 
     #[test]

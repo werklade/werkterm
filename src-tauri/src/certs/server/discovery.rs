@@ -8,6 +8,10 @@ use super::{
         parse_scheme_dir, parse_vhost_block, parse_vhosts_dump, valid_remote_path_text,
         validate_remote_path,
     },
+    renewal::{
+        PublicKeyInfo,
+        prepared::{PREPARED_UNREADABLE, PreparedLookup, PreparedPeriod},
+    },
 };
 use crate::{
     certs::{
@@ -162,17 +166,22 @@ struct ScannedVhost {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CertificateSummary {
+    /// The `SSLCertificateFile` path as configured.
+    path: String,
     subject_cn: Option<String>,
+    subject_org: Option<String>,
+    public_key: PublicKeyInfo,
     sans: Vec<String>,
     issuer: String,
     not_before: i64,
     not_after: i64,
     fingerprint_sha256: String,
     days_left: i64,
+    prepared_periods: Vec<PreparedPeriod>,
 }
 
 impl CertificateSummary {
-    fn new(info: &CertInfo, remaining: i64) -> Self {
+    fn new(path: &str, info: &CertInfo, remaining: i64) -> Self {
         let subject_cn = X509Name::from_der(&info.subject_der)
             .ok()
             .and_then(|(_, subject)| {
@@ -181,14 +190,19 @@ impl CertificateSummary {
                     .find_map(|cn| cn.as_str().ok())
                     .map(crate::certs::view::escape_ui)
             });
+        let organization = &info.subject_org.organization;
         Self {
+            path: path.to_owned(),
             subject_cn,
+            subject_org: (!organization.is_empty()).then(|| organization.clone()),
+            public_key: PublicKeyInfo::from_description(&info.public_key),
             sans: info.sans.clone(),
             issuer: info.issuer.clone(),
             not_before: info.not_before,
             not_after: info.not_after,
             fingerprint_sha256: info.sha256.clone(),
             days_left: remaining.div_euclid(86400),
+            prepared_periods: Vec::new(),
         }
     }
 }
@@ -317,7 +331,16 @@ impl<R: Remote> Discovery<'_, R> {
         !self.sftp_failed
     }
 
-    fn count_read(&mut self) -> Result<(), ReadError> {
+    /// Fails with `Limit` (and records it) when no read is left for a sudo retry.
+    pub(in crate::certs::server) fn retry_budget(&mut self) -> Result<(), ReadError> {
+        if self.file_reads >= MAX_READS {
+            self.hit_read_limit = true;
+            return Err(ReadError::Limit);
+        }
+        Ok(())
+    }
+
+    pub(super) fn count_read(&mut self) -> Result<(), ReadError> {
         if self.file_reads >= MAX_READS {
             self.hit_read_limit = true;
             return Err(ReadError::Limit);
@@ -424,7 +447,7 @@ impl<R: Remote> Discovery<'_, R> {
                 let remaining = leaf.not_after.saturating_sub(now);
                 vhost
                     .certificates
-                    .push(CertificateSummary::new(leaf, remaining));
+                    .push(CertificateSummary::new(path, leaf, remaining));
                 let expiry = if remaining < 0 {
                     ExpiryState::Expired
                 } else if remaining <= i64::from(warn_days) * 86400 {
@@ -1106,7 +1129,7 @@ impl<'a, R: Remote> Discovery<'a, R> {
 }
 
 pub(super) async fn discover<'a>(
-    remote: &'a mut impl Remote,
+    remote: &'a mut impl RemoteWrite,
     config: &ServerConfig,
     now: i64,
     get_password: &'a PasswordSource<'a>,
@@ -1143,6 +1166,27 @@ pub(super) async fn discover<'a>(
         };
         if let Err(error) = result {
             warn_once(&mut warnings, error.code());
+        }
+        let mut lookup = PreparedLookup::default();
+        for vhost in &mut vhosts {
+            let tls = &vhost.tls;
+            for summary in &mut vhost.certificates {
+                let key = tls
+                    .certificate_files
+                    .iter()
+                    .position(|path| path == &summary.path)
+                    .and_then(|index| tls.certificate_key_files.get(index))
+                    .map(String::as_str);
+                match discovery
+                    .prepared_periods(&mut lookup, config, &summary.path, key)
+                    .await
+                {
+                    Ok(periods) => summary.prepared_periods = periods,
+                    // The scan reports the read limit once.
+                    Err(ReadError::Limit) => {}
+                    Err(_) => warn_once(&mut vhost.warnings, PREPARED_UNREADABLE),
+                }
+            }
         }
     }
     if discovery.hit_read_limit {

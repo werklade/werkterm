@@ -2452,6 +2452,7 @@
   "error.SERVER_CERTS_RENEWAL_PERIOD_EXISTS": "A target period folder already exists.",
   "error.SERVER_CERTS_RENEWAL_PREVIOUS_UNRESOLVED": "The previous period could not be resolved.",
   "error.SERVER_CERTS_RENEWAL_NAMES_DROPPED": "Some certificate names were omitted.",
+  "error.SERVER_CERTS_PREPARED_UNREADABLE": "Prepared renewal could not be read.",
   "error.SERVER_CERTS_INVALID_PATH": "Invalid path on the server.",
   "error.SERVER_CERTS_KEY_FOLDER_UNREADABLE": "Key folder not readable, sudo required",
   "error.SERVER_CERTS_CSR_FOLDER_UNREADABLE": "CSR folder not readable, sudo required",
