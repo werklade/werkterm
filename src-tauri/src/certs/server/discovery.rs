@@ -33,6 +33,7 @@ pub(super) enum ReadError {
     Denied,
     TooLarge,
     Other,
+    InvalidReply,
     InvalidPath,
     Limit,
 }
@@ -43,7 +44,7 @@ impl ReadError {
             Self::NotFound => "SERVER_CERTS_FILE_MISSING",
             Self::Denied => "SERVER_CERTS_FILE_DENIED",
             Self::TooLarge => "SERVER_CERTS_TOO_LARGE",
-            Self::Other => "SERVER_CERTS_READ_FAILED",
+            Self::Other | Self::InvalidReply => "SERVER_CERTS_READ_FAILED",
             Self::InvalidPath => "SERVER_CERTS_INVALID_PATH",
             Self::Limit => "SERVER_CERTS_READ_LIMIT",
         }
@@ -442,12 +443,12 @@ impl<R: Remote> Discovery<'_, R> {
         folder: &str,
         vhosts: &[ScannedVhost],
     ) -> Result<Vec<SchemeFolderEntry>, ReadError> {
-        let names = match self.remote.list_dir(folder, false).await {
+        let (names, elevated) = match self.remote.list_dir(folder, false).await {
             Err(ReadError::Denied) if self.elevated().await => {
-                self.remote.list_dir(folder, true).await
+                (self.remote.list_dir(folder, true).await?, true)
             }
-            result => result,
-        }?;
+            result => (result?, false),
+        };
         if names.len() > MAX_ENTRIES {
             return Err(ReadError::TooLarge);
         }
@@ -468,7 +469,7 @@ impl<R: Remote> Discovery<'_, R> {
         for FolderItem { name, symlink } in names {
             let path = format!("{prefix}{name}");
             let target = if symlink && validate_remote_path(&path).is_ok() {
-                self.link_target(&path, &normalized_prefix).await
+                self.link_target(&path, &normalized_prefix, elevated).await
             } else {
                 None
             };
@@ -520,10 +521,21 @@ impl<R: Remote> Discovery<'_, R> {
         Ok(entries)
     }
 
-    async fn link_target(&mut self, path: &str, prefix: &str) -> Option<String> {
+    async fn link_target(&mut self, path: &str, prefix: &str, elevated: bool) -> Option<String> {
         self.count_read().ok()?;
-        let target = match self.remote.read_link(path, false).await {
-            Err(ReadError::Denied) if self.file_reads < MAX_READS && self.elevated().await => {
+        // Re-establishes the elevated SFTP session if a transport error dropped it.
+        if elevated && !self.elevated().await {
+            return None;
+        }
+        let target = match self.remote.read_link(path, elevated).await {
+            Err(ReadError::Denied) if !elevated => {
+                if self.file_reads >= MAX_READS {
+                    self.hit_read_limit = true;
+                    return None;
+                }
+                if !self.elevated().await {
+                    return None;
+                }
                 self.count_read().ok()?;
                 self.remote.read_link(path, true).await
             }
@@ -533,6 +545,7 @@ impl<R: Remote> Discovery<'_, R> {
         if !valid_remote_path_text(&target) {
             return None;
         }
+        // Resolve the link text lexically without following further symlinks.
         let absolute = if target.starts_with('/') {
             target
         } else {

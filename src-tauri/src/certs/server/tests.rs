@@ -4,10 +4,15 @@ use super::{
         ExecChannel, ExecOutput, MAX_BYTES, PasswordSource, SUDO_PROMPT, SUDO_READY, collect,
         exec_capped, negotiate_sudo, sudo_command,
     },
+    remote::{keeps_sftp_session, link_reply},
     *,
 };
 use rcgen::{CertificateParams, DnType, KeyPair};
 use russh::ChannelMsg;
+use russh_sftp::{
+    client::error::Error as SftpError,
+    protocol::{File, Name, Status, StatusCode},
+};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use time::OffsetDateTime;
@@ -184,7 +189,7 @@ struct FakeRemote {
     nopasswd: bool,
     wrong_password: bool,
     password_writes: usize,
-    elevated: bool,
+    elevated: Option<SudoStatus>,
 }
 
 impl Remote for FakeRemote {
@@ -224,10 +229,13 @@ impl Remote for FakeRemote {
         &mut self,
         get_password: &PasswordSource<'_>,
     ) -> Result<SudoStatus, SudoStatus> {
+        if let Some(status) = self.elevated {
+            return Ok(status);
+        }
         let status = self
             .sudo("exec /usr/lib/openssh/sftp-server", get_password)
             .await?;
-        self.elevated = true;
+        self.elevated = Some(status);
         Ok(status)
     }
 
@@ -246,7 +254,7 @@ impl Remote for FakeRemote {
         if bytes.len() > max_bytes {
             return Err(ReadError::TooLarge);
         }
-        assert!(!elevated || self.elevated);
+        assert!(!elevated || self.elevated.is_some());
         Ok(bytes.clone())
     }
 
@@ -267,13 +275,17 @@ impl Remote for FakeRemote {
 
     async fn read_link(&mut self, path: &str, elevated: bool) -> Result<String, ReadError> {
         self.reads.push((path.into(), elevated));
-        assert!(!elevated || self.elevated);
+        assert!(!elevated || self.elevated.is_some());
         let name = path.strip_prefix("/certs/").unwrap();
         let (target, protected) = &self.links[name];
         if *protected && !elevated {
             return Err(ReadError::Denied);
         }
-        target.clone()
+        let result = target.clone();
+        if elevated && !keeps_sftp_session(&result) {
+            self.elevated = None;
+        }
+        result
     }
 }
 
@@ -648,6 +660,154 @@ async fn counts_link_reads_against_the_scan_read_limit() {
 }
 
 #[tokio::test]
+async fn reads_each_link_once_after_elevated_listing() {
+    let mut remote = FakeRemote {
+        apache_missing: true,
+        protected_folder: true,
+        nopasswd: true,
+        ..FakeRemote::default()
+    };
+    for name in ["first", "second"] {
+        remote.entries.push(name.into());
+        remote
+            .links
+            .insert(name.into(), (Ok("/target".into()), true));
+    }
+    let config = ServerConfig {
+        sudo: true,
+        ..config()
+    };
+    let result = scan(&mut remote, &config, None).await;
+    assert_eq!(
+        remote.reads,
+        [
+            ("/certs/first".into(), true),
+            ("/certs/second".into(), true)
+        ]
+    );
+    assert_eq!(remote.commands.len(), 2);
+    for entry in result["folders"].as_array().unwrap() {
+        assert_eq!(entry["linkTarget"], "/target");
+    }
+}
+
+#[tokio::test]
+async fn denied_link_at_read_limit_warns_without_sudo() {
+    let mut remote = FakeRemote {
+        apache_missing: true,
+        nopasswd: true,
+        ..FakeRemote::default()
+    };
+    for index in 0..500 {
+        let name = format!("link-{index:03}");
+        remote.entries.push(name.clone());
+        remote
+            .links
+            .insert(name, (Ok("/target".into()), index == 499));
+    }
+    let config = ServerConfig {
+        sudo: true,
+        ..config()
+    };
+    let result = scan(&mut remote, &config, None).await;
+    assert_eq!(remote.reads.len(), 500);
+    assert_eq!(remote.reads[499], ("/certs/link-499".into(), false));
+    assert_eq!(remote.commands.len(), 1);
+    assert_eq!(result["warnings"], json!(["SERVER_CERTS_READ_LIMIT"]));
+    assert_eq!(result["folders"][499]["linkTarget"], Value::Null);
+}
+
+#[tokio::test]
+async fn invalid_link_replies_keep_elevated_sftp() {
+    let mut remote = FakeRemote {
+        apache_missing: true,
+        ..FakeRemote::default()
+    };
+    let failure = SftpError::Status(Status {
+        id: 1,
+        status_code: StatusCode::Failure,
+        error_message: String::new(),
+        language_tag: String::new(),
+    });
+    for (name, reply) in [
+        (
+            "empty",
+            Ok(Name {
+                id: 1,
+                files: vec![],
+            }),
+        ),
+        ("failure", Err(failure)),
+        (
+            "multiple",
+            Ok(Name {
+                id: 1,
+                files: vec![File::dummy("/one"), File::dummy("/two")],
+            }),
+        ),
+        ("unexpected", Err(SftpError::UnexpectedPacket)),
+        (
+            "valid",
+            Ok(Name {
+                id: 1,
+                files: vec![File::dummy("/target")],
+            }),
+        ),
+    ] {
+        remote.entries.push(name.into());
+        let target = link_reply(reply);
+        if name != "valid" {
+            assert_eq!(target, Err(ReadError::InvalidReply));
+        }
+        remote.links.insert(name.into(), (target, true));
+    }
+    let config = ServerConfig {
+        sudo: true,
+        ..config()
+    };
+    let result = scan(&mut remote, &config, Some(PASSWORD)).await;
+    assert_eq!(remote.reads.len(), 10);
+    assert_eq!(remote.password_writes, 1);
+    assert_eq!(remote.commands.len(), 2);
+    assert_eq!(result["folders"][4]["linkTarget"], "/target");
+    for error in [SftpError::Timeout, SftpError::IO("closed".into())] {
+        assert!(!keeps_sftp_session(&link_reply(Err(error))));
+    }
+}
+
+#[tokio::test]
+async fn skips_elevated_link_reads_when_sudo_is_off_or_password_is_wrong() {
+    for (sudo, status, negotiations) in [(false, "off", 0), (true, "wrongPassword", 1)] {
+        let mut remote = FakeRemote {
+            apache_missing: true,
+            wrong_password: true,
+            ..FakeRemote::default()
+        };
+        for name in ["first", "second"] {
+            remote.entries.push(name.into());
+            remote
+                .links
+                .insert(name.into(), (Ok("/target".into()), true));
+        }
+        let config = ServerConfig { sudo, ..config() };
+        let result = scan(&mut remote, &config, Some(PASSWORD)).await;
+        assert_eq!(remote.commands.len(), 1 + negotiations);
+        assert_eq!(remote.password_writes, negotiations);
+        assert_eq!(
+            remote.reads,
+            [
+                ("/certs/first".into(), false),
+                ("/certs/second".into(), false)
+            ]
+        );
+        assert_eq!(result["sudoStatus"], status);
+        for entry in result["folders"].as_array().unwrap() {
+            assert_eq!(entry["linkTarget"], Value::Null);
+        }
+    }
+}
+
+#[tokio::test]
 async fn respects_scan_read_limit() {
     let mut remote = FakeRemote {
         dump: "VirtualHost configuration:\n".into(),
@@ -962,4 +1122,36 @@ fn idle_slot_cleanup_preserves_active_and_replacement_slots() {
     assert!(Arc::ptr_eq(&replacement, &manager.slot("server")));
     remove_idle_slot(&manager.slots, "server", replacement);
     assert!(manager.slots.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn reopens_elevated_session_after_link_transport_error() {
+    let mut remote = FakeRemote {
+        apache_missing: true,
+        protected_folder: true,
+        nopasswd: true,
+        ..FakeRemote::default()
+    };
+    remote.entries.push("first".into());
+    remote
+        .links
+        .insert("first".into(), (Err(ReadError::Other), true));
+    remote.entries.push("second".into());
+    remote
+        .links
+        .insert("second".into(), (Ok("/target".into()), true));
+    let config = ServerConfig {
+        sudo: true,
+        ..config()
+    };
+    let result = scan(&mut remote, &config, None).await;
+    assert_eq!(result["folders"][0]["linkTarget"], Value::Null);
+    assert_eq!(result["folders"][1]["linkTarget"], "/target");
+    assert_eq!(
+        remote.reads,
+        [
+            ("/certs/first".into(), true),
+            ("/certs/second".into(), true)
+        ]
+    );
 }

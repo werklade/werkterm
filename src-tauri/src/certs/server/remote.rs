@@ -17,7 +17,7 @@ use crate::{
 };
 use russh_sftp::{
     client::{RawSftpSession, error::Error},
-    protocol::{OpenFlags, StatusCode},
+    protocol::{Name, OpenFlags, StatusCode},
 };
 use zeroize::Zeroizing;
 
@@ -67,7 +67,7 @@ impl SshRemote<'_> {
         .await;
         match result {
             Ok(result) => {
-                if !matches!(result, Err(ReadError::Other)) {
+                if keeps_sftp_session(&result) {
                     if elevated {
                         self.sftp.elevated = raw.zip(status);
                     } else {
@@ -164,14 +164,20 @@ impl Remote for SshRemote<'_> {
     }
 
     async fn read_link(&mut self, path: &str, elevated: bool) -> Result<String, ReadError> {
-        self.with_sftp(elevated, async |raw| {
-            let mut names = raw.readlink(path).await.map_err(read_error)?.files;
-            match names.pop() {
-                Some(entry) if names.is_empty() => Ok(entry.filename),
-                _ => Err(ReadError::Other),
-            }
-        })
-        .await
+        self.with_sftp(elevated, async |raw| link_reply(raw.readlink(path).await))
+            .await
+    }
+}
+
+pub(super) fn keeps_sftp_session<T>(result: &Result<T, ReadError>) -> bool {
+    !matches!(result, Err(ReadError::Other))
+}
+
+pub(super) fn link_reply(reply: Result<Name, Error>) -> Result<String, ReadError> {
+    let mut names = reply.map_err(read_error)?.files;
+    match names.pop() {
+        Some(entry) if names.is_empty() => Ok(entry.filename),
+        _ => Err(ReadError::InvalidReply),
     }
 }
 
@@ -198,12 +204,15 @@ fn status(error: &Error, code: StatusCode) -> bool {
 }
 
 fn read_error(error: Error) -> ReadError {
-    if status(&error, StatusCode::NoSuchFile) {
-        ReadError::NotFound
-    } else if status(&error, StatusCode::PermissionDenied) {
-        ReadError::Denied
-    } else {
-        ReadError::Other
+    match error {
+        Error::Status(reply) => match reply.status_code {
+            StatusCode::NoSuchFile => ReadError::NotFound,
+            StatusCode::PermissionDenied => ReadError::Denied,
+            StatusCode::NoConnection | StatusCode::ConnectionLost => ReadError::Other,
+            _ => ReadError::InvalidReply,
+        },
+        Error::UnexpectedPacket | Error::Limited(_) => ReadError::InvalidReply,
+        Error::IO(_) | Error::Timeout | Error::UnexpectedBehavior(_) => ReadError::Other,
     }
 }
 
