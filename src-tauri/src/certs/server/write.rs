@@ -185,20 +185,26 @@ pub(super) fn validate_write_file(path: &str, bytes: &[u8]) -> Result<(), WriteE
     Ok(())
 }
 
-// The deployment workflow will call enable_sftp before requesting elevated operations.
-#[cfg_attr(not(test), allow(dead_code))]
+// Enable the elevated SFTP session before issuing elevated writes.
 pub(super) trait RemoteWrite: Remote {
-    async fn lstat(&mut self, path: &str, elevated: bool) -> Result<FileMeta, ReadError>;
-    async fn list_files(&mut self, path: &str, elevated: bool)
-    -> Result<Vec<FileEntry>, ReadError>;
-    async fn mkdir_exclusive(
+    fn lstat(
+        &mut self,
+        path: &str,
+        elevated: bool,
+    ) -> impl Future<Output = Result<FileMeta, ReadError>> + Send;
+    fn list_files(
+        &mut self,
+        path: &str,
+        elevated: bool,
+    ) -> impl Future<Output = Result<Vec<FileEntry>, ReadError>> + Send;
+    fn mkdir_exclusive(
         &mut self,
         path: &str,
         entry: NewEntry,
         elevated: bool,
         allowed_uids: &[u32],
-    ) -> Result<(), WriteError>;
-    async fn set_owner_mode(
+    ) -> impl Future<Output = Result<(), WriteError>> + Send;
+    fn set_owner_mode(
         &mut self,
         path: &str,
         uid: Option<u32>,
@@ -206,25 +212,25 @@ pub(super) trait RemoteWrite: Remote {
         mode: u32,
         elevated: bool,
         allowed_uids: &[u32],
-    ) -> Result<(), WriteError>;
-    async fn remove_file(
+    ) -> impl Future<Output = Result<(), WriteError>> + Send;
+    fn remove_file(
         &mut self,
         path: &str,
         elevated: bool,
         allowed_uids: &[u32],
-    ) -> Result<(), WriteError>;
-    async fn remove_dir(
+    ) -> impl Future<Output = Result<(), WriteError>> + Send;
+    fn remove_dir(
         &mut self,
         path: &str,
         elevated: bool,
         allowed_uids: &[u32],
-    ) -> Result<(), WriteError>;
-    async fn write_new_file(
+    ) -> impl Future<Output = Result<(), WriteError>> + Send;
+    fn write_new_file(
         &mut self,
         path: &str,
         bytes: &[u8],
         entry: NewEntry,
         elevated: bool,
         allowed_uids: &[u32],
-    ) -> Result<(), WriteError>;
+    ) -> impl Future<Output = Result<(), WriteError>> + Send;
 }

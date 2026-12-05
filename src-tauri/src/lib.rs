@@ -155,6 +155,7 @@ pub fn run() {
             npm::npm_delete_password,
             server::server_certs_scan,
             server::server_certs_renewal_plan,
+            server::server_certs_renewal_prepare,
             server::server_certs_detect_store,
             server::server_certs_cancel_detect,
             server::server_certs_disconnect,

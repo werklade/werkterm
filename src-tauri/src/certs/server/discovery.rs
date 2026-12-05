@@ -62,6 +62,13 @@ pub(super) struct FolderItem {
 
 pub(super) trait Remote {
     async fn exec(&mut self, command: &str) -> Result<ExecOutput, String>;
+    fn exec_with_stdin(
+        &mut self,
+        command: &str,
+        stdin: &[u8],
+        password: Option<&PasswordSource<'_>>,
+        stdout_limit: usize,
+    ) -> impl Future<Output = Result<ExecOutput, String>> + Send;
     async fn elevated_dump(
         &mut self,
         action: &str,
@@ -95,6 +102,15 @@ pub(crate) enum SudoStatus {
 }
 
 impl SudoStatus {
+    pub(super) fn error_code(self) -> &'static str {
+        match self {
+            Self::PasswordMissing => "SUDO_PASSWORD",
+            Self::WrongPassword => "SUDO_WRONG_PASSWORD",
+            Self::Denied => "SUDO_DENIED",
+            _ => "SUDO_FAILED",
+        }
+    }
+
     fn blocks_elevation(self) -> bool {
         matches!(
             self,
@@ -283,7 +299,7 @@ impl<R: Remote> Discovery<'_, R> {
         *self.sudo_status
     }
 
-    fn record_sudo(&mut self, status: SudoStatus) {
+    pub(super) fn record_sudo(&mut self, status: SudoStatus) {
         if *self.sudo_status == SudoStatus::NotNeeded || status.blocks_elevation() {
             *self.sudo_status = status;
         }

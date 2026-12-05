@@ -4,7 +4,7 @@ use super::{
     error,
     exec::{
         ExecChannel, ExecOutput, PasswordSource, SessionChannel, collect, exec_capped,
-        negotiate_sudo, sudo_command,
+        exec_with_stdin, negotiate_sudo, sudo_command,
     },
     parse::validate_remote_path,
     write::{
@@ -23,7 +23,11 @@ use russh_sftp::{
     client::{RawSftpSession, error::Error},
     protocol::{FileAttributes, Name, OpenFlags, Packet, StatusCode},
 };
-use std::{cell::Cell, collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 use tokio::time::{Instant, timeout, timeout_at};
 use zeroize::Zeroizing;
 
@@ -107,12 +111,12 @@ impl SshRemote<'_> {
     ) -> Result<(), WriteError> {
         let session = WriteSession {
             elevated,
-            reset: Cell::new(false),
+            reset: AtomicBool::new(false),
         };
         self.with_sftp_result(
             elevated,
             async |connection| operation(connection, &session).await,
-            |_| !session.reset.get(),
+            |_| !session.reset.load(Ordering::Relaxed),
         )
         .await
     }
@@ -157,6 +161,20 @@ impl Remote for SshRemote<'_> {
         })
         .await
         .map_err(|_| error("SERVER_CERTS_TIMEOUT"))?
+    }
+
+    async fn exec_with_stdin(
+        &mut self,
+        command: &str,
+        stdin: &[u8],
+        password: Option<&PasswordSource<'_>>,
+        stdout_limit: usize,
+    ) -> Result<ExecOutput, String> {
+        let mut channel = self
+            .session()
+            .await
+            .map_err(|_| error("SERVER_CERTS_EXEC_FAILED"))?;
+        exec_with_stdin(&mut channel, command, stdin, password, stdout_limit, PHASE).await
     }
 
     async fn elevated_dump(
@@ -441,13 +459,13 @@ fn resets_write_session(error: &Error, elevated: bool) -> bool {
 
 struct WriteSession {
     elevated: bool,
-    reset: Cell<bool>,
+    reset: AtomicBool,
 }
 
 impl WriteSession {
     fn error(&self, error: Error) -> WriteError {
         if resets_write_session(&error, self.elevated) {
-            self.reset.set(true);
+            self.reset.store(true, Ordering::Relaxed);
         }
         match error {
             Error::Status(reply) => write_status(reply.status_code),
@@ -471,7 +489,7 @@ impl WriteSession {
         match timeout(budget, operation).await {
             Ok(result) => result,
             Err(_) => {
-                self.reset.set(true);
+                self.reset.store(true, Ordering::Relaxed);
                 Err(WriteError::failed())
             }
         }
@@ -535,9 +553,9 @@ fn new_dir_attrs() -> FileAttributes {
     mode_attrs(0o700)
 }
 
-async fn apply_owner_mode(
+async fn apply_owner_mode<F: Future<Output = Result<(), WriteError>>>(
     entry: NewEntry,
-    mut set: impl AsyncFnMut(FileAttributes) -> Result<(), WriteError>,
+    mut set: impl FnMut(FileAttributes) -> F,
 ) -> Result<(), WriteError> {
     if entry.uid.is_some() || entry.gid.is_some() {
         // SFTP v3 sends IDs as a pair. POSIX chown uses -1 to leave an ID alone.
@@ -572,7 +590,7 @@ async fn finish_create(
         // Without an exclusive-create acknowledgement, removing the path could
         // delete an entry created by someone else.
         Creation::Pending => {
-            session.reset.set(true);
+            session.reset.store(true, Ordering::Relaxed);
             Err(WriteError::incomplete(path))
         }
         Creation::Confirmed => {
@@ -670,7 +688,7 @@ async fn mkdir_exclusive(
                 .create(raw, path, &mut state, raw.mkdir(path, new_dir_attrs()))
                 .await?;
             require_kind(raw, session, path, Some(FileKind::Dir)).await?;
-            apply_owner_mode(entry, async |attrs| {
+            apply_owner_mode(entry, |attrs| async move {
                 set_path_attrs(connection, session, path, attrs, Some(FileKind::Dir)).await
             })
             .await
@@ -707,14 +725,15 @@ async fn write_new_file(
                     .await
                     .map_err(|error| session.error(error))?;
             }
-            apply_owner_mode(entry, async |attrs| {
-                raw.fsetstat(file.as_str(), attrs)
+            let file = file.as_str();
+            apply_owner_mode(entry, |attrs| async move {
+                raw.fsetstat(file, attrs)
                     .await
                     .map_err(|error| session.error(error))?;
                 Ok(())
             })
             .await?;
-            raw.close(file.as_str())
+            raw.close(file)
                 .await
                 .map_err(|error| session.error(error))?;
             Ok(())
@@ -797,7 +816,7 @@ impl RemoteWrite for SshRemote<'_> {
             session
                 .bounded(
                     PHASE,
-                    apply_owner_mode(NewEntry { uid, gid, mode }, async |attrs| {
+                    apply_owner_mode(NewEntry { uid, gid, mode }, |attrs| async move {
                         set_path_attrs(connection, session, path, attrs, None).await
                     }),
                 )
@@ -879,7 +898,7 @@ mod write_tests {
     fn test_session() -> WriteSession {
         WriteSession {
             elevated: false,
-            reset: Cell::new(false),
+            reset: AtomicBool::new(false),
         }
     }
 
@@ -920,7 +939,7 @@ mod write_tests {
         let result = session
             .bounded(Duration::ZERO, std::future::pending())
             .await;
-        assert!(session.reset.get());
+        assert!(session.reset.load(Ordering::Relaxed));
         let mut cleaned = false;
         let error = finish_create(&session, "/partial", Creation::Confirmed, result, async {
             cleaned = true;
@@ -957,13 +976,13 @@ mod write_tests {
         };
         for owner_fails in [false, true] {
             let mut requests = Vec::new();
-            let result = apply_owner_mode(entry, async |attrs| {
+            let result = apply_owner_mode(entry, |attrs| {
                 requests.push(attrs);
-                if owner_fails {
+                std::future::ready(if owner_fails {
                     Err(WriteError::Denied)
                 } else {
                     Ok(())
-                }
+                })
             })
             .await;
             let mut cleaned = false;
@@ -1204,7 +1223,7 @@ mod sftp_tests {
         assert!(!connection.extensions.contains_key(LSETSTAT));
         let session = WriteSession {
             elevated: false,
-            reset: Cell::new(false),
+            reset: AtomicBool::new(false),
         };
         let entry = NewEntry {
             uid: None,

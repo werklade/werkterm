@@ -216,6 +216,25 @@ struct FakeRemote {
     tree: HashMap<String, FakeNode>,
     write_calls: Vec<(String, bool, WriteCall)>,
     write_errors: HashMap<String, WriteError>,
+    key_to_generate: String,
+    generated_csr: String,
+    openssl_fails: bool,
+    require_elevated_writes: bool,
+    openssl_stdin: Vec<(bool, Vec<u8>)>,
+    failed_removal: Option<String>,
+    openssl_stderr: String,
+    openssl_error: Option<String>,
+    deny_removal_once: Option<String>,
+    squat_key: bool,
+}
+
+/// Inverse of `crate::ssh::quote` for the fake's `sh -c` commands.
+fn unquote(quoted: &str) -> String {
+    quoted
+        .strip_prefix('\'')
+        .and_then(|rest| rest.strip_suffix('\''))
+        .unwrap()
+        .replace("'\\''", "'")
 }
 
 impl Remote for FakeRemote {
@@ -240,6 +259,50 @@ impl Remote for FakeRemote {
         Ok(ExecOutput {
             stdout: stdout.as_bytes().to_vec(),
             exit: Some(exit),
+            ..ExecOutput::default()
+        })
+    }
+
+    async fn exec_with_stdin(
+        &mut self,
+        command: &str,
+        stdin: &[u8],
+        password: Option<&PasswordSource<'_>>,
+        stdout_limit: usize,
+    ) -> Result<ExecOutput, String> {
+        assert_eq!(stdout_limit, MAX_WRITE_BYTES);
+        self.commands.push(command.into());
+        self.openssl_stdin
+            .push((password.is_some(), stdin.to_vec()));
+        assert!(!self.require_elevated_writes || password.is_some());
+        // Plain commands are wrapped in `sh -c`; elevated ones get theirs from sudo_command.
+        let inner = match command.strip_prefix("sh -c ") {
+            Some(rest) => {
+                assert!(password.is_none());
+                unquote(rest)
+            }
+            None => {
+                assert!(password.is_some());
+                command.to_owned()
+            }
+        };
+        if let Some(error) = &self.openssl_error {
+            return Err(error.clone());
+        }
+        if stdin.is_empty() {
+            let path = self.key_to_generate.clone();
+            assert!(inner.ends_with(&format!(" -out {}", crate::ssh::quote(&path))));
+            self.insert_node(&path, FakeNode::new(FileKind::File, 0o600, b""))
+                .unwrap();
+            return Ok(ExecOutput {
+                stderr: self.openssl_stderr.as_bytes().to_vec(),
+                exit: Some(u32::from(self.openssl_fails)),
+                ..ExecOutput::default()
+            });
+        }
+        Ok(ExecOutput {
+            stdout: self.generated_csr.as_bytes().to_vec(),
+            exit: Some(0),
             ..ExecOutput::default()
         })
     }
@@ -1904,7 +1967,18 @@ impl FakeRemote {
         elevated: bool,
         call: WriteCall,
     ) -> Result<(), WriteError> {
+        let removing = matches!(call, WriteCall::RemoveFile | WriteCall::RemoveDir);
         self.write_calls.push((path.into(), elevated, call));
+        if self.require_elevated_writes && !elevated {
+            return Err(WriteError::Denied);
+        }
+        if removing && self.failed_removal.as_deref() == Some(path) {
+            return Err(WriteError::failed());
+        }
+        if removing && self.deny_removal_once.as_deref() == Some(path) {
+            self.deny_removal_once = None;
+            return Err(WriteError::Denied);
+        }
         self.write_errors.get(path).cloned().map_or(Ok(()), Err)
     }
 
@@ -1988,15 +2062,22 @@ impl RemoteWrite for FakeRemote {
         check_parents(self, path, elevated, allowed_uids).await?;
         self.write_call(path, elevated, WriteCall::Mkdir(0o700))?;
         self.insert_node(path, FakeNode::new(FileKind::Dir, 0o700, b""))?;
-        self.set_owner_mode(
-            path,
-            entry.uid,
-            entry.gid,
-            entry.mode,
-            elevated,
-            allowed_uids,
-        )
-        .await
+        let result = self
+            .set_owner_mode(
+                path,
+                entry.uid,
+                entry.gid,
+                entry.mode,
+                elevated,
+                allowed_uids,
+            )
+            .await;
+        // Someone else places a file at the key path inside our fresh directory.
+        let key = self.key_to_generate.clone();
+        if self.squat_key && key.rsplit_once('/').map(|(parent, _)| parent) == Some(path) {
+            self.insert_node(&key, FakeNode::new(FileKind::File, 0o644, b""))?;
+        }
+        result
     }
 
     async fn set_owner_mode(
@@ -3127,4 +3208,562 @@ async fn renewal_moves_only_the_primary_www_name_and_warns_for_ed25519() {
         plan["warnings"],
         json!(["SERVER_CERTS_RENEWAL_KEY_TYPE_CHANGED"])
     );
+}
+
+fn signed_renewal_csr(name: &str) -> String {
+    signed_renewal_csr_with_cn(name, name)
+}
+
+fn signed_renewal_csr_with_cn(name: &str, common_name: &str) -> String {
+    let mut params = CertificateParams::new(vec![name.into()]).unwrap();
+    params
+        .distinguished_name
+        .push(DnType::CommonName, common_name);
+    params
+        .serialize_request(&KeyPair::generate().unwrap())
+        .unwrap()
+        .pem()
+        .unwrap()
+}
+
+async fn prepare_fixture(nested: bool) -> (FakeRemote, ServerConfig, Value, Value) {
+    let host = "renewal.example.test";
+    let mut config = config();
+    let (leaf, key) = if nested {
+        config.layout = StoreLayout::Nested;
+        config.key_folder = Some("/keys".into());
+        config.csr_folder = Some("/requests".into());
+        (
+            format!("/certs/{host}/08.2027-11.2027/leaf.crt"),
+            format!("/keys/{host}/08.2027-11.2027/site.key"),
+        )
+    } else {
+        (
+            format!("/certs/{host}-2027.08-2027.11/leaf.crt"),
+            format!("/certs/{host}-2027.08-2027.11/site.key"),
+        )
+    };
+    let (mut remote, target) = renewal_fixture(&leaf, &key);
+    for root in ["/keys", "/requests", &format!("/certs/{host}")] {
+        remote
+            .tree
+            .insert(root.into(), FakeNode::new(FileKind::Dir, 0o755, b""));
+    }
+    let period = json!({"from":[2027,12], "to":[2028,3]});
+    let plan = renewal_plan_with_period(&mut remote, &config, target.clone(), Some(period))
+        .await
+        .unwrap();
+    let expect = json!({
+        "periodName": plan["period"]["name"],
+        "keyPath": plan["keyPath"],
+        "csrPath": plan["csrPath"],
+        "names": plan["names"],
+        "create": plan["create"].as_array().unwrap().iter().map(|entry| &entry["path"]).collect::<Vec<_>>(),
+    });
+    remote.key_to_generate = expect["keyPath"].as_str().unwrap().into();
+    remote.generated_csr = signed_renewal_csr(host);
+    (remote, config, target, expect)
+}
+
+async fn prepare_renewal(
+    remote: &mut FakeRemote,
+    config: &ServerConfig,
+    target: Value,
+    expect: Value,
+    overrides: Value,
+) -> Result<Value, String> {
+    let mut status = if config.sudo {
+        SudoStatus::NotNeeded
+    } else {
+        SudoStatus::Off
+    };
+    let result = renewal::prepare::prepare(
+        remote,
+        config,
+        &|| Box::pin(async { Ok(Some(Zeroizing::new(PASSWORD.into()))) }),
+        &mut status,
+        renewal::prepare::Options {
+            target: serde_json::from_value(target).unwrap(),
+            expect: serde_json::from_value(expect).unwrap(),
+            period: Some(serde_json::from_value(json!({"from":[2027,12], "to":[2028,3]})).unwrap()),
+            key: serde_json::from_value(overrides["key"].clone()).unwrap(),
+            subject_org: serde_json::from_value(overrides["subjectOrg"].clone()).unwrap(),
+            store: serde_json::from_value(overrides["store"].clone()).unwrap(),
+        },
+        OffsetDateTime::now_utc(),
+    )
+    .await;
+    assert!(!remote.file_reads.iter().any(|path| path.ends_with(".key")));
+    result.map(|value| serde_json::to_value(value).unwrap())
+}
+
+#[tokio::test]
+async fn prepares_flat_and_nested_renewals_and_keeps_keys_remote() {
+    for nested in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut remote, mut config, target, expect) = prepare_fixture(nested).await;
+        config.sudo = nested;
+        remote.require_elevated_writes = nested;
+        let key = if nested {
+            json!({"kind":"ec", "curve":"P-256"})
+        } else {
+            json!({"kind":"rsa", "bits":3072})
+        };
+        let mut reordered = expect.clone();
+        reordered["create"].as_array_mut().unwrap().reverse();
+        let result = prepare_renewal(
+            &mut remote,
+            &config,
+            target,
+            reordered,
+            json!({
+                "store":{"base":temp.path()}, "key":key, "subjectOrg":"Example #1 $literal",
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["created"], expect["create"]);
+        assert_eq!(result["period"]["name"], expect["periodName"]);
+        let key_path = result["keyPath"].as_str().unwrap();
+        let csr_path = result["csrPath"].as_str().unwrap();
+        assert_eq!(remote.tree[key_path].meta.mode, 0o600);
+        assert!(remote.tree[csr_path].meta.mode <= 0o644);
+        let folder = std::path::Path::new(result["recordFolder"].as_str().unwrap());
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 2);
+        let record = crate::certs::renewal_record::read_record(folder)
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.details.key_on_server, Some(true));
+        assert_eq!(record.details.order_options, ["www.renewal.example.test"]);
+        assert_eq!(record.details.remote.key_path.as_deref(), Some(key_path));
+        assert_eq!(
+            std::fs::read_to_string(folder.join("renewal.example.test.csr")).unwrap(),
+            result["csrPem"].as_str().unwrap()
+        );
+        let commands = remote
+            .commands
+            .iter()
+            .filter(|command| command.contains(" genpkey ") || command.contains(" req -new "))
+            .collect::<Vec<_>>();
+        let (key_command, csr_command) = if nested {
+            (
+                "umask 077; set -C; /usr/bin/openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -out '/keys/renewal.example.test/12.2027-03.2028/site.key'".to_owned(),
+                format!("/usr/bin/openssl req -new -key '{key_path}' -config /dev/stdin -batch"),
+            )
+        } else {
+            (
+                r"sh -c 'umask 077; set -C; /usr/bin/openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out '\''/certs/renewal.example.test-2027.12-2028.03/site.key'\'''".to_owned(),
+                format!(r"sh -c '/usr/bin/openssl req -new -key '\''{key_path}'\'' -config /dev/stdin -batch'"),
+            )
+        };
+        assert_eq!(commands, [&key_command, &csr_command]);
+        assert!(
+            remote
+                .write_calls
+                .iter()
+                .any(|(path, _, call)| path == key_path
+                    && matches!(call, WriteCall::SetOwnerMode { mode: 0o600, .. }))
+        );
+        assert_eq!(remote.openssl_stdin, [
+            (nested, vec![]),
+            (nested, b"[req]\ndistinguished_name = dn\nreq_extensions = extensions\nprompt = no\nutf8 = yes\ndefault_md = sha256\n[dn]\nCN = renewal.example.test\nO = \"Example #1 \\$literal\"\n[extensions]\nsubjectAltName = DNS:renewal.example.test\n".to_vec()),
+        ]);
+    }
+}
+
+#[tokio::test]
+async fn renewal_rejects_stale_expectations_and_config_injection_without_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut remote, config, target, expect) = prepare_fixture(false).await;
+    for (field, wrong) in [
+        ("periodName", json!("wrong")),
+        ("keyPath", json!("/wrong.key")),
+        ("csrPath", json!("/wrong.csr")),
+        ("names", json!(["different.example.test"])),
+        ("create", json!([])),
+    ] {
+        let mut stale = expect.clone();
+        stale[field] = wrong;
+        assert_eq!(
+            prepare_renewal(
+                &mut remote,
+                &config,
+                target.clone(),
+                stale,
+                json!({"store":{"base":temp.path()}})
+            )
+            .await
+            .unwrap_err(),
+            "SERVER_CERTS_RENEWAL_CHANGED",
+        );
+    }
+    assert_eq!(
+        prepare_renewal(
+            &mut remote,
+            &config,
+            target,
+            expect,
+            json!({
+                "store":{"base":temp.path()}, "subjectOrg":"Example\nCN = injected.example.test",
+            })
+        )
+        .await
+        .unwrap_err(),
+        "SERVER_CERTS_RENEWAL_INVALID_ORG",
+    );
+    assert!(remote.write_calls.is_empty());
+    assert!(remote.openssl_stdin.is_empty());
+    assert_eq!(temp.path().read_dir().unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn renewal_rolls_back_on_openssl_csr_and_record_failures() {
+    for failure in ["openssl", "SAN", "CN", "record", "cleanup"] {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut remote, config, target, expect) = prepare_fixture(true).await;
+        let base = if failure == "record" {
+            temp.path().join("missing")
+        } else {
+            temp.path().to_owned()
+        };
+        let key = expect["keyPath"].as_str().unwrap();
+        let csr = expect["csrPath"].as_str().unwrap();
+        if failure == "openssl" {
+            remote.openssl_fails = true;
+            remote.openssl_stderr =
+                "\n  \r\nunable to write \u{1b}[31m'key'\u{202E}\nsecond line\n".into();
+        }
+        if failure == "SAN" || failure == "cleanup" {
+            remote.generated_csr = signed_renewal_csr("wrong.example.test");
+        }
+        if failure == "CN" {
+            remote.generated_csr =
+                signed_renewal_csr_with_cn("renewal.example.test", "other.example.test");
+        }
+        if failure == "cleanup" {
+            remote.failed_removal = Some(key.into());
+        }
+        let error = prepare_renewal(
+            &mut remote,
+            &config,
+            target,
+            expect.clone(),
+            json!({"store":{"base":base}}),
+        )
+        .await
+        .unwrap_err();
+        match failure {
+            "openssl" => assert_eq!(
+                error,
+                ui_err("SERVER_CERTS_RENEWAL_OPENSSL_FAILED")
+                    .detail(r"unable to write \u{1b}[31m'key'\u{202e}")
+                    .to_string()
+            ),
+            "SAN" | "CN" => assert_eq!(error, "CERT_RENEWAL_CSR_INVALID"),
+            "cleanup" => {
+                assert_eq!(
+                    error,
+                    ui_err("SERVER_CERTS_RENEWAL_ROLLBACK_INCOMPLETE")
+                        .arg("cause", "CERT_RENEWAL_CSR_INVALID")
+                        // The key stays, so its non-empty parents stay as well.
+                        .arg(
+                            "paths",
+                            "/keys/renewal.example.test/12.2027-03.2028/site.key, /keys/renewal.example.test/12.2027-03.2028, /keys/renewal.example.test"
+                        )
+                        .to_string()
+                );
+            }
+            _ => assert!(
+                remote
+                    .write_calls
+                    .iter()
+                    .any(|(path, _, call)| path == csr && *call == WriteCall::RemoveFile)
+            ),
+        }
+        let removed = remote
+            .write_calls
+            .iter()
+            .filter_map(|(path, _, call)| {
+                matches!(call, WriteCall::RemoveDir | WriteCall::RemoveFile)
+                    .then_some(path.as_str())
+            })
+            .collect::<Vec<_>>();
+        let expected = expect["create"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .map(|path| path.as_str().unwrap())
+            .filter(|path| *path != csr || failure == "record")
+            .collect::<Vec<_>>();
+        assert_eq!(removed, expected);
+        if failure != "cleanup" {
+            assert!(expected.iter().all(|path| !remote.tree.contains_key(*path)));
+        }
+        assert_eq!(temp.path().read_dir().unwrap().count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn csr_config_is_sent_only_after_sudo_ready() {
+    let config = b"[req]\nprompt = no\n";
+    for ready in [true, false] {
+        let mut channel = FakeExec {
+            messages: [
+                stderr(SUDO_PROMPT),
+                stderr("[werkterm-sudo-"),
+                stderr("ready]\n"),
+                ChannelMsg::ExitStatus { exit_status: 0 },
+            ]
+            .into(),
+            ..FakeExec::default()
+        };
+        if !ready {
+            channel.messages.truncate(1);
+        }
+        let result = exec::exec_with_stdin(
+            &mut channel,
+            "openssl req",
+            config,
+            Some(&|| Box::pin(async { Ok(Some(Zeroizing::new(PASSWORD.into()))) })),
+            MAX_WRITE_BYTES,
+            PHASE,
+        )
+        .await;
+        if ready {
+            assert_eq!(result.unwrap().exit, Some(0));
+            assert_eq!(channel.writes_after_reads, [1, 3]);
+            assert_eq!(
+                channel.input,
+                [format!("{PASSWORD}\n").as_bytes(), config].concat()
+            );
+        } else {
+            assert!(result.is_err());
+            assert_eq!(channel.writes_after_reads, [1]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn renewal_refuses_unsafe_existing_and_missing_openssl_plans() {
+    let temp = tempfile::tempdir().unwrap();
+    for code in [
+        "SERVER_CERTS_WRITE_UNSAFE_PATH",
+        "SERVER_CERTS_RENEWAL_PERIOD_EXISTS",
+        "SERVER_CERTS_RENEWAL_OPENSSL_MISSING",
+    ] {
+        let (mut remote, config, target, expect) = prepare_fixture(false).await;
+        match code {
+            "SERVER_CERTS_WRITE_UNSAFE_PATH" => {
+                remote.tree.get_mut(FOLDER).unwrap().meta.mode = 0o777
+            }
+            "SERVER_CERTS_RENEWAL_PERIOD_EXISTS" => {
+                let (folder, _) = expect["keyPath"]
+                    .as_str()
+                    .unwrap()
+                    .rsplit_once('/')
+                    .unwrap();
+                remote
+                    .tree
+                    .insert(folder.into(), FakeNode::new(FileKind::Dir, 0o755, b""));
+            }
+            _ => remote.openssl_path = None,
+        }
+        let err = prepare_renewal(
+            &mut remote,
+            &config,
+            target,
+            expect,
+            json!({"store":{"base":temp.path()}}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, code);
+        assert!(remote.write_calls.is_empty());
+        assert!(remote.openssl_stdin.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn csr_exec_rejects_stdout_over_64_kib() {
+    let mut channel = FakeExec {
+        messages: [ChannelMsg::Data {
+            data: vec![b'x'; MAX_WRITE_BYTES + 1].into(),
+        }]
+        .into(),
+        ..FakeExec::default()
+    };
+    let err = exec::exec_with_stdin(
+        &mut channel,
+        "openssl req",
+        b"config",
+        None,
+        MAX_WRITE_BYTES,
+        PHASE,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(err, "SERVER_CERTS_TOO_LARGE");
+    assert!(channel.closed);
+}
+
+#[tokio::test]
+async fn renewal_org_accepts_apostrophes_and_rejects_breakouts() {
+    for (org, valid) in [
+        ("O'Reilly & Söhne", true),
+        ("Quote \" Inc", false),
+        ("Back \\ Slash", false),
+        ("Tab\tInc", false),
+        ("Evil \u{202E}cnI", false),
+        ("Zero\u{200B}Width", false),
+        ("Bom\u{FEFF}", false),
+        ("   ", false),
+        (&"x".repeat(65), false),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut remote, config, target, expect) = prepare_fixture(false).await;
+        let result = prepare_renewal(
+            &mut remote,
+            &config,
+            target,
+            expect,
+            json!({"store":{"base":temp.path()}, "subjectOrg":org}),
+        )
+        .await;
+        if valid {
+            result.unwrap();
+            let (_, config) = &remote.openssl_stdin[1];
+            let config = String::from_utf8(config.clone()).unwrap();
+            assert!(config.contains(&format!("O = \"{org}\"\n")), "{config}");
+        } else {
+            assert_eq!(
+                result.unwrap_err(),
+                "SERVER_CERTS_RENEWAL_INVALID_ORG",
+                "{org:?}"
+            );
+            assert!(remote.write_calls.is_empty());
+            assert!(remote.openssl_stdin.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn renewal_runs_with_nopasswd_sudo_without_sending_a_password() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut remote, mut config, target, expect) = prepare_fixture(true).await;
+    config.sudo = true;
+    remote.require_elevated_writes = true;
+    remote.nopasswd = true;
+    let result = prepare_renewal(
+        &mut remote,
+        &config,
+        target,
+        expect.clone(),
+        json!({"store":{"base":temp.path()}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["created"], expect["create"]);
+    assert_eq!(remote.elevated, Some(SudoStatus::Nopasswd));
+    assert_eq!(remote.password_writes, 0);
+    assert!(remote.openssl_stdin.iter().all(|(elevated, _)| *elevated));
+}
+
+#[tokio::test]
+async fn renewal_rollback_retries_denied_elevated_removals() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut remote, mut config, target, expect) = prepare_fixture(true).await;
+    config.sudo = true;
+    remote.require_elevated_writes = true;
+    remote.generated_csr = signed_renewal_csr("wrong.example.test");
+    let key = expect["keyPath"].as_str().unwrap().to_owned();
+    remote.deny_removal_once = Some(key.clone());
+    let error = prepare_renewal(
+        &mut remote,
+        &config,
+        target,
+        expect.clone(),
+        json!({"store":{"base":temp.path()}}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error, "CERT_RENEWAL_CSR_INVALID");
+    let key_removals = remote
+        .write_calls
+        .iter()
+        .filter(|(path, _, call)| *path == key && *call == WriteCall::RemoveFile)
+        .map(|(_, elevated, _)| *elevated)
+        .collect::<Vec<_>>();
+    assert_eq!(key_removals, [true, true]);
+    assert!(!remote.tree.contains_key(&key));
+}
+
+#[tokio::test]
+async fn renewal_refuses_an_existing_key_and_keeps_the_foreign_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut remote, config, target, expect) = prepare_fixture(false).await;
+    remote.squat_key = true;
+    let key = expect["keyPath"].as_str().unwrap();
+    let (folder, _) = key.rsplit_once('/').unwrap();
+    let error = prepare_renewal(
+        &mut remote,
+        &config,
+        target,
+        expect.clone(),
+        json!({"store":{"base":temp.path()}}),
+    )
+    .await
+    .unwrap_err();
+    // The foreign file blocks removing our folder, so both stay for manual cleanup.
+    assert_eq!(
+        error,
+        ui_err("SERVER_CERTS_RENEWAL_ROLLBACK_INCOMPLETE")
+            .arg("cause", "SERVER_CERTS_WRITE_EXISTS")
+            .arg("paths", folder)
+            .to_string()
+    );
+    assert!(remote.openssl_stdin.is_empty());
+    assert!(remote.tree.contains_key(key));
+    let changes = remote
+        .write_calls
+        .iter()
+        .filter(|(_, _, call)| !matches!(call, WriteCall::SetOwnerMode { .. }))
+        .map(|(path, _, call)| (path.as_str(), call))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        changes,
+        [
+            (folder, &WriteCall::Mkdir(0o700)),
+            (folder, &WriteCall::RemoveDir)
+        ]
+    );
+    assert_eq!(temp.path().read_dir().unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn renewal_names_openssl_exec_failures_separately_from_the_scan() {
+    for (raised, expected) in [
+        (
+            "SERVER_CERTS_EXEC_FAILED",
+            "SERVER_CERTS_RENEWAL_EXEC_FAILED",
+        ),
+        ("SUDO_FAILED", "SERVER_CERTS_RENEWAL_SUDO_FAILED"),
+        ("SERVER_CERTS_TIMEOUT", "SERVER_CERTS_RENEWAL_TIMEOUT"),
+        ("SERVER_CERTS_TOO_LARGE", "SERVER_CERTS_TOO_LARGE"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut remote, config, target, expect) = prepare_fixture(false).await;
+        remote.openssl_error = Some(raised.into());
+        let error = prepare_renewal(
+            &mut remote,
+            &config,
+            target,
+            expect,
+            json!({"store":{"base":temp.path()}}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, expected);
+    }
 }

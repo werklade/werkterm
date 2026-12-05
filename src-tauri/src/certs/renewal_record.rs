@@ -80,6 +80,10 @@ pub struct RecordDetails {
     pub period: Option<Period>,
     pub remote: Remote,
     pub names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order_options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_on_server: Option<bool>,
 }
 
 /// Record paths are not an authorization source. Later server steps must build a
@@ -148,6 +152,11 @@ impl Record {
                     || period.from > period.to
             })
             || validate_names(&details.names).is_err()
+            || (!details.order_options.is_empty()
+                && validate_names(&details.order_options).is_err())
+            || details.key_on_server.is_some_and(|value| {
+                value != (self.mode == Mode::Server && remote.key_path.is_some())
+            })
         {
             return Err(INVALID.into());
         }
@@ -193,8 +202,6 @@ pub fn read_record(folder: &Path) -> Result<Option<Record>, String> {
     Ok(Some(record))
 }
 
-// The server renewal workflow calls this after retrieving the generated CSR.
-#[allow(dead_code)]
 pub fn create_server_record_folder(
     base: &str,
     project: Option<&str>,

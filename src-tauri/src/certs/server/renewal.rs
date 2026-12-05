@@ -1,3 +1,5 @@
+pub(super) mod prepare;
+
 use super::{
     ServerConfig, StoreLayout, SudoStatus,
     discovery::{Discovery, ReadError, child_path, warn_once},
@@ -67,9 +69,9 @@ fn default_period(date: Date) -> RenewalMonths {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Period {
+pub(super) struct Period {
     name: String,
     from: SchemeMonth,
     to: SchemeMonth,
@@ -98,7 +100,7 @@ struct PreviousFiles {
     chain: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum EntryKind {
     Dir,
@@ -166,6 +168,8 @@ pub struct RenewalPlan {
     openssl: Openssl,
     sudo_status: SudoStatus,
     warnings: Vec<&'static str>,
+    #[serde(skip)]
+    login_uid: Option<u32>,
 }
 
 fn read_error(err: ReadError) -> String {
@@ -600,6 +604,7 @@ async fn check_create_parents(
     plan: &mut RenewalPlan,
 ) {
     let login_uid = write_login_uid(discovery.remote).await;
+    plan.login_uid = login_uid;
     let allowed_uids = login_uid.as_slice();
     let mut planned_dirs = Vec::new();
     for entry in &plan.create {
@@ -660,13 +665,23 @@ pub(super) async fn plan<'a>(
     password: &'a PasswordSource<'a>,
     status: &'a mut SudoStatus,
 ) -> Result<RenewalPlan, String> {
+    let mut discovery = Discovery::new(remote, password, status);
+    plan_with_discovery(&mut discovery, config, target, period, now).await
+}
+
+async fn plan_with_discovery(
+    discovery: &mut Discovery<'_, impl RemoteWrite>,
+    config: &ServerConfig,
+    target: RenewalTarget,
+    period: Option<RenewalMonths>,
+    now: OffsetDateTime,
+) -> Result<RenewalPlan, String> {
     let months = period
         .unwrap_or_else(|| default_period(now.date()))
         .validate()?;
     let certificate = target.certificate_path;
     validate_write_path(&certificate).map_err(read_error)?;
     let store = Store::locate(config, &certificate)?;
-    let mut discovery = Discovery::new(remote, password, status);
     let bytes = discovery.file(&certificate).await.map_err(read_error)?;
     let mut names = None;
     let cert = view_store_with_der(&bytes, now.unix_timestamp(), &mut |der| {
@@ -751,10 +766,11 @@ pub(super) async fn plan<'a>(
         create: Vec::new(),
         openssl: Openssl::default(),
         sudo_status: SudoStatus::Off,
+        login_uid: None,
     };
     if let Some(store) = store {
-        store.fill(&mut plan, &mut discovery).await?;
-        check_create_parents(&mut discovery, &mut plan).await;
+        store.fill(&mut plan, discovery).await?;
+        check_create_parents(discovery, &mut plan).await;
     }
     plan.openssl = openssl(discovery.remote).await;
     plan.sudo_status = discovery.sudo_status();

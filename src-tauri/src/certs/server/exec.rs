@@ -107,6 +107,16 @@ pub(crate) async fn negotiate_sudo(
     get_password: &PasswordSource<'_>,
     budget: Duration,
 ) -> Result<(SudoStatus, ExecOutput), SudoStatus> {
+    negotiate_sudo_capped(channel, command, get_password, budget, MAX_BYTES).await
+}
+
+async fn negotiate_sudo_capped(
+    channel: &mut impl ExecChannel,
+    command: &str,
+    get_password: &PasswordSource<'_>,
+    budget: Duration,
+    stdout_limit: usize,
+) -> Result<(SudoStatus, ExecOutput), SudoStatus> {
     // Once the password was sent, any end without READY counts as a failed attempt, so the
     // caller never sends the same password again (sudo may exit without a second prompt,
     // e.g. with passwd_tries=1 or pam_faillock).
@@ -189,7 +199,7 @@ pub(crate) async fn negotiate_sudo(
                     }
                     ChannelMsg::Data { data } => {
                         output
-                            .append_stdout(&data)
+                            .append_stdout(&data, stdout_limit)
                             .map_err(|_| SudoStatus::Failed)?;
                     }
                     ChannelMsg::ExitStatus { .. }
@@ -230,9 +240,43 @@ pub(super) async fn exec_capped(
     output.map_err(|_| error("SERVER_CERTS_TIMEOUT"))?
 }
 
+pub(super) async fn exec_with_stdin(
+    channel: &mut impl ExecChannel,
+    command: &str,
+    stdin: &[u8],
+    password: Option<&PasswordSource<'_>>,
+    stdout_limit: usize,
+    budget: Duration,
+) -> Result<ExecOutput, String> {
+    let output = tokio::time::timeout(budget, async {
+        let buffered = if let Some(password) = password {
+            negotiate_sudo_capped(
+                channel,
+                &sudo_command(command),
+                password,
+                budget,
+                stdout_limit,
+            )
+            .await
+            .map_err(|status| error(status.error_code()))?
+            .1
+        } else {
+            channel.start(command).await?;
+            ExecOutput::default()
+        };
+        if !stdin.is_empty() {
+            channel.write(stdin).await?;
+        }
+        collect_capped(channel, buffered, stdout_limit).await
+    })
+    .await;
+    let _ = tokio::time::timeout(budget, channel.close()).await;
+    output.map_err(|_| error("SERVER_CERTS_TIMEOUT"))?
+}
+
 impl ExecOutput {
-    fn append_stdout(&mut self, data: &[u8]) -> Result<(), String> {
-        if data.len() > MAX_BYTES - self.stdout.len() {
+    fn append_stdout(&mut self, data: &[u8], limit: usize) -> Result<(), String> {
+        if data.len() > limit.saturating_sub(self.stdout.len()) {
             return Err(error("SERVER_CERTS_TOO_LARGE"));
         }
         self.stdout.extend_from_slice(data);
@@ -242,13 +286,24 @@ impl ExecOutput {
 
 pub(super) async fn collect(
     channel: &mut impl ExecChannel,
-    mut output: ExecOutput,
+    output: ExecOutput,
 ) -> Result<ExecOutput, String> {
+    collect_capped(channel, output, MAX_BYTES).await
+}
+
+async fn collect_capped(
+    channel: &mut impl ExecChannel,
+    mut output: ExecOutput,
+    stdout_limit: usize,
+) -> Result<ExecOutput, String> {
+    if output.stdout.len() > stdout_limit {
+        return Err(error("SERVER_CERTS_TOO_LARGE"));
+    }
     channel.eof().await?;
     while let Some(message) = channel.receive().await {
         match message {
             ChannelMsg::Data { data } => {
-                output.append_stdout(&data)?;
+                output.append_stdout(&data, stdout_limit)?;
             }
             ChannelMsg::ExtendedData { data, .. } => {
                 let remaining = MAX_STDERR - output.stderr.len();

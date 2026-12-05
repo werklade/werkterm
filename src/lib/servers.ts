@@ -99,6 +99,35 @@ export interface RenewalPlan {
   warnings: string[];
 }
 
+export interface RenewalExpect {
+  periodName: string;
+  keyPath: string;
+  csrPath: string;
+  names: string[];
+  create: string[];
+}
+
+export type RenewalKey = { kind: "rsa"; bits: 2048 | 3072 | 4096 } | { kind: "ec"; curve: "P-256" | "P-384" };
+
+export interface RenewalPrepareOptions {
+  target: RenewalTarget;
+  period?: RenewalMonths;
+  expect: RenewalExpect;
+  key?: RenewalKey;
+  subjectOrg?: string | null;
+  store: { base: string; project?: string };
+}
+
+export interface PreparedRenewal {
+  recordFolder: string;
+  period: RenewalPlan["period"];
+  keyPath: string;
+  csrPath: string;
+  csrPem: string;
+  created: string[];
+  warnings: string[];
+}
+
 export type SchemeFolderEntry = { name: string; used: boolean; linkTarget: string | null } & (
   | { kind: "scheme"; fqdn: string; from: SchemeMonth; to: SchemeMonth }
   | { kind: "other" }
@@ -211,6 +240,12 @@ export const planServerRenewal = (
   target: RenewalTarget,
   period?: RenewalMonths,
 ) => invoke<RenewalPlan>("server_certs_renewal_plan", { server, onPrompt, target, period });
+
+export const prepareServerRenewal = (
+  server: ServerConnection,
+  onPrompt: Channel<SshPrompt>,
+  options: RenewalPrepareOptions,
+) => invoke<PreparedRenewal>("server_certs_renewal_prepare", { ...options, server, onPrompt });
 
 export const detectServerStore = (
   server: Required<Pick<ServerConnection, "id" | "name" | "sessionId" | "sudo" | "warnDays">>,
