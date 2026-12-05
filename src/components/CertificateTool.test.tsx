@@ -339,7 +339,7 @@ describe("overview toolbar, summary and sections", () => {
     expect(render(<EntryCard entry={entries[2]} now={NOW} onView={noop} onReveal={noop} onExport={noop} onMove={noop} />)).not.toContain("<dt>Projekt</dt>");
   });
   it("lists the projects in the move dialog and preselects the current one", () => {
-    const html = render(<MoveDialog entry={entries[0]} baseDir="/certs" projects={["Kunde B", "Kunde A"]} onClose={noop} onMoved={noop} />);
+    const html = render(<MoveDialog entry={entries[0]} baseDir="/certs" projects={["Kunde B", "Kunde A"]} onClose={noop} onMoved={noop} onMoveDone={noop} />);
     expect(html).toContain('aria-labelledby="cert-move-title"');
     expect(html).toContain("In Projekt verschieben: a.example");
     expect(html).toContain('for="cert-move-project"');

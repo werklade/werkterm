@@ -169,6 +169,7 @@ const other = { ...connection, id: "two", name: "Two" };
 const overview = (npmConnections = [connection, other]) => render(() => CertificateOverview({
   folder: "/certs", active: true, view: defaultOverviewView, npmConnections, sessions: [],
   npmPromptChannel: vi.fn(), onChooseFolder: noop, onView: noop, onViewChange: noop, onCopy: async () => true, onNpmChange: noop,
+  profiles: [], onProfilesChange: noop, assignments: {}, onAssign: noop, onAssignmentMove: noop, onAssignmentsDrop: noop,
 }));
 const section = (tree: ReactNode, expected: NpmConnection) =>
   find(tree, element => element.type === NpmSection && (element.props.connection as NpmConnection).id === expected.id)!;

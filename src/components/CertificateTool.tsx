@@ -4,9 +4,9 @@ import { Channel } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { writeClipboardText } from "../lib/clipboard";
 import { errorText } from "../lib/backendError";
-import { fetchChain, fetchHostError, openCertView, parsePort, sourceLabel, type CertSource, type CertView, type FetchResult } from "../lib/certs";
+import { dropAssignmentKeys, dropProfileAssignments, fetchChain, fetchHostError, moveAssignmentKey, openCertView, parsePort, renameAssignedProfile, setProfileAssignment, sourceLabel, type CertSource, type CertView, type FetchResult, type ProfileChange } from "../lib/certs";
 import { useT, type TextKey } from "../i18n";
-import { CertViewResult, FetchResultView } from "./CertificateCard";
+import { CertViewResult, FetchResultView, type ProfileProps } from "./CertificateCard";
 import { RequestSection } from "./CertificateRequest";
 import { CertificateOverview } from "./CertificateOverview";
 import { npmDisconnectAll, type NpmPromptChannel } from "../lib/npm";
@@ -44,7 +44,14 @@ export function CertificateTool({ source, settings, sessions = [], npmPromptChan
   const [viewRequest, setViewRequest] = useState<{ source: CertSource; nonce: number } | null>(null);
   const [status, setStatus] = useState("");
   const changeSettings = (patch: Partial<CertificateSettings>) => onSettingsChange(() => patch);
-  const setProfiles = (certOrgProfiles: CertOrgProfile[]) => changeSettings({ certOrgProfiles });
+  // A renamed or deleted profile updates the stored choices in the same settings step (two separate updates could overwrite each other).
+  const setProfiles = (certOrgProfiles: CertOrgProfile[], change?: ProfileChange) => onSettingsChange(current => ({
+    certOrgProfiles,
+    ...(change ? { certProfileAssignments: change.kind === "rename" ? renameAssignedProfile(current.certProfileAssignments, change.from, change.to) : dropProfileAssignments(current.certProfileAssignments, change.name) } : {}),
+  }));
+  const assign = (key: string, value: string | undefined) => onSettingsChange(current => ({ certProfileAssignments: setProfileAssignment(current.certProfileAssignments, key, value) }));
+  const dropAssignments = (keys: string[]) => onSettingsChange(current => ({ certProfileAssignments: dropAssignmentKeys(current.certProfileAssignments, keys) }));
+  const moveAssignment =(from: string, to: string) => onSettingsChange(current => ({ certProfileAssignments: moveAssignmentKey(current.certProfileAssignments, from, to) }));
   const setFolder = (certStoreFolder: string) => changeSettings({ certStoreFolder: certStoreFolder.trim() });
   // The stored value may carry spaces typed in the settings dialog; the tool always works with the trimmed path.
   const folder = settings.certStoreFolder.trim();
@@ -99,20 +106,21 @@ export function CertificateTool({ source, settings, sessions = [], npmPromptChan
         <ModalScope.Provider value={toolActive && tab === "overview"}>
           <CertificateOverview folder={folder} active={tab === "overview"} onChooseFolder={setFolder} onView={showInView} view={settings.certOverviewView}
             onViewChange={certOverviewView => changeSettings({ certOverviewView })} onCopy={copy}
+            profiles={settings.certOrgProfiles} onProfilesChange={setProfiles} assignments={settings.certProfileAssignments} onAssign={assign} onAssignmentMove={moveAssignment} onAssignmentsDrop={dropAssignments}
             npmConnections={settings.npmConnections} sessions={sessions} npmPromptChannel={npmPromptChannel}
             onNpmChange={update => onSettingsChange(current => ({ npmConnections: update(current.npmConnections) }))} />
         </ModalScope.Provider>
       </div>
       <div id="cert-panel-request" role="tabpanel" aria-labelledby="cert-tab-request" hidden={tab !== "request"}>
         <RequestSection folder={folder} active={tab === "request"} profiles={settings.certOrgProfiles} onProfilesChange={setProfiles} onChooseFolder={setFolder} onCopy={copy} onOverview={() => setTab("overview")} /></div>
-      <div id="cert-panel-view" role="tabpanel" aria-labelledby="cert-tab-view" hidden={tab !== "view"}><ViewSection initial={source ?? null} request={viewRequest} onCopy={copy} /></div>
+      <div id="cert-panel-view" role="tabpanel" aria-labelledby="cert-tab-view" hidden={tab !== "view"}><ViewSection initial={source ?? null} request={viewRequest} onCopy={copy} profiles={settings.certOrgProfiles} onProfilesChange={setProfiles} /></div>
       <div id="cert-panel-server" role="tabpanel" aria-labelledby="cert-tab-server" hidden={tab !== "server"}><ServerSection onCopy={copy} /></div>
     </div>
     {status && <p role="status">{status}</p>}
   </ToolFrame>;
 }
 
-function ViewSection({ initial, request: external, onCopy }: { initial: CertSource | null; request: { source: CertSource; nonce: number } | null; onCopy(value: string): void }) {
+function ViewSection({ initial, request: external, onCopy, profiles, onProfilesChange }: { initial: CertSource | null; request: { source: CertSource; nonce: number } | null; onCopy(value: string): void } & ProfileProps) {
   const t = useT();
   const mounted = useRef(true);
   const request = useRef(0);
@@ -166,7 +174,7 @@ function ViewSection({ initial, request: external, onCopy }: { initial: CertSour
     </form>}
     {busy && <p role="status" className="cert-muted">{t("app.loading")}</p>}
     {error && <p className="cert-notice cert-notice-bad" role="alert">{error}</p>}
-    {view && <CertViewResult view={view} onCopy={onCopy} />}
+    {view && <CertViewResult view={view} onCopy={onCopy} profiles={profiles} onProfilesChange={onProfilesChange} />}
     {!view && !busy && !error && !prompt && <p className="cert-muted">{t("cert.view.empty")}</p>}
   </div>;
 }

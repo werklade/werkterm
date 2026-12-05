@@ -39,6 +39,8 @@ export interface Settings {
   npmConnections: NpmConnection[];
   /** Saved organisation data for certificate requests; synced between devices. */
   certOrgProfiles: CertOrgProfile[];
+  /** Profile chosen by hand per store folder: key "project/folder" (or "folder"), value = profile name, "" = explicitly none. A missing key means automatic. Per device (see localOnlyKeys): the keys refer to the device-local certStoreFolder. */
+  certProfileAssignments: Record<string, string>;
   /** Sorting, grouping and filter of the certificate overview. Per device (see localOnlyKeys). */
   certOverviewView: CertOverviewView;
 }
@@ -68,6 +70,18 @@ export function normalizeCertOrgProfiles(input: unknown): CertOrgProfile[] {
   }
   return result;
 }
+export const maxCertProfileAssignments = 2000;
+const hasControlCharacter = (value: string): boolean => [...value].some(character => { const code = character.charCodeAt(0); return code < 32 || code === 127; });
+/** Keeps only plain string pairs: key 1 to 512 and value up to 64 characters, no control characters; beyond 2000 entries the newest (last) ones stay. */
+export function normalizeCertProfileAssignments(input: unknown): Record<string, string> {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return {};
+  const entries: [string, string][] = [];
+  for (const [key, value] of Object.entries(input)) {
+    if (typeof value !== "string" || key.length === 0 || key.length > 512 || value.length > 64 || hasControlCharacter(key) || hasControlCharacter(value)) continue;
+    entries.push([key, value]);
+  }
+  return Object.fromEntries(entries.slice(-maxCertProfileAssignments));
+}
 export const defaultSettings: Settings = {
   toolOpening: "tab",
   design: "Werklade Dunkel",
@@ -89,12 +103,13 @@ export const defaultSettings: Settings = {
   certStoreFolder: "",
   npmConnections: [],
   certOrgProfiles: [],
+  certProfileAssignments: {},
   certOverviewView: defaultOverviewView,
 };
 const storageKey = "werkterm.settings";
 export function normalizeSettings(input: unknown): Settings {
   const v = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
-  const result = { ...defaultSettings, npmConnections: normalizeNpmConnections(v.npmConnections), pasteRemember: normalizePasteRemember(v.pasteRemember), certOrgProfiles: normalizeCertOrgProfiles(v.certOrgProfiles), certOverviewView: normalizeOverviewView(v.certOverviewView) };
+  const result = { ...defaultSettings, npmConnections: normalizeNpmConnections(v.npmConnections), pasteRemember: normalizePasteRemember(v.pasteRemember), certOrgProfiles: normalizeCertOrgProfiles(v.certOrgProfiles), certProfileAssignments: normalizeCertProfileAssignments(v.certProfileAssignments), certOverviewView: normalizeOverviewView(v.certOverviewView) };
   if (input && typeof input === "object" && !Array.isArray(input)) {
     result.iconSet = typeof v.iconSet === "string" && v.iconSet.trim() ? v.iconSet.slice(0,64) : "Standard";
     result.design = typeof v.design === "string" ? v.design.slice(0,60) : "Werkterm Dunkel";
@@ -139,7 +154,7 @@ export function loadSettings(): Settings {
 /** Writes the localStorage cache only; the file write is done by SettingsSync. */
 export function saveSettings(settings: Settings): void { try { localStorage.setItem(storageKey, JSON.stringify(normalizeSettings(settings))); } catch { /* Session settings remain usable. */ } }
 /** Settings that describe this device (local paths, language, update channel, interface size). They live in localStorage only, never in settings.json. */
-export const localOnlyKeys = ["logFolder", "language", "updateChannel", "uiScale", "certStoreFolder", "certOverviewView", "npmConnections"] as const;
+export const localOnlyKeys = ["logFolder", "language", "updateChannel", "uiScale", "certStoreFolder", "certProfileAssignments", "certOverviewView", "npmConnections"] as const;
 const isLocalKey = (key: string): boolean => (localOnlyKeys as readonly string[]).includes(key);
 /** JSON text of the shared settings file: normalized, without device-local keys. */
 export function serializeSettings(settings: Settings): string {
@@ -150,8 +165,8 @@ export function serializeSettings(settings: Settings): string {
 const localValues = (cacheText: string | null): Pick<Settings, typeof localOnlyKeys[number]> => {
   let settings = defaultSettings;
   try { settings = normalizeSettings(JSON.parse(cacheText ?? "null")); } catch { /* Use device defaults. */ }
-  const { logFolder, language, updateChannel, uiScale, certStoreFolder, certOverviewView, npmConnections } = settings;
-  return { logFolder, language, updateChannel, uiScale, certStoreFolder, certOverviewView, npmConnections };
+  const { logFolder, language, updateChannel, uiScale, certStoreFolder, certProfileAssignments, certOverviewView, npmConnections } = settings;
+  return { logFolder, language, updateChannel, uiScale, certStoreFolder, certProfileAssignments, certOverviewView, npmConnections };
 };
 
 const isPlainObject = (value: unknown): boolean => !!value && typeof value === "object" && !Array.isArray(value);
@@ -210,5 +225,5 @@ export function mergeSettings(base: Settings | null, mine: Settings, theirs: Set
     if (mineEntry === undefined) delete sessions[id]; else sessions[id] = mineEntry;
   }
   result.pasteRemember = { global, sessions };
-  return { ...normalizeSettings(result), logFolder: mine.logFolder, language: mine.language, updateChannel: mine.updateChannel, uiScale: mine.uiScale, certStoreFolder: mine.certStoreFolder, certOverviewView: mine.certOverviewView, npmConnections: mine.npmConnections };
+  return { ...normalizeSettings(result), logFolder: mine.logFolder, language: mine.language, updateChannel: mine.updateChannel, uiScale: mine.uiScale, certStoreFolder: mine.certStoreFolder, certProfileAssignments: mine.certProfileAssignments, certOverviewView: mine.certOverviewView, npmConnections: mine.npmConnections };
 }

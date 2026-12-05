@@ -36,10 +36,19 @@ pub struct CertView {
     chain_ordered: bool,
 }
 
+#[derive(Debug, Default, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct SubjectOrg {
+    pub(crate) organization: String,
+    pub(crate) locality: String,
+    pub(crate) state: String,
+    pub(crate) country: String,
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct CertInfo {
     pub(crate) parse_error: bool,
     pub(crate) subject: String,
+    pub(crate) subject_org: SubjectOrg,
     pub(crate) issuer: String,
     #[serde(skip)]
     subject_der: Vec<u8>,
@@ -72,6 +81,7 @@ pub struct CertInfo {
 #[derive(Debug, Serialize)]
 pub struct CsrView {
     subject: String,
+    pub(super) subject_org: SubjectOrg,
     #[serde(skip)]
     pub(super) common_name: Option<String>,
     #[serde(skip)]
@@ -293,15 +303,15 @@ fn parse_csr(data: &[u8]) -> Option<CsrView> {
     if !rest.is_empty() {
         return None;
     }
+    let subject = &csr.certification_request_info.subject;
     Some(CsrView {
-        common_name: csr
-            .certification_request_info
-            .subject
+        common_name: subject
             .iter_common_name()
             .find_map(|name| name.as_str().ok())
             .map(escape_ui),
         spki: csr.certification_request_info.subject_pki.raw.to_vec(),
-        subject: escape_ui(&csr.certification_request_info.subject.to_string()),
+        subject: escape_ui(&subject.to_string()),
+        subject_org: subject_org(subject),
         sans: csr
             .requested_extensions()
             .into_iter()
@@ -341,6 +351,47 @@ pub(crate) fn escape_ui(value: &str) -> String {
         }
     }
     escaped
+}
+
+fn subject_org(name: &x509_parser::x509::X509Name) -> SubjectOrg {
+    let clean = |value: &x509_parser::x509::AttributeTypeAndValue<'_>| {
+        let text = match value.as_str() {
+            Ok(text) => text.to_owned(),
+            // as_str() reads only the 8-bit string types; some CAs and tools write BMPString (UTF-16BE).
+            Err(_)
+                if value.attr_value().tag() == x509_parser::der_parser::asn1_rs::Tag::BmpString =>
+            {
+                let bytes = value.as_slice();
+                let (pairs, rest) = bytes.as_chunks::<2>();
+                if !rest.is_empty() {
+                    return String::new();
+                }
+                let units = pairs.iter().map(|pair| u16::from_be_bytes(*pair));
+                match char::decode_utf16(units).collect::<Result<String, _>>() {
+                    Ok(text) => text,
+                    Err(_) => return String::new(),
+                }
+            }
+            Err(_) => return String::new(),
+        };
+        // Runs of whitespace (tabs, line breaks) become one space before other control characters are escaped,
+        // so "Muster<TAB>GmbH" still compares equal to a profile "Muster GmbH".
+        escape_ui(&text.split_whitespace().collect::<Vec<_>>().join(" "))
+    };
+    SubjectOrg {
+        organization: name
+            .iter_organization()
+            .next()
+            .map(clean)
+            .unwrap_or_default(),
+        locality: name.iter_locality().next().map(clean).unwrap_or_default(),
+        state: name
+            .iter_state_or_province()
+            .next()
+            .map(clean)
+            .unwrap_or_default(),
+        country: name.iter_country().next().map(clean).unwrap_or_default(),
+    }
 }
 
 fn format_sans<'a>(names: &'a [GeneralName<'a>]) -> impl Iterator<Item = String> + 'a {
@@ -515,6 +566,7 @@ fn cert_info(cert: &X509Certificate<'_>, der: &[u8], now: i64) -> CertInfo {
     CertInfo {
         parse_error: false,
         subject: escape_ui(&cert.subject().to_string()),
+        subject_org: subject_org(cert.subject()),
         issuer: escape_ui(&cert.issuer().to_string()),
         subject_der: cert.subject().as_raw().to_vec(),
         issuer_der: cert.issuer().as_raw().to_vec(),
@@ -1177,6 +1229,97 @@ mod tests {
         BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose,
         IsCa, KeyPair, KeyUsagePurpose, SanType, date_time_ymd,
     };
+
+    #[test]
+    fn extracts_structured_subject_organization_from_certificates_and_csrs() {
+        let key = KeyPair::generate().unwrap();
+        for (organization, expected) in [
+            (None, SubjectOrg::default()),
+            (
+                Some("Muster GmbH"),
+                SubjectOrg {
+                    organization: "Muster GmbH".into(),
+                    locality: "Köln".into(),
+                    state: "NRW".into(),
+                    country: "DE".into(),
+                },
+            ),
+            (
+                Some("  Muster, Söhne GmbH\n  "),
+                SubjectOrg {
+                    organization: "Muster, Söhne GmbH".into(),
+                    locality: "Köln".into(),
+                    state: "NRW".into(),
+                    country: "DE".into(),
+                },
+            ),
+            (
+                Some("Muster\t\r\nGmbH"),
+                SubjectOrg {
+                    organization: "Muster GmbH".into(),
+                    locality: "Köln".into(),
+                    state: "NRW".into(),
+                    country: "DE".into(),
+                },
+            ),
+            (
+                Some("Muster\u{0007}GmbH"),
+                SubjectOrg {
+                    organization: r"Muster\u{0007}GmbH".into(),
+                    locality: "Köln".into(),
+                    state: "NRW".into(),
+                    country: "DE".into(),
+                },
+            ),
+        ] {
+            let mut params = CertificateParams::default();
+            params
+                .distinguished_name
+                .push(DnType::CommonName, "example.com");
+            if let Some(organization) = organization {
+                let name = &mut params.distinguished_name;
+                name.push(DnType::OrganizationName, organization);
+                name.push(DnType::LocalityName, "Köln");
+                name.push(DnType::StateOrProvinceName, "NRW");
+                name.push(DnType::CountryName, "DE");
+            }
+
+            let cert = params.self_signed(&key).unwrap();
+            let cert_view = view_bytes(cert.der(), None, 0).unwrap();
+            let cert_info = &cert_view.certificates[0];
+            assert!(!cert_info.parse_error);
+            assert_eq!(cert_info.subject_org, expected);
+
+            let csr = params.serialize_request(&key).unwrap();
+            let csr_view = parse_csr(csr.der()).unwrap();
+            assert_eq!(csr_view.subject_org, expected);
+
+            if organization.is_some_and(|value| !value.contains(['\t', '\r'])) {
+                assert!(cert_info.subject.contains(&expected.organization));
+                assert!(csr_view.subject.contains(&expected.organization));
+            }
+        }
+    }
+
+    #[test]
+    fn reads_bmp_string_organization_values() {
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::default();
+        let name = &mut params.distinguished_name;
+        name.push(DnType::CommonName, "example.com");
+        name.push(
+            DnType::OrganizationName,
+            rcgen::DnValue::BmpString(rcgen::string::BmpString::try_from("Müster  GmbH").unwrap()),
+        );
+        name.push(DnType::CountryName, "DE");
+        let csr = params.serialize_request(&key).unwrap();
+        let view = parse_csr(csr.der()).unwrap();
+        assert_eq!(view.subject_org.organization, "Müster GmbH");
+        assert_eq!(view.subject_org.country, "DE");
+        let cert = params.self_signed(&key).unwrap();
+        let info = &view_bytes(cert.der(), None, 0).unwrap().certificates[0];
+        assert_eq!(info.subject_org.organization, "Müster GmbH");
+    }
 
     #[test]
     fn views_pem_and_der_chains_and_checks_validity_boundaries() {

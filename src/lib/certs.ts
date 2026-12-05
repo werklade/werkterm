@@ -34,8 +34,10 @@ export interface CertInfo {
   self_signed: SelfSigned;
   sha1: string;
   sha256: string;
+  /** First O, L, ST and C of the subject (missing = ""). Optional: older fixtures and backends omit it. */
+  subject_org?: SubjectOrg;
 }
-export interface CsrView { subject: string; sans: string[]; public_key: string; signature_algorithm: string; signature_valid: boolean }
+export interface CsrView { subject: string; sans: string[]; public_key: string; signature_algorithm: string; signature_valid: boolean; subject_org?: SubjectOrg }
 export interface CertView { kind: "certificates" | "csr"; certificates: CertInfo[]; csr: CsrView | null; contains_private_key: boolean; skipped_blocks: number; chain_ordered: boolean }
 export type HostMatch = "san" | "common_name_only" | "none";
 export interface FetchResult {
@@ -150,6 +152,8 @@ export const DEFAULT_KEY_CHOICE = "rsa-3072";
 
 export interface OrgForm { organization: string; locality: string; state: string; country: string }
 export const emptyOrg = (): OrgForm => ({ organization: "", locality: "", state: "", country: "" });
+/** Organisation part of a certificate or CSR subject (first O, L, ST, C; missing = ""); same shape as the request form. */
+export type SubjectOrg = OrgForm;
 export const isCountryCode = (value: string): boolean => value.trim() === "" || /^[A-Za-z]{2}$/.test(value.trim());
 
 /** Backend organisation object: blank fields are omitted, all blank means null. */
@@ -249,11 +253,11 @@ export async function createRequest(form: RequestForm): Promise<RequestOutcome> 
 
 // ---- Certificate store (main folder) ----
 
-export interface StoreCsr { file: string; names: string[]; keyDescription: string }
+export interface StoreCsr { file: string; names: string[]; keyDescription: string; subjectOrg?: SubjectOrg }
 export interface StoreKey { file: string; encrypted: boolean }
 export interface StoreCertificate {
   file: string; subject: string; issuer: string; notAfter: number; notBefore: number; names: string[];
-  selfSigned: SelfSigned; matchesRequest: boolean | null; sha256?: string;
+  selfSigned: SelfSigned; matchesRequest: boolean | null; sha256?: string; subjectOrg?: SubjectOrg;
 }
 export interface StoreEntry {
   folderName: string; path: string; domain: string; created: string | null;
@@ -521,6 +525,121 @@ export function profileNameProblem(name: string, profiles: readonly CertOrgProfi
   const wanted = name.trim().toLowerCase();
   if (!wanted) return "required";
   return profiles.some(item => item.name.toLowerCase() === wanted && item.name !== current) ? "duplicate" : null;
+}
+
+// ---- Profile matching and assignment ----
+
+const ORG_KEYS = ["organization", "locality", "state", "country"] as const;
+type MaybeOrg = Partial<SubjectOrg> | null | undefined;
+/** Comparison form of one value: NFC, trimmed, inner whitespace collapsed, lower case (country: trimmed, upper case). */
+const orgToken = (key: keyof SubjectOrg, value: string | undefined): string => {
+  const text = (value ?? "").normalize("NFC").trim();
+  return key === "country" ? text.toUpperCase() : text.replace(/\s+/g, " ").toLowerCase();
+};
+/** False when all four values are empty: such a subject never matches a profile. */
+export const hasOrgData = (subject: MaybeOrg): boolean => ORG_KEYS.some(key => orgToken(key, subject?.[key]) !== "");
+/** All four values equal after normalisation. An empty profile value matches only an empty or missing subject value. */
+export const orgMatches = (subject: MaybeOrg, profile: SubjectOrg): boolean =>
+  hasOrgData(subject) && ORG_KEYS.every(key => orgToken(key, subject?.[key]) === orgToken(key, profile[key]));
+/** Matching profiles, best first: linked to `project`, then the default profile, then by name. */
+export function matchingProfiles(subject: MaybeOrg, profiles: readonly CertOrgProfile[], project?: string | null): CertOrgProfile[] {
+  if (!hasOrgData(subject)) return [];
+  const rank = (item: CertOrgProfile) => project && item.project === project ? 0 : item.isDefault ? 1 : 2;
+  return profiles.filter(item => orgMatches(subject, item))
+    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, currentLocale(), { sensitivity: "base" }) || a.name.localeCompare(b.name));
+}
+/** Organisation data of a store entry: the CSR's if it has any, else the certificate's. */
+export function entrySubjectOrg(entry: Pick<StoreEntry, "csr" | "certificate">): SubjectOrg | undefined {
+  const fromCsr = entry.csr?.subjectOrg;
+  return hasOrgData(fromCsr) ? fromCsr : entry.certificate?.subjectOrg;
+}
+/** Key of the stored profile choice for a folder: "project/folder" or just "folder". */
+export const assignmentKey = (project: string | null | undefined, folderName: string): string => project ? `${project}/${folderName}` : folderName;
+export const entryAssignmentKey = (entry: Pick<StoreEntry, "project" | "folderName">): string => assignmentKey(entry.project, entry.folderName);
+
+export type ProfileResolution =
+  | { kind: "manual"; profile: CertOrgProfile }
+  | { kind: "manualNone" }
+  | { kind: "auto"; profile: CertOrgProfile; more: number }
+  | { kind: "unmatched"; canSave: boolean }
+  | { kind: "noData" };
+/**
+ * Which profile an entry shows. `assignment`: the stored choice (a profile name, "" = explicitly none, undefined = automatic).
+ * A stored name that no longer exists is ignored.
+ */
+export function resolveEntryProfile(subject: MaybeOrg, profiles: readonly CertOrgProfile[], project: string | null | undefined, assignment: string | undefined): ProfileResolution {
+  if (assignment === "") return { kind: "manualNone" };
+  const chosen = assignment === undefined ? undefined : profiles.find(item => item.name === assignment);
+  if (chosen) return { kind: "manual", profile: chosen };
+  if (!hasOrgData(subject)) return { kind: "noData" };
+  const [first, ...rest] = matchingProfiles(subject, profiles, project);
+  return first ? { kind: "auto", profile: first, more: rest.length } : { kind: "unmatched", canSave: !!subject && orgSaveProblem({ organization: "", locality: "", state: "", country: "", ...subject }) === null };
+}
+
+export type ProfileAssignments = Record<string, string>;
+/** What happened to a profile besides the list change, so the stored choices can follow in the same settings update. */
+export type ProfileChange = { kind: "rename"; from: string; to: string } | { kind: "delete"; name: string };
+/** Stored choice of one key; only own keys count, so a folder named "constructor" never reads a prototype member. */
+export const profileAssignment = (assignments: ProfileAssignments, key: string): string | undefined =>
+  Object.prototype.hasOwnProperty.call(assignments, key) ? assignments[key] : undefined;
+/** Sets (profile name or "") or removes (undefined = automatic) the choice of one key. */
+export function setProfileAssignment(assignments: ProfileAssignments, key: string, value: string | undefined): ProfileAssignments {
+  const { [key]: _old, ...rest } = assignments;
+  return value === undefined ? rest : { ...rest, [key]: value };
+}
+/** A renamed profile keeps its assignments. */
+export function renameAssignedProfile(assignments: ProfileAssignments, from: string, to: string): ProfileAssignments {
+  if (from === to) return assignments;
+  return Object.fromEntries(Object.entries(assignments).map(([key, value]) => [key, value === from ? to : value]));
+}
+/** A deleted profile leaves its entries on automatic. */
+export const dropProfileAssignments = (assignments: ProfileAssignments, name: string): ProfileAssignments =>
+  Object.fromEntries(Object.entries(assignments).filter(([, value]) => value !== name));
+/** Archived entries leave the main store: their choices go, a restored folder starts on automatic. */
+export function dropAssignmentKeys(assignments: ProfileAssignments, keys: readonly string[]): ProfileAssignments {
+  const drop = new Set(keys);
+  return Object.fromEntries(Object.entries(assignments).filter(([key]) => !drop.has(key)));
+}
+/** An entry that moved to another project keeps its choice under the new key; a stale choice already stored under the new key is dropped either way. */
+export function moveAssignmentKey(assignments: ProfileAssignments, from: string, to: string): ProfileAssignments {
+  if (from === to) return assignments;
+  const { [from]: value, [to]: _stale, ...rest } = assignments;
+  return Object.prototype.hasOwnProperty.call(assignments, from) ? { ...rest, [to]: value } : rest;
+}
+
+export interface MovedLocation { project: string | null; folderName: string }
+/**
+ * Where a moved entry lies according to the path the backend returned: directly in the main folder (project null) or in a project folder.
+ * Without a usable path the requested project and the old folder name apply.
+ */
+export function movedLocation(_baseDir: string, newPath: unknown, requested: string | null, folderName: string): MovedLocation {
+  if (typeof newPath !== "string") return { project: requested, folderName };
+  const parts = newPath.replace(/[\\/]+/g, "/").replace(/\/$/, "").split("/");
+  const name = parts[parts.length - 1];
+  if (!name || parts.length < 2) return { project: requested, folderName };
+  // A move into the main folder has no project; otherwise the parent folder of the new path is the project.
+  return { project: requested === null ? null : parts[parts.length - 2], folderName: name };
+}
+
+/** "Muster GmbH · Berlin · DE": the non-empty values in the order O, L, ST, C. */
+export const orgSummary = (subject: MaybeOrg): string => ORG_KEYS.map(key => (subject?.[key] ?? "").trim()).filter(Boolean).join(" · ");
+
+export type NewProfileResult = { ok: true; profile: CertOrgProfile } | { ok: false; problem: "required" | "duplicate" | "country" | "length" | "limit" };
+/** Longest O, L or ST a saved profile keeps (settings normalisation cuts longer values, so the profile would no longer match). */
+export const PROFILE_FIELD_MAX = 64;
+/** Why organisation data cannot become a profile as it is (null: it can): a country that is no two-letter code, or an O, L or ST that the settings would cut. */
+export const orgSaveProblem = (subject: SubjectOrg): "country" | "length" | null =>
+  !isCountryCode(subject.country) ? "country"
+    : [subject.organization, subject.locality, subject.state].some(value => value.trim().length > PROFILE_FIELD_MAX) ? "length" : null;
+/** Profile taken over from certificate data; checks like the request tab does (name, country code, profile limit) and refuses values the settings would cut. */
+export function buildProfileFromSubject(name: string, subject: SubjectOrg, profiles: readonly CertOrgProfile[], max: number): NewProfileResult {
+  const trimmed = name.trim().slice(0, 64);
+  const problem = profileNameProblem(trimmed, profiles);
+  if (problem) return { ok: false, problem };
+  const unsavable = orgSaveProblem(subject);
+  if (unsavable) return { ok: false, problem: unsavable };
+  if (profiles.length >= max) return { ok: false, problem: "limit" };
+  return { ok: true, profile: { name: trimmed, organization: subject.organization.trim(), locality: subject.locality.trim(), state: subject.state.trim(), country: subject.country.trim().toUpperCase() } };
 }
 
 /** Opens the certificate of an entry in the view tab; an open request shows its CSR instead. */

@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Certificates: organization profiles from certificates and requests (issue #72). Overview cards and the viewer show the profile whose organization, locality, state and country match the certificate or request (compared without regard to case and extra spaces; certificates without these fields match no profile), marked "automatisch". "Ändern" assigns another profile or none for a request folder; the choice is kept per device and follows profile renames and moves to another project. "Als Profil speichern" creates a profile from the data of a certificate or request. In the request form, typed organization data that matches a profile selects it.
 - Session import (MobaXterm, WindTerm): the import dialog lists the key files the sessions reference and shows whether each exists on this computer; missing ones are highlighted. Choose a replacement once for all sessions using the same path, or for a single session in the table (the single choice wins). Unchanged sessions keep the original path. Network and device paths (e.g. `\\server\share`) are not checked, so an import file cannot make Werkterm contact other hosts (issue #68).
 
 ### Changed

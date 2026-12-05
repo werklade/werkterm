@@ -7,12 +7,14 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { errorText } from "../lib/backendError";
 import {
   archiveErrorText, archiveStoreFolder, deleteArchivedStoreFolder, listStoreArchive, restoreStoreFolder, storeRemoveInfo,
-  buildOverview, createLatestGuard, entryState, entryViewSource, expiryListText, finishAttempt, exportErrorText, exportExtension, exportFileName, exportPassphraseProblem, EXPORT_FORMATS, exportWithOverwrite, formatDate, joinPath, pathSeparator,
+  buildOverview, createLatestGuard, entryAssignmentKey, entryState, entrySubjectOrg, entryViewSource, assignmentKey, profileAssignment, type ProfileAssignments, expiryListText, finishAttempt, exportErrorText, exportExtension, exportFileName, exportPassphraseProblem, EXPORT_FORMATS, exportWithOverwrite, formatDate, joinPath, pathSeparator,
   listStore, STORE_CHANGED_EVENT, summarize, summaryText, unwatchStore, watchStore, type CertSource, type EntryGroup, type ExportFormat, type StoreArchiveList, type StoreEntry, type StoreList, type StoreRemoveInfo,
 } from "../lib/certs";
 import { GROUP_MODES, SORT_KEYS, type CertOverviewView, type GroupMode, type SortKey } from "../lib/certProject";
 import { tp, useT, type TextKey } from "../i18n";
 import { Badge } from "./CertificateCard";
+import { CertificateProfileField, type ProfileFieldProps } from "./CertificateProfileField";
+import type { CertOrgProfile } from "../lib/settings";
 import { NewProjectForm, MoveDialog } from "./CertificateProjects";
 import { CertGuide, CertSetupPanel, chooseCertFolder } from "./CertificateSetup";
 import { NpmConnections } from "./NpmConnections";
@@ -152,7 +154,9 @@ export function ExportDialog({ entry, onClose }: { entry: StoreEntry; onClose():
 }
 
 /** One store folder: state badge, validity, names, key and file errors, with the entry actions. */
-export function EntryCard({ entry, now, onView, onReveal, onExport, onMove, onArchive, onRestore, onDelete, archiveBusy, onUpload, npmWriting }: { entry: StoreEntry; now: number; onView(): void; onReveal(): void; onExport(): void; onMove?(): void; onArchive?(): void; onRestore?(): void; onDelete?(): void; archiveBusy?: boolean; onUpload?(): void; npmWriting?: boolean }) {
+export function EntryCard({ entry, now, onView, onReveal, onExport, onMove, onArchive, onRestore, onDelete, archiveBusy, onUpload, npmWriting, profile }: { entry: StoreEntry; now: number; onView(): void; onReveal(): void; onExport(): void; onMove?(): void; onArchive?(): void; onRestore?(): void; onDelete?(): void; archiveBusy?: boolean; onUpload?(): void; npmWriting?: boolean;
+  /** Profile row of the card; absent: no row. `readOnly` (archived entries) shows the automatic result without buttons. */
+  profile?: Pick<ProfileFieldProps, "profiles" | "onProfilesChange" | "assignment" | "onAssign" | "readOnly"> }) {
   const t = useT();
   const state = entryState(entry, now);
   const certificate = entry.certificate;
@@ -175,6 +179,7 @@ export function EntryCard({ entry, now, onView, onReveal, onExport, onMove, onAr
       {certificate && <div className="cert-field"><dt>{t("cert.overview.validUntil")}</dt><dd>{`${formatDate(certificate.notAfter)} (${remaining})`}</dd></div>}
       {certificate && <div className="cert-field"><dt>{t("cert.field.issuer")}</dt><dd>{certificate.issuer || "–"}</dd></div>}
       <div className="cert-field"><dt>{t("cert.overview.key")}</dt><dd>{keyText}</dd></div>
+      {profile && <CertificateProfileField {...profile} subject={entrySubjectOrg(entry)} project={entry.project} />}
       <div className="cert-field cert-field-wide"><dt>{t("cert.req.result.names")}</dt><dd>{names.length ? <ul className="cert-sans">{names.map(name => <li key={name}>{name}</li>)}</ul> : "–"}</dd></div>
     </dl>
     {state.kind === "mismatch" && <p className="cert-notice cert-notice-bad">{t("cert.overview.mismatchNote")}</p>}
@@ -356,10 +361,20 @@ export interface OverviewProps {
   onViewChange(view: CertOverviewView): void;
   /** Copies to the clipboard and reports whether it worked. */
   onCopy(value: string): Promise<boolean>;
+  /** Organisation profiles and the profile chosen by hand per entry (key: `entryAssignmentKey`). */
+  profiles: readonly CertOrgProfile[];
+  onProfilesChange(profiles: CertOrgProfile[]): void;
+  assignments: ProfileAssignments;
+  /** Stores (name or ""), or with undefined removes, the choice of one entry key. */
+  onAssign(key: string, value: string | undefined): void;
+  /** An entry moved to another project: its choice follows from the old key to the new one. */
+  onAssignmentMove(from: string, to: string): void;
+  /** Entries were archived: their stored choices are dropped (a restored folder starts on automatic). One call for all keys. */
+  onAssignmentsDrop(keys: string[]): void;
 }
 
 /** Übersicht: all request folders of the main folder with state, expiry and actions. */
-export function CertificateOverview({ folder, active, onChooseFolder, onView, view, onViewChange, onCopy, npmConnections, sessions, npmPromptChannel, onNpmChange }: OverviewProps) {
+export function CertificateOverview({ folder, active, onChooseFolder, onView, view, onViewChange, onCopy, npmConnections, sessions, npmPromptChannel, onNpmChange, profiles, onProfilesChange, assignments, onAssign, onAssignmentMove, onAssignmentsDrop }: OverviewProps) {
   const t = useT();
   const mounted = useRef(true);
   const statusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -519,6 +534,14 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
     try {
       const action = { archive: archiveStoreFolder, delete: deleteArchivedStoreFolder, restore: restoreStoreFolder }[mode];
       const destination = await action(folder, target.path);
+      // Even if the folder changed meanwhile: the archived entries are gone from the main store.
+      if (mode === "archive") onAssignmentsDrop(target.entries.map(entryAssignmentKey));
+      // A restored folder starts on automatic: a choice stored under its (possibly new) name belongs to another entry.
+      if (mode === "restore" && destination) {
+        const parts = destination.split(/[\\/]/).filter(Boolean);
+        const nested = !target.project && Boolean(target.entries[0]?.project);
+        onAssignmentsDrop(target.project ? target.entries.map(entry => assignmentKey(parts[parts.length - 1], entry.folderName)) : [parts.slice(nested ? -2 : -1).join("/")]);
+      }
       if (!currentFolder()) return;
       setRemoving(null);
       if (destination) {
@@ -593,7 +616,9 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   const archiveBase = archived?.root ?? joinPath(folder, "_archive");
   const renderEntry = (entry: StoreEntry, inArchive: boolean) => {
     const target = { path: entry.path, name: entry.folderName, project: false, entries: [entry] };
+    const key = entryAssignmentKey(entry);
     return <EntryCard entry={entry} now={now} archiveBusy={actionBusy} onReveal={() => reveal(entry)} onExport={() => setExporting(entry)}
+      profile={inArchive ? { profiles, onProfilesChange, readOnly: true } : { profiles, onProfilesChange, assignment: profileAssignment(assignments, key), onAssign: value => onAssign(key, value) }}
       onUpload={!inArchive && entry.certificate && entry.key && npmTargets.length ? () => openNpmAction({ kind: "upload", entry }) : undefined}
       npmWriting={!!npmWriting}
       onMove={inArchive ? undefined : () => setMoving(entry)}
@@ -664,7 +689,8 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
         onClose={() => { setRemoving(null); setActionError(""); }}
         onConfirm={() => void actOnFolder(removing.mode, removing.target)} onExport={setExporting} />}
       {exporting && <ExportDialog entry={exporting} onClose={() => setExporting(null)} />}
-      {moving && list && <MoveDialog entry={moving} baseDir={folder} projects={list.projects} onClose={() => setMoving(null)} onMoved={moved} />}
+      {moving && list && <MoveDialog entry={moving} baseDir={folder} projects={list.projects} onClose={() => setMoving(null)} onMoved={moved}
+        onMoveDone={(entry, location) => onAssignmentMove(entryAssignmentKey(entry), assignmentKey(location.project, location.folderName))} />}
     </> : <CertSetupPanel onChosen={onChooseFolder} />}
     {(!folder || !list) && npmConnections.length > 0 && <div className="cert-toolbar">
       <label className="cert-input cert-input-search">{t("cert.overview.search")}

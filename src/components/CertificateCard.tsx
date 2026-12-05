@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { tp, useT, type TextKey } from "../i18n";
 import { commonName, formatDateTime, handshakeText, hostMatchTone, statusBadge, type CertInfo, type CertView, type CsrView, type FetchResult, type Tone } from "../lib/certs";
+import type { CertOrgProfile } from "../lib/settings";
+import { CertificateProfileField } from "./CertificateProfileField";
 import "./CertificateTool.css";
 
 export function Badge({ tone, children }: { tone: Tone | "neutral"; children: ReactNode }) {
@@ -24,7 +26,10 @@ function CopyValue({ label, value, onCopy }: { label: string; value: string; onC
 
 const list = (values: string[]) => values.length ? values.join(", ") : "–";
 
-export function CertificateCard({ cert, index, total, onCopy }: { cert: CertInfo; index: number; total: number; onCopy(value: string): void }) {
+/** Saved organisation profiles; cards show their "Profil" row only when both are given (not for server results). */
+export interface ProfileProps { profiles?: readonly CertOrgProfile[]; onProfilesChange?(profiles: CertOrgProfile[]): void }
+
+export function CertificateCard({ cert, index, total, onCopy, profiles, onProfilesChange }: { cert: CertInfo; index: number; total: number; onCopy(value: string): void } & ProfileProps) {
   const t = useT();
   const title = cert.parse_error ? t("cert.card.unreadable") : commonName(cert.subject);
   return <article className="cert-card" aria-label={title}>
@@ -40,6 +45,7 @@ export function CertificateCard({ cert, index, total, onCopy }: { cert: CertInfo
         <Field label={t("cert.field.subject")}>{cert.subject || "–"}</Field>
         <Field label={t("cert.field.issuer")}>{cert.issuer || "–"}</Field>
         <Field label={t("cert.field.validity")}>{t("cert.field.validityRange", { from: formatDateTime(cert.not_before), to: formatDateTime(cert.not_after) })}</Field>
+        {profiles && onProfilesChange && <CertificateProfileField subject={cert.subject_org} profiles={profiles} onProfilesChange={onProfilesChange} />}
         <Field label={t("cert.field.sans")} wide>
           {cert.sans.length ? <ul className="cert-sans">{cert.sans.map((san, position) => <li key={position}>{san}</li>)}</ul> : "–"}
           {cert.sans_truncated && <span className="cert-muted">{t("cert.field.sansMore")}</span>}
@@ -60,13 +66,14 @@ export function CertificateCard({ cert, index, total, onCopy }: { cert: CertInfo
   </article>;
 }
 
-export function CsrCard({ csr }: { csr: CsrView }) {
+export function CsrCard({ csr, profiles, onProfilesChange }: { csr: CsrView } & ProfileProps) {
   const t = useT();
   return <article className="cert-card" aria-label={t("cert.card.csrTitle")}>
     <header className="cert-card-head"><div className="cert-card-title"><h3>{t("cert.card.csrTitle")}</h3></div>
       <Badge tone={csr.signature_valid ? "ok" : "bad"}>{csr.signature_valid ? t("cert.field.signatureOk") : t("cert.field.signatureBad")}</Badge></header>
     <dl className="cert-fields">
       <Field label={t("cert.field.subject")} wide>{csr.subject || "–"}</Field>
+      {profiles && onProfilesChange && <CertificateProfileField subject={csr.subject_org} profiles={profiles} onProfilesChange={onProfilesChange} />}
       <Field label={t("cert.field.sans")} wide>{csr.sans.length ? <ul className="cert-sans">{csr.sans.map((san, position) => <li key={position}>{san}</li>)}</ul> : "–"}</Field>
       <Field label={t("cert.field.publicKey")}>{csr.public_key}</Field>
       <Field label={t("cert.field.signature")}>{csr.signature_algorithm}</Field>
@@ -75,8 +82,10 @@ export function CsrCard({ csr }: { csr: CsrView }) {
   </article>;
 }
 
-export function CertificateCards({ certificates, onCopy }: { certificates: CertInfo[]; onCopy(value: string): void }) {
-  return <div className="cert-cards">{certificates.map((cert, index) => <CertificateCard key={index} cert={cert} index={index} total={certificates.length} onCopy={onCopy} />)}</div>;
+/** Only the first certificate of a chain (the leaf) gets the profile row. */
+export function CertificateCards({ certificates, onCopy, profiles, onProfilesChange }: { certificates: CertInfo[]; onCopy(value: string): void } & ProfileProps) {
+  return <div className="cert-cards">{certificates.map((cert, index) => <CertificateCard key={index} cert={cert} index={index} total={certificates.length} onCopy={onCopy}
+    profiles={index === 0 ? profiles : undefined} onProfilesChange={index === 0 ? onProfilesChange : undefined} />)}</div>;
 }
 
 export function UnorderedNotice() {
@@ -101,13 +110,13 @@ export function FetchResultView({ result, onCopy }: { result: FetchResult; onCop
 }
 
 /** Notices and cards of a viewed file. */
-export function CertViewResult({ view, onCopy }: { view: CertView; onCopy(value: string): void }) {
+export function CertViewResult({ view, onCopy, profiles, onProfilesChange }: { view: CertView; onCopy(value: string): void } & ProfileProps) {
   const t = useT();
   return <div className="cert-result">
     {view.contains_private_key && <p className="cert-notice cert-notice-info">{t("cert.view.privateKey")}</p>}
     {view.skipped_blocks > 0 && <p className="cert-notice cert-notice-warn">{tp("cert.view.skipped", view.skipped_blocks)}</p>}
     {view.certificates.length > 1 && !view.chain_ordered && <UnorderedNotice />}
-    <CertificateCards certificates={view.certificates} onCopy={onCopy} />
-    {view.csr && <CsrCard csr={view.csr} />}
+    <CertificateCards certificates={view.certificates} onCopy={onCopy} profiles={profiles} onProfilesChange={onProfilesChange} />
+    {view.csr && <CsrCard csr={view.csr} profiles={profiles} onProfilesChange={onProfilesChange} />}
   </div>;
 }
