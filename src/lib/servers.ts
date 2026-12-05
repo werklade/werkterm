@@ -1,0 +1,314 @@
+import { invoke, type Channel } from "@tauri-apps/api/core";
+import { t } from "../i18n";
+import { errorText } from "./backendError";
+import { expiryListCell, formatDate } from "./certs";
+import type { SavedSession } from "./sessions";
+import type { SshPrompt } from "./ssh";
+
+export interface ServerConnection {
+  id: string;
+  name: string;
+  sessionId: string;
+  sudo: boolean;
+  schemeFolder?: string;
+  layout?: "flat" | "nested";
+  keyFolder?: string;
+  csrFolder?: string;
+  warnDays?: number;
+}
+
+export type SudoStatus = "off" | "notNeeded" | "nopasswd" | "password" | "passwordMissing" | "wrongPassword" | "denied" | "failed";
+export type ScanStatus = "ok" | "apacheNotFound" | "dumpUnavailable";
+type ExpiryState = "ok" | "warn" | "expired";
+
+export type ChainStatus = { status: "present" | "viaCaFile"; count: number } | { status: "missing" | "unreadable" | "invalid" };
+export type KeyStatus = { status: "match" | "missing" | "mismatch" | "encrypted" | "invalid" }
+  | { status: "notReadable"; sudoNeeded: boolean };
+
+export interface CertificateSummary {
+  subjectCn: string | null;
+  sans: string[];
+  issuer: string;
+  notBefore: number;
+  notAfter: number;
+  fingerprintSha256: string;
+  daysLeft: number;
+}
+
+export interface VhostTls {
+  serverName: string | null;
+  aliases: string[];
+  sslEngine: string | null;
+  certificateFiles: string[];
+  certificateKeyFiles: string[];
+  certificateChainFiles: string[];
+  caCertificateFiles: string[];
+  macroUses: string[];
+  conditional: boolean;
+  unresolved: boolean;
+}
+
+export interface ScannedVhost {
+  address: string;
+  port: number;
+  serverName: string;
+  aliases: string[];
+  file: string;
+  line: number;
+  isDefault: boolean;
+  tls: VhostTls;
+  certificates: CertificateSummary[];
+  certificateError: string | null;
+  chain: ChainStatus;
+  key: KeyStatus;
+  keys: KeyStatus[];
+  sanCoversName: boolean;
+  expiryState: ExpiryState | null;
+  warnings: string[];
+}
+
+export type SchemeMonth = [year: number, month: number];
+export type SchemeFolderEntry = { name: string; used: boolean; linkTarget: string | null } & (
+  | { kind: "scheme"; fqdn: string; from: SchemeMonth; to: SchemeMonth }
+  | { kind: "other" }
+);
+
+type SchemePartStatus = "present" | "missing" | "unknown";
+
+export interface SchemePeriodEntry {
+  name: string;
+  from: SchemeMonth;
+  to: SchemeMonth;
+  used: boolean;
+  key: SchemePartStatus;
+  csr: SchemePartStatus;
+}
+
+export interface SchemeDomainEntry {
+  name: string;
+  used: boolean;
+  listed: boolean;
+  periods: SchemePeriodEntry[];
+  other: string[];
+}
+
+export interface ServerScan {
+  serverId: string;
+  scannedAt: number;
+  status: ScanStatus;
+  apacheFound: boolean;
+  serverRoot: string | null;
+  sudoStatus: SudoStatus;
+  vhosts: ScannedVhost[];
+  folders: SchemeFolderEntry[];
+  domains: SchemeDomainEntry[];
+  warnings: string[];
+  skipped: number;
+}
+
+export const defaultServerWarnDays = 30;
+export const validServerName = (name: string) => !!name.trim() && [...name].length <= 200 && !/\p{Cc}/u.test(name);
+export const validServerWarnDays = (days: number) => Number.isInteger(days) && days >= 1 && days <= 365;
+export const validServerFolder = (path: string) => path.startsWith("/") && new TextEncoder().encode(path).length <= 4096
+  && !/[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(path);
+
+const validOptionalFolder = (path: unknown): path is string | undefined =>
+  path === undefined || (typeof path === "string" && validServerFolder(path));
+
+export function normalizeServerConnections(input: unknown): ServerConnection[] {
+  if (!Array.isArray(input)) return [];
+  const result: ServerConnection[] = [];
+  const seen = new Set<string>();
+  for (const entry of input) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const config = entry as Record<string, unknown>;
+    const { id, name, sessionId, sudo, schemeFolder: rawSchemeFolder, warnDays = defaultServerWarnDays } = config;
+    const schemeFolder = config.layout === "nested" ? rawSchemeFolder ?? undefined : rawSchemeFolder;
+    const nested = config.layout === "nested" && schemeFolder !== undefined;
+    const keyFolder = nested ? config.keyFolder ?? undefined : undefined;
+    const csrFolder = nested ? config.csrFolder ?? undefined : undefined;
+    if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id) || seen.has(id)
+      || typeof name !== "string" || !validServerName(name)
+      || typeof sessionId !== "string" || !sessionId.trim() || /\p{Cc}/u.test(sessionId)
+      || typeof sudo !== "boolean" || typeof warnDays !== "number" || !validServerWarnDays(warnDays)
+      || !validOptionalFolder(schemeFolder) || !validOptionalFolder(keyFolder) || !validOptionalFolder(csrFolder)) continue;
+    result.push({
+      id, name: name.trim(), sessionId, sudo, warnDays,
+      ...(schemeFolder === undefined ? {} : { schemeFolder }),
+      ...(nested ? { layout: "nested" } : {}),
+      ...(keyFolder === undefined ? {} : { keyFolder }),
+      ...(csrFolder === undefined ? {} : { csrFolder }),
+    });
+    seen.add(id);
+  }
+  return result;
+}
+
+export function serverScanKey(connection: ServerConnection, revision: number, sessions: readonly SavedSession[]): string {
+  const route = [];
+  const seen = new Set<string>();
+  let id: string | null | undefined = connection.sessionId;
+  while (id && !seen.has(id)) {
+    seen.add(id);
+    const session = sessions.find(item => item.id === id);
+    if (!session) break;
+    const { kind, host, port, user, auth, sshOptions, jumpSessionId } = session;
+    route.push([id, kind, host, port, user, auth.type, auth.type === "keyFile" ? auth.path : null, sshOptions, jumpSessionId ?? null]);
+    id = jumpSessionId;
+  }
+  return JSON.stringify([connection, revision, route]);
+}
+
+export const serverScan = (server: ServerConnection, onPrompt: Channel<SshPrompt>) =>
+  invoke<ServerScan>("server_certs_scan", { server, onPrompt });
+export const serverDisconnect = (id: string) => invoke<void>("server_certs_disconnect", { id });
+export const serverDisconnectAll = () => invoke<void>("server_certs_disconnect_all");
+export const serverSetPassword = (id: string, sessionId: string, password: string) =>
+  invoke<void>("server_certs_set_password", { id, sessionId, password });
+export const serverHasPassword = (id: string, sessionId: string) =>
+  invoke<boolean>("server_certs_has_password", { id, sessionId });
+export const serverDeletePassword = (id: string) => invoke<void>("server_certs_delete_password", { id });
+
+export const serverErrorText = errorText;
+export const sudoStatusText = (status: SudoStatus) => t(`server.sudo.${status}`);
+
+/** Single line without NUL or line breaks, as sudo reads it from one prompt line. */
+export const validServerPassword = (password: string) => password !== "" && !/[\r\n\0]/.test(password);
+
+/** `apachectl -S` lists plain-HTTP vhosts too; only vhosts with TLS settings belong in the certificate list. */
+export const isTlsVhost = (vhost: ScannedVhost) => vhost.certificateError !== null || vhost.tls.certificateFiles.length > 0
+  || vhost.tls.sslEngine?.toLowerCase() === "on";
+export const hiddenNonTlsCount = (scan: ServerScan) => scan.vhosts.filter(vhost => !isTlsVhost(vhost)).length;
+
+export function vhostState(vhost: ScannedVhost): ExpiryState | "problem" {
+  const badKey = ({ status }: KeyStatus) => status === "mismatch" || status === "invalid"
+    || (status === "missing" && vhost.certificates.length > 0);
+  if (badKey(vhost.key) || vhost.keys.some(badKey) || vhost.chain.status === "missing" || vhost.chain.status === "invalid"
+    || !vhost.sanCoversName || vhost.certificateError !== null) return "problem";
+  return vhost.expiryState ?? "ok";
+}
+
+const stateLabel = { ok: "cert.state.valid", warn: "cert.state.expiring", expired: "cert.state.expired", problem: "server.state.problem" } as const;
+export const vhostStateText = (state: ReturnType<typeof vhostState>) => t(stateLabel[state]);
+export const vhostName = (vhost: ScannedVhost) => vhost.tls.serverName ?? vhost.serverName;
+export const vhostAliases = (vhost: ScannedVhost) => [...new Set([...(vhost.tls.serverName ? [vhost.serverName] : []),
+  ...vhost.aliases, ...vhost.tls.aliases])].filter(name => name !== vhostName(vhost));
+
+/** Problems other than expiry; the expiry badge covers that separately. */
+export function vhostKeyProblem(vhost: ScannedVhost): boolean {
+  const badKey = ({ status }: KeyStatus) => status === "mismatch" || status === "invalid"
+    || (status === "missing" && vhost.certificates.length > 0);
+  return badKey(vhost.key) || vhost.keys.some(badKey);
+}
+
+export const vhostChainProblem = (vhost: ScannedVhost) => vhost.chain.status === "missing" || vhost.chain.status === "invalid";
+
+export function vhostHasProblem(vhost: ScannedVhost): boolean {
+  return vhostKeyProblem(vhost) || vhostChainProblem(vhost) || !vhost.sanCoversName || vhost.certificateError !== null;
+}
+
+/** Expiry of the vhost's certificates; null when there is nothing to judge. */
+export const vhostExpiry = (vhost: ScannedVhost): ExpiryState | null =>
+  vhost.expiryState ?? (vhost.certificates.length > 0 ? "ok" : null);
+
+export const vhostNeedsAction = (vhost: ScannedVhost) => vhostHasProblem(vhost) || (vhostExpiry(vhost) ?? "ok") !== "ok";
+
+export const expiryStateText = (state: ExpiryState) => t(stateLabel[state]);
+
+/** Mirrors `apache_hostname` in the backend: drops scheme, brackets and a numeric port. */
+function hostOnly(name: string): string {
+  const rest = name.includes("://") ? name.slice(name.indexOf("://") + 3) : name;
+  const bracket = /^\[([^\]]*)\]/.exec(rest);
+  if (bracket) return bracket[1];
+  const colon = rest.indexOf(":");
+  if (colon >= 0 && /^\d{1,5}$/.test(rest.slice(colon + 1)) && Number(rest.slice(colon + 1)) <= 65535) return rest.slice(0, colon);
+  return rest;
+}
+
+const dnsValid = (value: string, wildcard: boolean) => {
+  if (value.length > 253) return false;
+  let domain = value;
+  if (value.startsWith("*.")) {
+    domain = value.slice(2);
+    if (!wildcard || !domain.includes(".")) return false;
+  }
+  return domain.split(".").every(label => /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label));
+};
+
+/** Mirrors `san_covers` in the backend: exact match, or `*.rest` covering exactly one leftmost label. */
+function sanCovers(san: string, rawName: string): boolean {
+  const name = hostOnly(rawName);
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(name) || name.includes(":")) return san.startsWith("IP:") && san.slice(3).toLowerCase() === name.toLowerCase();
+  if (!san.startsWith("DNS:")) return false;
+  const pattern = san.slice(4).replace(/\.$/, "");
+  const host = name.replace(/\.$/, "");
+  if (/[*?]/.test(name)) return host.toLowerCase() === pattern.toLowerCase();
+  if (!dnsValid(pattern, true)) return false;
+  if (pattern.startsWith("*.")) {
+    const dot = host.indexOf(".");
+    return dot > 0 && pattern.slice(2).toLowerCase() === host.slice(dot + 1).toLowerCase();
+  }
+  return pattern.toLowerCase() === host.toLowerCase();
+}
+
+/** Names of the vhost that at least one of its certificates does not cover; empty without certificates. */
+export function uncoveredNames(vhost: ScannedVhost): string[] {
+  if (vhost.certificates.length === 0) return [];
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const raw of [vhostName(vhost), ...vhost.aliases, ...vhost.tls.aliases]) {
+    const name = hostOnly(raw.trim());
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    names.push(name);
+  }
+  return names.filter(name => !vhost.certificates.every(cert => cert.sans.some(san => sanCovers(san, name))));
+}
+
+export function filterServerVhosts(scan: ServerScan, query: string, onlyProblems: boolean): ScannedVhost[] {
+  const search = query.trim().toLowerCase();
+  return scan.vhosts.filter(vhost => {
+    if (!isTlsVhost(vhost)) return false;
+    if (onlyProblems && !vhostNeedsAction(vhost)) return false;
+    return !search || [vhostName(vhost), ...vhostAliases(vhost), vhost.file, String(vhost.port),
+      ...vhost.certificates.flatMap(cert => [cert.subjectCn, cert.issuer, ...cert.sans])]
+      .some(value => value?.toLowerCase().includes(search));
+  });
+}
+
+export const SERVER_SORT_MODES = ["urgency", "expiry", "name"] as const;
+export type ServerSortMode = typeof SERVER_SORT_MODES[number];
+export const defaultServerSort: ServerSortMode = "urgency";
+
+/** Earliest notAfter of the vhost's certificates; Infinity without any. */
+const earliestExpiry = (vhost: ScannedVhost) => vhost.certificates.length > 0
+  ? Math.min(...vhost.certificates.map(cert => cert.notAfter)) : Infinity;
+
+/** 1 = expired or expiring, 2 = valid with a problem, 3 = valid without problems. */
+const urgencyTier = (vhost: ScannedVhost) => {
+  const expiry = vhostExpiry(vhost);
+  return expiry === "expired" || expiry === "warn" ? 1 : vhostHasProblem(vhost) ? 2 : 3;
+};
+
+/** Returns a sorted copy; vhosts without a date come last, ties fall back to the name. */
+export function sortServerVhosts(vhosts: readonly ScannedVhost[], mode: ServerSortMode = defaultServerSort): ScannedVhost[] {
+  const byName = (a: ScannedVhost, b: ScannedVhost) => vhostName(a).localeCompare(vhostName(b));
+  const byDate = (a: ScannedVhost, b: ScannedVhost) => {
+    const x = earliestExpiry(a), y = earliestExpiry(b);
+    return x === y ? 0 : x < y ? -1 : 1;
+  };
+  const compare = mode === "name" ? byName
+    : mode === "expiry" ? (a: ScannedVhost, b: ScannedVhost) => byDate(a, b) || byName(a, b)
+      : (a: ScannedVhost, b: ScannedVhost) => urgencyTier(a) - urgencyTier(b) || byDate(a, b) || byName(a, b);
+  return [...vhosts].sort(compare);
+}
+
+/** Rows for the overview's tab-separated clipboard list. */
+export function serverExpiryLines(scan: ServerScan, now: number, serverName = scan.serverId, warnDays = defaultServerWarnDays): string[] {
+  return scan.vhosts.flatMap(vhost => vhost.certificates.map(cert => {
+    const remaining = cert.notAfter - now;
+    const state = vhostState(vhost) === "problem" ? "problem" : remaining < 0 ? "expired" : remaining <= warnDays * 86400 ? "warn" : "ok";
+    return [expiryListCell(vhostName(vhost)), expiryListCell(t("server.section", { name: serverName })),
+      formatDate(cert.notAfter), vhostStateText(state)].join("\t");
+  }));
+}

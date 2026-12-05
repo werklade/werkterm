@@ -15,6 +15,9 @@ import { tp, useT, type TextKey } from "../i18n";
 import { Badge } from "./CertificateCard";
 import { NewProjectForm, MoveDialog } from "./CertificateProjects";
 import { CertGuide, CertSetupPanel, chooseCertFolder } from "./CertificateSetup";
+import { ServerConnections } from "./ServerConnections";
+import { ServerSection } from "./ServerSection";
+import { filterServerVhosts, serverExpiryLines, serverScanKey, type ServerConnection, type ServerScan } from "../lib/servers";
 import { NpmConnections } from "./NpmConnections";
 import { NpmSection } from "./NpmSection";
 import { CertificateRemoveDialog, type CertificateUsage } from "./CertificateRemoveDialog";
@@ -344,6 +347,8 @@ export function certificateUsages(
 export interface OverviewProps {
   folder: string;
   npmConnections: NpmConnection[];
+  serverConnections: ServerConnection[];
+  onServerChange(update: (connections: ServerConnection[]) => ServerConnection[]): void;
   sessions: SavedSession[];
   npmPromptChannel: NpmPromptChannel;
   onNpmChange(update: (connections: NpmConnection[]) => NpmConnection[]): void;
@@ -359,7 +364,7 @@ export interface OverviewProps {
 }
 
 /** Übersicht: all request folders of the main folder with state, expiry and actions. */
-export function CertificateOverview({ folder, active, onChooseFolder, onView, view, onViewChange, onCopy, npmConnections, sessions, npmPromptChannel, onNpmChange }: OverviewProps) {
+export function CertificateOverview({ folder, active, onChooseFolder, onView, view, onViewChange, onCopy, npmConnections, sessions, npmPromptChannel, onNpmChange, serverConnections, onServerChange }: OverviewProps) {
   const t = useT();
   const mounted = useRef(true);
   const statusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -387,6 +392,16 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   const [npmWriteError, setNpmWriteError] = useState<unknown>(null);
   const [npmDialog, setNpmDialog] = useState<{ id: string | null } | null>(null);
   const [npmRevisions, setNpmRevisions] = useState(() => new Map<string, number>());
+  const [serverDialog, setServerDialog] = useState<{ id: string | null } | null>(null);
+  const [serverRevisions, setServerRevisions] = useState(() => new Map<string, number>());
+  const [serverSnapshots, setServerSnapshots] = useState(() => new Map<string, { key: string; scan: ServerScan }>());
+  const updateServerSnapshot = (id: string, snapshot: { key: string; scan: ServerScan } | null) =>
+    setServerSnapshots(current => {
+      const next = new Map(current);
+      if (snapshot) next.set(id, snapshot);
+      else next.delete(id);
+      return next;
+    });
   const upsertNpm = (connection: NpmConnection) => onNpmChange(current =>
     current.some(item => item.id === connection.id)
       ? current.map(item => item.id === connection.id ? connection : item)
@@ -476,7 +491,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
     statusTimer.current = setTimeout(() => setStatus(""), 5000);
   };
   const copyList = async (visible: readonly StoreEntry[]) => {
-    const copiedOk = await onCopy(expiryListText(visible, now));
+    const copiedOk = await onCopy([expiryListText(visible, now), ...serverLines].join("\n"));
     if (!mounted.current || !copiedOk) return;
     clearTimeout(copyTimer.current);
     setCopied(true);
@@ -605,11 +620,24 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
 
   const entries = list?.entries ?? [];
   const model = buildOverview(entries, view, query, now, list?.projects ?? []);
+  const serverScans = serverConnections.map(connection => ({
+    connection, key: serverScanKey(connection, serverRevisions.get(connection.id) ?? 0, sessions),
+  }));
+  const serverLines = serverScans.flatMap(({ connection, key }) => {
+    const snapshot = serverSnapshots.get(connection.id);
+    if (!snapshot || snapshot.key !== key) return [];
+    const { scan } = snapshot;
+    const vhosts = filterServerVhosts(scan, query, view.onlyProblems);
+    return serverExpiryLines({ ...scan, vhosts }, Math.floor(Date.now() / 1000), connection.name, connection.warnDays);
+  });
   // Only empty projects, shown as sections: those sections say it, an extra "nothing found" text would contradict them.
   const showEmpty = entries.length === 0 && !(view.group === "project" && (list?.projects.length ?? 0) > 0);
   const guideOpen = guide ?? (!!list && showEmpty && !error);
   return <div className="cert-section">
-    <div className="cert-row"><button type="button" disabled={!!npmWriting} onClick={() => openNpmConnections(null)}>{t("npm.connections.open")}</button></div>
+    <div className="cert-row">
+      <button type="button" disabled={!!npmWriting} onClick={() => openNpmConnections(null)}>{t("npm.connections.open")}</button>
+      <button type="button" onClick={() => setServerDialog({ id: null })}>{t("server.connections.open")}</button>
+    </div>
     {folder ? <>
       <div className="cert-row cert-store-head">
         <span className="cert-muted cert-source">{t("cert.overview.folder", { path: folder })}</span>
@@ -623,7 +651,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       {list?.truncated && <p className="cert-notice cert-notice-warn" role="status">{t("cert.overview.truncated")}</p>}
       {list && showEmpty && !error && <p className="cert-muted">{t("cert.overview.empty")}</p>}
       {list && <>
-        <OverviewToolbar view={view} query={query} copied={copied} copyDisabled={model.visible.length === 0} projectFormOpen={newProject}
+        <OverviewToolbar view={view} query={query} copied={copied} copyDisabled={model.visible.length === 0 && serverLines.length === 0} projectFormOpen={newProject}
           archiveOpen={archiveOpen} onToggleArchive={() => {
             setArchiveOpen(!archiveOpen);
             if (!archiveOpen) void load(true);
@@ -666,22 +694,42 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       {exporting && <ExportDialog entry={exporting} onClose={() => setExporting(null)} />}
       {moving && list && <MoveDialog entry={moving} baseDir={folder} projects={list.projects} onClose={() => setMoving(null)} onMoved={moved} />}
     </> : <CertSetupPanel onChosen={onChooseFolder} />}
-    {(!folder || !list) && npmConnections.length > 0 && <div className="cert-toolbar">
+    {(!folder || !list) && (npmConnections.length > 0 || serverConnections.length > 0) && <div className="cert-toolbar">
       <label className="cert-input cert-input-search">{t("cert.overview.search")}
         <input type="search" value={query} spellCheck={false} onChange={event => setQuery(event.target.value)} />
       </label>
       <label className="cert-check"><input type="checkbox" checked={view.onlyProblems}
         onChange={event => onViewChange({ ...view, onlyProblems: event.target.checked })} />{t("cert.overview.onlyProblems")}</label>
+      {serverConnections.length > 0 && <button type="button" disabled={!serverLines.length}
+        onClick={() => void copyList([])}>{copied ? t("cert.overview.copied") : t("cert.overview.copyList")}</button>}
     </div>}
     {npmStatus && <p className="cert-notice cert-notice-good" role="status">{t(`npm.write.${npmStatus}.done`)}</p>}
     {npmWriting && !npmAction && <p className="cert-notice cert-notice-info" role="status">{t(`npm.write.${npmWriting}.busy`)}</p>}
     {npmWriteError !== null && <p className="cert-notice cert-notice-bad" role="alert">{errorText(npmWriteError)}</p>}
     {npmConnections.map(connection => <NpmSection key={`${folder}:${connection.id}:${npmRevisions.get(connection.id) ?? 0}`}
-      connection={connection} active={active} paused={!!(npmDialog || npmAction || npmWriting)} folder={folder} promptChannel={npmPromptChannel}
+      connection={connection} active={active} paused={!!(npmDialog || npmAction || npmWriting || serverDialog)} folder={folder} promptChannel={npmPromptChannel}
       query={query} onlyProblems={view.onlyProblems} onEdit={() => openNpmConnections(connection.id)} onUpdate={upsertNpm}
       notice={npmWriteNotice?.id === connection.id ? errorText(npmWriteNotice.error) : undefined}
       snapshot={npmSnapshots.get(connection.id)} onSnapshot={snapshot => updateNpmSnapshot(connection.id, snapshot)}
       onAction={action => openNpmAction(action, connection.id)} />)}
+    {serverScans.map(({ connection, key }) => <ServerSection key={connection.id} connection={connection}
+      scanKey={key} active={active} paused={!!(serverDialog || npmDialog || npmAction)}
+      promptChannel={npmPromptChannel} query={query} onlyProblems={view.onlyProblems}
+      onSnapshot={scan => updateServerSnapshot(connection.id, scan ? {
+        key, scan,
+      } : null)} onEdit={() => setServerDialog({ id: connection.id })} />)}
+    {serverDialog && <ServerConnections connections={serverConnections} sessions={sessions} initialId={serverDialog.id}
+      onUpsert={connection => onServerChange(current => current.some(item => item.id === connection.id)
+        ? current.map(item => item.id === connection.id ? connection : item) : [...current, connection])}
+      onDelete={id => {
+        updateServerSnapshot(id, null);
+        onServerChange(current => current.filter(item => item.id !== id));
+      }}
+      onSaved={id => {
+        updateServerSnapshot(id, null);
+        setServerRevisions(current => new Map(current).set(id, (current.get(id) ?? 0) + 1));
+      }}
+      onClose={() => setServerDialog(null)} />}
     {npmAction && <NpmWriteDialog action={npmAction.action}
       targets={npmAction.connectionId ? npmTargets.filter(item => item.connection.id === npmAction.connectionId) : npmTargets}
       onWrite={writeNpm} onClose={() => setNpmAction(null)}

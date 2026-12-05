@@ -2,7 +2,7 @@
 mod client;
 #[cfg(test)]
 mod tests;
-mod transport;
+pub(crate) mod transport;
 mod write;
 pub use write::{AssignInput, CertificateInput, LetsEncryptInput, UploadInput};
 

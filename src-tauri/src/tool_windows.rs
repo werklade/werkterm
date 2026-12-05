@@ -266,6 +266,12 @@ fn allows_command(label: &str, command: &str) -> bool {
                 | "npm_delete_certificate"
                 | "npm_assign_certificate"
                 | "npm_disconnect_all"
+                | "server_certs_scan"
+                | "server_certs_disconnect"
+                | "server_certs_disconnect_all"
+                | "server_certs_set_password"
+                | "server_certs_has_password"
+                | "server_certs_delete_password"
                 | "npm_disconnect"
                 | "npm_set_password"
                 | "npm_has_password"
@@ -910,6 +916,8 @@ fn tool_destroyed(app: &AppHandle, label: &str, tool: &str, generation: &str) {
             app.state::<crate::certs::watch::CertState>()
                 .close_tool_window();
             app.state::<crate::npm::NpmManager>().close_tool_window();
+            app.state::<crate::certs::server::ServerCertsManager>()
+                .close_tool_window();
         }
     }
     if let Ok(mut messages) = state.messages.lock() {

@@ -10,6 +10,7 @@ import { CertViewResult, FetchResultView } from "./CertificateCard";
 import { RequestSection } from "./CertificateRequest";
 import { CertificateOverview } from "./CertificateOverview";
 import { npmDisconnectAll, type NpmPromptChannel } from "../lib/npm";
+import { serverDisconnectAll } from "../lib/servers";
 import type { SavedSession } from "../lib/sessions";
 import type { SshPrompt } from "../lib/ssh";
 import { PasswordField } from "./PasswordField";
@@ -63,7 +64,11 @@ export function CertificateTool({ source, settings, sessions = [], npmPromptChan
       mounted.current = false;
       clearTimeout(copyTimer.current);
       // Strict Mode immediately replays effects on the same instance.
-      queueMicrotask(() => { if (!mounted.current) void npmDisconnectAll().catch(() => undefined); });
+      queueMicrotask(() => {
+        if (mounted.current) return;
+        void npmDisconnectAll().catch(() => undefined);
+        void serverDisconnectAll().catch(() => undefined);
+      });
     };
   }, []);
   const copy = async (value: string): Promise<boolean> => {
@@ -99,6 +104,8 @@ export function CertificateTool({ source, settings, sessions = [], npmPromptChan
         <ModalScope.Provider value={toolActive && tab === "overview"}>
           <CertificateOverview folder={folder} active={tab === "overview"} onChooseFolder={setFolder} onView={showInView} view={settings.certOverviewView}
             onViewChange={certOverviewView => changeSettings({ certOverviewView })} onCopy={copy}
+            serverConnections={settings.serverConnections}
+            onServerChange={update => onSettingsChange(current => ({ serverConnections: update(current.serverConnections) }))}
             npmConnections={settings.npmConnections} sessions={sessions} npmPromptChannel={npmPromptChannel}
             onNpmChange={update => onSettingsChange(current => ({ npmConnections: update(current.npmConnections) }))} />
         </ModalScope.Provider>

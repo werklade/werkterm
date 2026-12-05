@@ -153,7 +153,7 @@ fn without_root_dot(name: &str) -> &str {
     name.strip_suffix('.').unwrap_or(name)
 }
 
-fn dns_matches(pattern: &str, name: &str) -> bool {
+pub(super) fn dns_matches(pattern: &str, name: &str) -> bool {
     let pattern = without_root_dot(pattern);
     let name = without_root_dot(name);
     if !dns_valid(pattern, true) {

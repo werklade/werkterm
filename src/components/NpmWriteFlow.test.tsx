@@ -167,7 +167,7 @@ describe("NPM upload form", () => {
 
 const other = { ...connection, id: "two", name: "Two" };
 const overview = (npmConnections = [connection, other]) => render(() => CertificateOverview({
-  folder: "/certs", active: true, view: defaultOverviewView, npmConnections, sessions: [],
+  folder: "/certs", active: true, view: defaultOverviewView, npmConnections, serverConnections: [], onServerChange: noop, sessions: [],
   npmPromptChannel: vi.fn(), onChooseFolder: noop, onView: noop, onViewChange: noop, onCopy: async () => true, onNpmChange: noop,
 }));
 const section = (tree: ReactNode, expected: NpmConnection) =>

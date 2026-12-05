@@ -3,7 +3,7 @@ pub mod lsparse;
 pub mod monitor;
 pub mod options;
 pub mod permissions;
-mod sudo;
+pub(crate) mod sudo;
 pub use actions::TransferProgress;
 
 use crate::ui_error::{UiError, code_of, ui_code, ui_err};
@@ -598,7 +598,7 @@ mod saved_auth_tests {
     }
 }
 
-async fn reply(channel: &mut russh::Channel<client::Msg>) -> Result<(), String> {
+pub(crate) async fn reply(channel: &mut russh::Channel<client::Msg>) -> Result<(), String> {
     loop {
         match channel.wait().await {
             Some(ChannelMsg::Success) => return Ok(()),
@@ -662,7 +662,7 @@ pub(crate) fn is_final_connect_error(error: &str) -> bool {
         )
     )
 }
-fn quote(path: &str) -> String {
+pub(crate) fn quote(path: &str) -> String {
     format!("'{}'", path.replace('\'', "'\\''"))
 }
 
