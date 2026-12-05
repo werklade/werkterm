@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Certificates on Linux: the overview no longer reloads itself every few seconds while the certificate tool is open. The folder watcher reacted to the overview's own reads of the main folder. Reloads after a real change no longer show the loading line, so the list does not jump; they pause while the overview is not visible (issue #81).
 - SSH browser sudo mode: the sudo password is written only after sudo actually asks for it, and at most once. Before, it was sent unconditionally, so with a `NOPASSWD` rule it reached `sftp-server` and broke the connection. A wrong password is reported as such ("Wrong sudo password; not sent again") instead of a generic error, and without a password sudo is started so that it never prompts (issue #70).
 
 ## [1.7.0] – 2026-12-04

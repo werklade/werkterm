@@ -398,6 +398,8 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   npmConnectionsRef.current = npmConnections;
   const folderRef = useRef(folder);
   folderRef.current = folder;
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const currentFolder = () => mounted.current && folderRef.current === folder;
   const [npmAction, setNpmAction] = useState<{ action: NpmDialogAction; connectionId?: string } | null>(null);
   const [npmWriting, setNpmWriting] = useState<NpmWriteInput["kind"] | null>(null);
@@ -431,30 +433,46 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   const [guard] = useState(createLatestGuard);
   const [list, setList] = useState<StoreList | null>(null);
   const [loading, setLoading] = useState(false);
+  const visibleLoad = useRef<number | null>(null);
+  // Whether the shown error came from listing the store (a later successful reload clears it).
+  const loadFailed = useRef(false);
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
   // null: follow the default (open while the overview is empty); a click overrides it.
   const [guide, setGuide] = useToolDraft<boolean | null>("overview.guide", null, value => value === null || typeof value === "boolean");
   const [exporting, setExporting] = useState<StoreEntry | null>(null);
 
-  const load = async (includeArchive = archiveOpen || archiveRequested.current) => {
+  const load = async ({ includeArchive = archiveOpen || archiveRequested.current, background = false } = {}) => {
     if (!folder) return;
     if (includeArchive) archiveRequested.current = true;
     const current = guard.next();
-    setLoading(true); setError("");
+    // A background reload that supersedes a visible one takes over its loading line.
+    if (!background || visibleLoad.current !== null) {
+      visibleLoad.current = current;
+      setLoading(true);
+    }
+    // Background reloads keep other messages (e.g. from revealing a file) until they succeed.
+    if (!background) setError("");
     const [normal, archive] = await Promise.allSettled([
       listStore(folder),
       includeArchive ? listStoreArchive(folder) : Promise.resolve(null),
     ] as const);
-    if (!currentFolder() || !guard.isCurrent(current)) return;
-    if (normal.status === "fulfilled") setList(normal.value);
-    else setError(errorText(normal.reason));
+    if (!currentFolder()) return;
+    if (visibleLoad.current === current) {
+      visibleLoad.current = null;
+      setLoading(false);
+    }
+    if (!guard.isCurrent(current)) return;
+    if (normal.status === "fulfilled") {
+      setList(normal.value);
+      if (!background || loadFailed.current) setError("");
+      loadFailed.current = false;
+    } else { setError(errorText(normal.reason)); loadFailed.current = true; }
     if (includeArchive) {
       if (archive.status === "fulfilled") { setArchived(archive.value); setArchiveError(""); }
       else { setArchived(null); setArchiveError(archiveErrorText(archive.reason)); }
     }
     setNow(Math.floor(Date.now() / 1000));
-    setLoading(false);
   };
   const loadRef = useRef(load);
   loadRef.current = load;
@@ -469,6 +487,8 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
     // A folder change (possibly from main's settings) is no user edit of the draft.
     if (lastFolder.current !== folder) resetCollapsed([]);
     lastFolder.current = folder;
+    visibleLoad.current = null;
+    loadFailed.current = false;
     guard.invalidate(); setList(null); setLoading(false); setError(""); setMoving(null); setNewProject(false);
     archiveRequested.current = false;
     setArchived(null); setArchiveError(""); setRemoving(null); setActionError(""); setStatus("");
@@ -478,7 +498,9 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   useEffect(() => {
     if (!folder) return;
     let disposed = false;
-    const subscription = listen(STORE_CHANGED_EVENT, () => { if (!disposed) void loadRef.current(); }, {
+    const subscription = listen(STORE_CHANGED_EVENT, () => {
+      if (!disposed && currentFolder() && activeRef.current) void loadRef.current({ background: true });
+    }, {
       target: { kind: "WebviewWindow", label: getCurrentWindow().label },
     });
     void watchStore(folder).catch((reason: unknown) => { if (!disposed && mounted.current) setError(errorText(reason)); });
@@ -571,14 +593,14 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
           setStatus(t(mode === "archive" ? "cert.archive.archivedAs" : "cert.archive.restoredAs", { path }));
         }
       }
-      await load(true);
+      await load({ includeArchive: true });
       if (currentFolder() && document.activeElement === document.body) {
         document.getElementById("cert-overview-search")?.focus();
       }
     } catch (reason) {
       if (currentFolder()) {
         setActionError(archiveErrorText(reason));
-        await load(true);
+        await load({ includeArchive: true });
       }
     } finally {
       actionLock.current = false;
@@ -679,7 +701,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
         <OverviewToolbar view={view} query={query} copied={copied} copyDisabled={model.visible.length === 0 && serverLines.length === 0} projectFormOpen={newProject}
           archiveOpen={archiveOpen} onToggleArchive={() => {
             setArchiveOpen(!archiveOpen);
-            if (!archiveOpen) void load(true);
+            if (!archiveOpen) void load({ includeArchive: true });
           }}
           onQuery={setQuery} onView={onViewChange} onNewProject={() => setNewProject(value => !value)} onCopyList={() => void copyList(model.visible)} />
         {newProject && <div id="cert-overview-new-project">

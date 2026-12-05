@@ -213,6 +213,13 @@ impl Base {
     /// Events for the base folder, its entries, the entries of project folders and the files
     /// of request folders inside them; deeper levels do not change the overview.
     fn relevant(&self, event: &Event) -> bool {
+        // Reads of the store must not wake the watcher (#81); only a file closed after writing
+        // counts. Kept besides the event mask for backends that report access anyway.
+        if matches!(event.kind, EventKind::Access(kind)
+            if kind != notify::event::AccessKind::Close(notify::event::AccessMode::Write))
+        {
+            return false;
+        }
         event.need_rescan()
             || event.paths.iter().any(|path| {
                 self.relative(path).is_some_and(|rest| {
@@ -368,8 +375,8 @@ impl StoreWatch {
         let projects = Projects::default();
         let base = Base::new(&path, Arc::clone(&projects));
         let mut reported_error = false;
-        let mut watcher =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| match &event {
+        let mut watcher = RecommendedWatcher::new(
+            move |event: notify::Result<Event>| match &event {
                 Ok(event) if base.relevant(event) => wake.update(|signal| {
                     base.note(event, &mut signal.resync);
                     signal.throttle.pending = true;
@@ -383,8 +390,14 @@ impl StoreWatch {
                     });
                 }
                 Err(_) => {}
-            })
-            .map_err(watch_error)?;
+            },
+            // No IN_OPEN/IN_CLOSE_NOWRITE: the overview's own reads must not wake the watcher (#81).
+            // IN_CLOSE_WRITE stays for writes that produce no IN_MODIFY (e.g. through mmap).
+            notify::Config::default().with_event_kinds(
+                notify::EventKindMask::CORE | notify::EventKindMask::ACCESS_CLOSE,
+            ),
+        )
+        .map_err(watch_error)?;
         let mode = if PER_FOLDER_WATCHES {
             RecursiveMode::NonRecursive
         } else {
@@ -504,6 +517,63 @@ pub async fn cert_store_unwatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ignores_access_events_on_store_folders() {
+        use notify::event::{AccessKind, AccessMode, CreateKind, RemoveKind, RenameMode};
+
+        let path = Path::new("/certs");
+        let base = Base::new(path, Projects::default());
+        for folder in [path.to_path_buf(), path.join("request")] {
+            for kind in [
+                AccessKind::Open(AccessMode::Read),
+                AccessKind::Close(AccessMode::Read),
+            ] {
+                assert!(
+                    !base.relevant(&Event::new(EventKind::Access(kind)).add_path(folder.clone()))
+                );
+            }
+            for kind in [
+                EventKind::Access(AccessKind::Close(AccessMode::Write)),
+                EventKind::Create(CreateKind::Folder),
+                EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
+                EventKind::Remove(RemoveKind::Folder),
+            ] {
+                assert!(base.relevant(&Event::new(kind).add_path(folder.clone())));
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn directory_reads_do_not_wake_store_watch() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let request = base.join("request");
+        std::fs::create_dir(&request).unwrap();
+        let wake = Arc::new(Wake::default());
+        // start installs the base and request watches before returning.
+        let _watch = StoreWatch::start(base.to_path_buf(), Arc::clone(&wake)).unwrap();
+        let pending_within = |timeout| {
+            let signal = wake.signal.lock().unwrap();
+            let (signal, _) = wake
+                .changed
+                .wait_timeout_while(signal, timeout, |signal| !signal.throttle.pending)
+                .unwrap();
+            signal.throttle.pending
+        };
+
+        for _ in 0..3 {
+            for folder in [base, request.as_path()] {
+                for entry in std::fs::read_dir(folder).unwrap() {
+                    entry.unwrap();
+                }
+            }
+        }
+        assert!(!pending_within(Duration::from_secs(1)));
+        std::fs::write(request.join("cert.crt"), b"").unwrap();
+        assert!(pending_within(Duration::from_secs(2)));
+    }
 
     #[test]
     fn throttles_bursts_and_preserves_a_trailing_emit() {
