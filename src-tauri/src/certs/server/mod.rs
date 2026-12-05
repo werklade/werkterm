@@ -49,8 +49,20 @@ pub struct ServerConfig {
     session_id: String,
     sudo: bool,
     scheme_folder: Option<String>,
+    #[serde(default)]
+    layout: StoreLayout,
+    key_folder: Option<String>,
+    csr_folder: Option<String>,
     #[serde(default = "default_warn_days")]
     warn_days: u16,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum StoreLayout {
+    #[default]
+    Flat,
+    Nested,
 }
 
 const fn default_warn_days() -> u16 {
@@ -66,10 +78,10 @@ impl ServerConfig {
             || self.session_id.is_empty()
             || self.session_id.chars().any(char::is_control)
             || !(1..=365).contains(&self.warn_days)
-            || self
-                .scheme_folder
-                .as_ref()
-                .is_some_and(|path| parse::validate_remote_path(path).is_err())
+            || [&self.scheme_folder, &self.key_folder, &self.csr_folder]
+                .into_iter()
+                .flatten()
+                .any(|path| parse::validate_remote_path(path).is_err())
         {
             return Err(error(INVALID_CONFIG));
         }

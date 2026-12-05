@@ -1,9 +1,9 @@
 use super::{
-    ServerConfig, error,
+    ServerConfig, StoreLayout, error,
     exec::{ExecOutput, MAX_BYTES, PasswordSource},
     parse::{
-        SchemeDir, VhostRef, VhostTls, parse_scheme_dir, parse_vhost_block, parse_vhosts_dump,
-        valid_remote_path_text, validate_remote_path,
+        SchemeDir, SchemePeriodRange, VhostRef, VhostTls, parse_period, parse_scheme_dir,
+        parse_vhost_block, parse_vhosts_dump, valid_remote_path_text, validate_remote_path,
     },
 };
 use crate::{
@@ -110,6 +110,7 @@ pub struct ServerScan {
     sudo_status: SudoStatus,
     vhosts: Vec<ScannedVhost>,
     folders: Vec<SchemeFolderEntry>,
+    domains: Vec<SchemeDomainEntry>,
     warnings: Vec<&'static str>,
     skipped: usize,
 }
@@ -184,6 +185,7 @@ enum ExpiryState {
 #[serde(rename_all = "camelCase", tag = "status")]
 enum ChainStatus {
     Present { count: usize },
+    ViaCaFile { count: usize },
     Missing,
     Unreadable,
     Invalid,
@@ -221,6 +223,43 @@ enum FolderKind {
         scheme: SchemeDir,
     },
     Other,
+}
+
+#[derive(Serialize)]
+struct SchemeDomainEntry {
+    name: String,
+    used: bool,
+    listed: bool,
+    periods: Vec<SchemePeriodEntry>,
+    other: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct SchemePeriodEntry {
+    name: String,
+    #[serde(flatten)]
+    range: SchemePeriodRange,
+    used: bool,
+    key: PartStatus,
+    csr: PartStatus,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum PartStatus {
+    Present,
+    Missing,
+    Unknown,
+}
+
+impl PartStatus {
+    fn from_listing(listing: Option<&HashSet<String>>, name: &str) -> Self {
+        match listing {
+            Some(entries) if entries.contains(name) => Self::Present,
+            Some(_) => Self::Missing,
+            None => Self::Unknown,
+        }
+    }
 }
 
 struct Discovery<'a, R> {
@@ -395,43 +434,77 @@ impl<R: Remote> Discovery<'_, R> {
                 None => KeyStatus::Missing,
             });
         }
-        let mut count = 0;
-        let mut chain_status = None;
-        let mut distinct = HashSet::new();
-        for path in &tls.certificate_chain_files {
-            if distinct.insert(path) {
-                match &self.certs[path] {
-                    Ok(certs) => count += certs.len(),
-                    Err("SERVER_CERTS_FILE_MISSING") => {
-                        chain_status.get_or_insert(ChainStatus::Missing);
-                    }
-                    Err("SERVER_CERTS_INVALID_CERTIFICATE" | "SERVER_CERTS_INVALID_PATH") => {
-                        chain_status.get_or_insert(ChainStatus::Invalid);
-                    }
-                    Err(_) => {
-                        chain_status.get_or_insert(ChainStatus::Unreadable);
-                    }
-                }
-            }
-        }
-        if tls.certificate_chain_files.is_empty() {
-            count = tls
+        vhost.chain = if tls.certificate_chain_files.is_empty() {
+            match tls
                 .certificate_files
                 .first()
                 .and_then(|path| self.certs[path].as_ref().ok())
-                .map_or(0, |certs| certs.len() - 1);
-        }
-        vhost.chain = chain_status.unwrap_or(if count == 0 {
-            ChainStatus::Missing
+            {
+                Some(certs) if certs.len() > 1 => ChainStatus::Present {
+                    count: certs.len() - 1,
+                },
+                Some(_) => self.ca_chain(tls, now).await,
+                None => ChainStatus::Missing,
+            }
         } else {
-            ChainStatus::Present { count }
-        });
+            match self.chain_certificates(&tls.certificate_chain_files) {
+                Ok(certs) if !certs.is_empty() => ChainStatus::Present { count: certs.len() },
+                Ok(_) => ChainStatus::Missing,
+                Err(status) => status,
+            }
+        };
         vhost.key = vhost
             .keys
             .iter()
             .copied()
             .max()
             .unwrap_or(KeyStatus::Missing);
+    }
+
+    fn chain_certificates(&self, paths: &[String]) -> Result<Vec<&CertInfo>, ChainStatus> {
+        let mut distinct = HashSet::new();
+        let mut certificates = Vec::new();
+        for path in paths.iter().filter(|path| distinct.insert(*path)) {
+            match &self.certs[path] {
+                Ok(certs) => certificates.extend(certs),
+                Err("SERVER_CERTS_FILE_MISSING") => return Err(ChainStatus::Missing),
+                Err("SERVER_CERTS_INVALID_CERTIFICATE" | "SERVER_CERTS_INVALID_PATH") => {
+                    return Err(ChainStatus::Invalid);
+                }
+                Err(_) => return Err(ChainStatus::Unreadable),
+            }
+        }
+        Ok(certificates)
+    }
+
+    async fn ca_chain(&mut self, tls: &VhostTls, now: i64) -> ChainStatus {
+        for path in &tls.ca_certificate_files {
+            self.load_cert(path, now).await;
+        }
+        let candidates = match self.chain_certificates(&tls.ca_certificate_files) {
+            Ok(certs) => certs,
+            Err(status) => return status,
+        };
+        let mut current = &self.certs[&tls.certificate_files[0]]
+            .as_ref()
+            .expect("loaded leaf")[0];
+        let mut seen = HashSet::from([current.sha256.as_str()]);
+        let mut count = 0;
+        while count < 10 && current.self_signed == "no" {
+            let Some(issuer) = candidates.iter().copied().find(|candidate| {
+                candidate.subject == current.issuer && !seen.contains(candidate.sha256.as_str())
+            }) else {
+                break;
+            };
+            seen.insert(issuer.sha256.as_str());
+            current = issuer;
+            count += 1;
+        }
+        if count == 0 {
+            ChainStatus::Missing
+        } else {
+            ChainStatus::ViaCaFile { count }
+        }
     }
 
     fn leaf(&self, path: &str) -> Option<&CertInfo> {
@@ -521,6 +594,136 @@ impl<R: Remote> Discovery<'_, R> {
         Ok(entries)
     }
 
+    async fn nested_listing(&mut self, path: &str) -> Result<Vec<FolderItem>, ReadError> {
+        validate_remote_path(path).map_err(|_| ReadError::InvalidPath)?;
+        self.count_read()?;
+        let result = match self.remote.list_dir(path, false).await {
+            Err(ReadError::Denied) => {
+                if self.file_reads >= MAX_READS {
+                    self.count_read()?;
+                }
+                if !self.elevated().await {
+                    return Err(ReadError::Denied);
+                }
+                self.count_read()?;
+                self.remote.list_dir(path, true).await
+            }
+            result => result,
+        }?;
+        if result.len() > MAX_ENTRIES {
+            return Err(ReadError::TooLarge);
+        }
+        Ok(result)
+    }
+
+    async fn domain_parts(
+        &mut self,
+        root: Option<&str>,
+        domain: &str,
+        warnings: &mut Vec<&'static str>,
+    ) -> Option<HashSet<String>> {
+        let path = child_path(root?, domain);
+        match self.nested_listing(&path).await {
+            Ok(entries) => Some(entries.into_iter().map(|entry| entry.name).collect()),
+            // No folder for this domain: every period lacks its key or request.
+            Err(ReadError::NotFound) => Some(HashSet::new()),
+            Err(error) => {
+                if error == ReadError::TooLarge {
+                    warn_once(warnings, error.code());
+                }
+                None
+            }
+        }
+    }
+
+    async fn domains(
+        &mut self,
+        root: &str,
+        config: &ServerConfig,
+        vhosts: &[ScannedVhost],
+        warnings: &mut Vec<&'static str>,
+    ) -> Result<Vec<SchemeDomainEntry>, ReadError> {
+        let mut entries = self.nested_listing(root).await?;
+        entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+
+        let prefix = child_path(&normalize_absolute_path(root), "");
+        let key_prefix = config
+            .key_folder
+            .as_deref()
+            .map(|root| child_path(&normalize_absolute_path(root), ""));
+        let mut used = HashSet::new();
+        for vhost in vhosts {
+            let tls = &vhost.tls;
+            used.extend(
+                tls_paths(tls)
+                    .chain(&tls.ca_certificate_files)
+                    .filter_map(|path| used_period(path, &prefix)),
+            );
+            if let Some(prefix) = &key_prefix {
+                used.extend(
+                    tls.certificate_key_files
+                        .iter()
+                        .filter_map(|path| used_period(path, prefix)),
+                );
+            }
+        }
+
+        let mut domains = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let mut domain = SchemeDomainEntry {
+                name: entry.name,
+                used: false,
+                listed: false,
+                periods: Vec::new(),
+                other: Vec::new(),
+            };
+            match self.nested_listing(&child_path(root, &domain.name)).await {
+                Ok(children) => {
+                    domain.listed = true;
+                    for child in children {
+                        let name = child.name;
+                        if let Some(range) = parse_period(&name) {
+                            let used = used.contains(&format!("{}/{name}", domain.name));
+                            domain.used |= used;
+                            domain.periods.push(SchemePeriodEntry {
+                                name,
+                                range,
+                                used,
+                                key: PartStatus::Unknown,
+                                csr: PartStatus::Unknown,
+                            });
+                        } else {
+                            domain.other.push(name);
+                        }
+                    }
+                    domain.periods.sort_unstable_by(|a, b| {
+                        b.range
+                            .to
+                            .cmp(&a.range.to)
+                            .then_with(|| a.name.cmp(&b.name))
+                    });
+                    domain.other.sort_unstable();
+                    if !domain.periods.is_empty() {
+                        let keys = self
+                            .domain_parts(config.key_folder.as_deref(), &domain.name, warnings)
+                            .await;
+                        let csrs = self
+                            .domain_parts(config.csr_folder.as_deref(), &domain.name, warnings)
+                            .await;
+                        for period in &mut domain.periods {
+                            period.key = PartStatus::from_listing(keys.as_ref(), &period.name);
+                            period.csr = PartStatus::from_listing(csrs.as_ref(), &period.name);
+                        }
+                    }
+                }
+                Err(ReadError::TooLarge) => warn_once(warnings, ReadError::TooLarge.code()),
+                Err(_) => {}
+            }
+            domains.push(domain);
+        }
+        Ok(domains)
+    }
+
     async fn link_target(&mut self, path: &str, prefix: &str, elevated: bool) -> Option<String> {
         self.count_read().ok()?;
         // Re-establishes the elevated SFTP session if a transport error dropped it.
@@ -553,6 +756,21 @@ impl<R: Remote> Discovery<'_, R> {
         };
         validate_remote_path(&normalize_absolute_path(&absolute)).ok()
     }
+}
+
+fn child_path(parent: &str, child: &str) -> String {
+    format!("{}/{child}", parent.trim_end_matches('/'))
+}
+
+fn used_period(path: &str, prefix: &str) -> Option<String> {
+    if path.contains("${") || validate_remote_path(path).is_err() {
+        return None;
+    }
+    let path = normalize_absolute_path(path);
+    let relative = path.strip_prefix(prefix)?;
+    let (domain, rest) = relative.split_once('/')?;
+    let (period, _) = rest.split_once('/')?;
+    Some(format!("{domain}/{period}"))
 }
 
 fn normalize_absolute_path(path: &str) -> String {
@@ -770,16 +988,23 @@ pub(super) async fn discover<'a>(
             discovery.scan_vhost(vhost, now, config.warn_days).await;
         }
     }
-    let folders = match &config.scheme_folder {
-        Some(folder) => discovery
-            .folders(folder, &vhosts)
-            .await
-            .unwrap_or_else(|error| {
-                warnings.push(error.code());
-                Vec::new()
-            }),
-        None => Vec::new(),
-    };
+    let mut folders = Vec::new();
+    let mut domains = Vec::new();
+    if let Some(folder) = &config.scheme_folder {
+        let result = match config.layout {
+            StoreLayout::Flat => discovery
+                .folders(folder, &vhosts)
+                .await
+                .map(|entries| folders = entries),
+            StoreLayout::Nested => discovery
+                .domains(folder, config, &vhosts, &mut warnings)
+                .await
+                .map(|entries| domains = entries),
+        };
+        if let Err(error) = result {
+            warn_once(&mut warnings, error.code());
+        }
+    }
     if discovery.hit_read_limit {
         warn_once(&mut warnings, ReadError::Limit.code());
     }
@@ -792,6 +1017,7 @@ pub(super) async fn discover<'a>(
         sudo_status: *discovery.sudo_status,
         vhosts,
         folders,
+        domains,
         warnings,
         skipped: dump.skipped,
     })

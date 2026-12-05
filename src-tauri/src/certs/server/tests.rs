@@ -7,7 +7,7 @@ use super::{
     remote::{keeps_sftp_session, link_reply},
     *,
 };
-use rcgen::{CertificateParams, DnType, KeyPair};
+use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
 use russh::ChannelMsg;
 use russh_sftp::{
     client::error::Error as SftpError,
@@ -186,6 +186,8 @@ struct FakeRemote {
     apache_missing: bool,
     protected_dump: bool,
     protected_folder: bool,
+    directories: HashMap<String, (Vec<String>, bool)>,
+    listings: Vec<(String, bool)>,
     nopasswd: bool,
     wrong_password: bool,
     password_writes: usize,
@@ -259,12 +261,17 @@ impl Remote for FakeRemote {
     }
 
     async fn list_dir(&mut self, path: &str, elevated: bool) -> Result<Vec<FolderItem>, ReadError> {
-        assert_eq!(path, FOLDER);
-        if self.protected_folder && !elevated {
+        self.listings.push((path.into(), elevated));
+        let (entries, protected) = if path == FOLDER {
+            (&self.entries, self.protected_folder)
+        } else {
+            let (entries, protected) = self.directories.get(path).ok_or(ReadError::NotFound)?;
+            (entries, *protected)
+        };
+        if protected && !elevated {
             return Err(ReadError::Denied);
         }
-        Ok(self
-            .entries
+        Ok(entries
             .iter()
             .map(|name| FolderItem {
                 name: name.clone(),
@@ -1154,4 +1161,298 @@ async fn reopens_elevated_session_after_link_transport_error() {
             ("/certs/second".into(), true)
         ]
     );
+}
+
+#[test]
+fn legacy_config_serializes_as_flat() {
+    assert_eq!(
+        serde_json::to_value(config()).unwrap(),
+        json!({
+            "id": "test-1", "name": "Apache", "sessionId": "saved", "sudo": false,
+            "schemeFolder": FOLDER, "layout": "flat", "keyFolder": null, "csrFolder": null,
+            "warnDays": 30
+        })
+    );
+    for field in ["keyFolder", "csrFolder"] {
+        let mut value = serde_json::to_value(config()).unwrap();
+        value[field] = json!("relative");
+        assert!(
+            serde_json::from_value::<ServerConfig>(value)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn nested_period_formats_and_bounds() {
+    use super::parse::parse_period;
+
+    for name in [
+        "08.2026-08.2027",
+        "2026.08-2027.08",
+        "08.2026-2027.08",
+        "2026.08-08.2027",
+    ] {
+        assert_eq!(
+            serde_json::to_value(parse_period(name).unwrap()).unwrap(),
+            json!({
+                "from": [2026, 8], "to": [2027, 8]
+            })
+        );
+    }
+    assert!(parse_period("01.1970-9999.12").is_some());
+    assert!(parse_period("01.1970-1970.01").is_some());
+    for name in [
+        "00.2026-08.2027",
+        "2026.08-2027.13",
+        "08.2027-2027.07",
+        "1969.12-1970.01",
+        "08.2026-10000.08",
+        "08.2026-2027.08x",
+        "08.2026-2027.08-",
+        "8.2026-2027.08",
+        " 08.2026-2027.08",
+        "08.2026-2027.08\n",
+    ] {
+        assert_eq!(parse_period(name), None, "{name:?}");
+    }
+}
+
+#[tokio::test]
+async fn nested_store_inventory() {
+    let mut remote = FakeRemote {
+        dump: "VirtualHost configuration:\n*:443 alpha.example.test (/sites.conf:1)\n".into(),
+        entries: vec!["beta.example.test".into(), "alpha.example.test".into()],
+        ..FakeRemote::default()
+    };
+    remote.file("/sites.conf", "<VirtualHost *:443>\nSSLCertificateFile /certs//alpha.example.test/./08.2026-08.2027/leaf.crt\nSSLCertificateKeyFile /keys/beta.example.test/2026.08-2027.08/leaf.key\n</VirtualHost>".into(), false);
+    for (path, names, denied) in [
+        (
+            "/certs/alpha.example.test",
+            vec!["notes.txt", "2025.08-2026.08", "CA", "08.2026-08.2027"],
+            false,
+        ),
+        ("/certs/beta.example.test", vec!["2026.08-2027.08"], false),
+        ("/keys/alpha.example.test", vec!["08.2026-08.2027"], false),
+        ("/keys/beta.example.test", vec!["2026.08-2027.08"], true),
+        ("/csrs/alpha.example.test", vec!["08.2026-08.2027"], false),
+    ] {
+        remote.directories.insert(
+            path.into(),
+            (names.into_iter().map(str::to_owned).collect(), denied),
+        );
+    }
+    let nested = ServerConfig {
+        layout: StoreLayout::Nested,
+        key_folder: Some("/keys".into()),
+        csr_folder: Some("/csrs".into()),
+        ..config()
+    };
+    let result = scan(&mut remote, &nested, None).await;
+    assert_eq!(result["folders"], json!([]));
+    assert_eq!(
+        result["domains"],
+        json!([
+            {"name": "alpha.example.test", "used": true, "listed": true, "other": ["CA", "notes.txt"],
+             "periods": [
+                {"name": "08.2026-08.2027", "from": [2026,8], "to": [2027,8], "used": true, "key": "present", "csr": "present"},
+                {"name": "2025.08-2026.08", "from": [2025,8], "to": [2026,8], "used": false, "key": "missing", "csr": "missing"}
+             ]},
+            {"name": "beta.example.test", "used": true, "listed": true, "other": [],
+             "periods": [
+                {"name": "2026.08-2027.08", "from": [2026,8], "to": [2027,8], "used": true, "key": "unknown", "csr": "missing"}
+             ]}
+        ])
+    );
+    assert_eq!(
+        remote.listings,
+        [
+            (FOLDER.into(), false),
+            ("/certs/alpha.example.test".into(), false),
+            ("/keys/alpha.example.test".into(), false),
+            ("/csrs/alpha.example.test".into(), false),
+            ("/certs/beta.example.test".into(), false),
+            ("/keys/beta.example.test".into(), false),
+            ("/csrs/beta.example.test".into(), false),
+        ]
+    );
+    remote.listings.clear();
+    let flat = ServerConfig {
+        layout: StoreLayout::Flat,
+        ..nested
+    };
+    let result = scan(&mut remote, &flat, None).await;
+    assert_eq!(result["domains"], json!([]));
+    assert_eq!(result["folders"].as_array().unwrap().len(), 2);
+    assert_eq!(remote.listings, [(FOLDER.into(), false)]);
+}
+
+#[tokio::test]
+async fn nested_listing_errors_and_elevated_retry() {
+    let mut remote = FakeRemote {
+        dump: "VirtualHost configuration:\n".into(),
+        entries: vec!["alpha.example.test".into(), "beta.example.test".into()],
+        protected_folder: true,
+        nopasswd: true,
+        directories: HashMap::from([(
+            "/certs/beta.example.test".into(),
+            (vec!["CA".into(); super::discovery::MAX_ENTRIES + 1], false),
+        )]),
+        ..FakeRemote::default()
+    };
+    let mut nested = ServerConfig {
+        layout: StoreLayout::Nested,
+        ..config()
+    };
+    let result = scan(&mut remote, &nested, None).await;
+    assert_eq!(result["domains"], json!([]));
+    assert_eq!(result["warnings"], json!(["SERVER_CERTS_FILE_DENIED"]));
+
+    nested.sudo = true;
+    remote.listings.clear();
+    let result = scan(&mut remote, &nested, None).await;
+    assert_eq!(result["sudoStatus"], "nopasswd");
+    assert_eq!(result["warnings"], json!(["SERVER_CERTS_TOO_LARGE"]));
+    assert_eq!(
+        result["domains"],
+        json!([
+            {"name": "alpha.example.test", "used": false, "listed": false, "other": [], "periods": []},
+            {"name": "beta.example.test", "used": false, "listed": false, "other": [], "periods": []}
+        ])
+    );
+    assert_eq!(
+        remote.listings[..2],
+        [(FOLDER.into(), false), (FOLDER.into(), true)]
+    );
+}
+
+#[tokio::test]
+async fn nested_store_respects_read_limit() {
+    let mut remote = FakeRemote {
+        dump: "VirtualHost configuration:\n".into(),
+        entries: vec!["beta.example.test".into(), "alpha.example.test".into()],
+        directories: HashMap::from([
+            (
+                "/certs/alpha.example.test".into(),
+                (vec!["08.2026-08.2027".into()], false),
+            ),
+            (
+                "/certs/beta.example.test".into(),
+                (vec!["08.2026-08.2027".into()], false),
+            ),
+        ]),
+        ..FakeRemote::default()
+    };
+    for index in 0..498 {
+        remote
+            .dump
+            .push_str(&format!("*:443 alpha.example.test (/conf/{index}:1)\n"));
+    }
+    let nested = ServerConfig {
+        layout: StoreLayout::Nested,
+        key_folder: Some("/keys".into()),
+        ..config()
+    };
+    let result = scan(&mut remote, &nested, None).await;
+    assert_eq!(remote.reads.len() + remote.listings.len(), 500);
+    assert_eq!(result["warnings"], json!(["SERVER_CERTS_READ_LIMIT"]));
+    assert_eq!(result["domains"][0]["listed"], true);
+    assert_eq!(result["domains"][0]["periods"][0]["key"], "unknown");
+    assert_eq!(result["domains"][1]["listed"], false);
+    assert_eq!(result["domains"][1]["periods"], json!([]));
+}
+
+#[tokio::test]
+async fn chain_via_ca_file() {
+    fn params(name: &str, ca: bool) -> CertificateParams {
+        let mut params = CertificateParams::new(vec![name.into()]).unwrap();
+        params.distinguished_name.push(DnType::CommonName, name);
+        if ca {
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        }
+        params
+    }
+    let root = CertifiedIssuer::self_signed(
+        params("root.example.test", true),
+        KeyPair::generate().unwrap(),
+    )
+    .unwrap();
+    let intermediate = CertifiedIssuer::signed_by(
+        params("intermediate.example.test", true),
+        KeyPair::generate().unwrap(),
+        &root,
+    )
+    .unwrap();
+    let leaf = params("alpha.example.test", false)
+        .signed_by(&KeyPair::generate().unwrap(), &intermediate)
+        .unwrap()
+        .pem();
+    let intermediate = intermediate.pem();
+    let root = root.pem();
+    for (leaf, explicit, ca, expected) in [
+        (
+            leaf.clone(),
+            false,
+            Some(intermediate.clone()),
+            json!({"status":"viaCaFile","count":1}),
+        ),
+        (
+            leaf.clone(),
+            false,
+            Some(format!("{root}{intermediate}")),
+            json!({"status":"viaCaFile","count":2}),
+        ),
+        (leaf.clone(), false, Some(root), json!({"status":"missing"})),
+        (
+            leaf.clone(),
+            false,
+            Some("protected".into()),
+            json!({"status":"unreadable"}),
+        ),
+        (
+            leaf.clone(),
+            false,
+            Some("invalid certificate".into()),
+            json!({"status":"invalid"}),
+        ),
+        (leaf.clone(), false, None, json!({"status":"missing"})),
+        (
+            leaf.clone(),
+            true,
+            None,
+            json!({"status":"present","count":1}),
+        ),
+        (
+            format!("{leaf}{intermediate}"),
+            false,
+            None,
+            json!({"status":"present","count":1}),
+        ),
+    ] {
+        let bundle = leaf.matches("-----BEGIN CERTIFICATE-----").count() > 1;
+        let mut remote = FakeRemote {
+            dump: "VirtualHost configuration:\n*:443 alpha.example.test (/sites.conf:1)\n".into(),
+            ..FakeRemote::default()
+        };
+        let chain = if explicit {
+            "SSLCertificateChainFile /chain.pem\n"
+        } else {
+            ""
+        };
+        remote.file("/sites.conf", format!("<VirtualHost *:443>\nSSLCertificateFile /leaf.pem\nSSLCACertificateFile /ca.pem\n{chain}</VirtualHost>\n"), false);
+        remote.file("/leaf.pem", leaf, false);
+        remote.file("/chain.pem", intermediate.clone(), false);
+        if let Some(ca) = ca {
+            let protected = ca == "protected";
+            remote.file("/ca.pem", ca, protected);
+        }
+        let result = scan(&mut remote, &config(), None).await;
+        assert_eq!(result["vhosts"][0]["chain"], expected);
+        assert_eq!(
+            remote.reads.iter().any(|(path, _)| path == "/ca.pem"),
+            !explicit && !bundle
+        );
+    }
 }

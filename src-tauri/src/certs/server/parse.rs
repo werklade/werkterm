@@ -70,6 +70,29 @@ pub(crate) struct SchemeDir {
     pub(crate) to: (u16, u8),
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(super) struct SchemePeriodRange {
+    pub from: (u16, u8),
+    pub to: (u16, u8),
+}
+
+pub(super) fn parse_period(name: &str) -> Option<SchemePeriodRange> {
+    fn period_date(date: &str) -> Option<(u16, u8)> {
+        let (first, second) = date.split_once('.')?;
+        let (year, month) = if first.len() == 2 {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        let date = year_month(year, month)?;
+        (date.0 >= 1970).then_some(date)
+    }
+
+    let (from, to) = name.split_once('-')?;
+    let (from, to) = (period_date(from)?, period_date(to)?);
+    (from <= to).then_some(SchemePeriodRange { from, to })
+}
+
 pub(crate) fn parse_vhosts_dump(output: &str) -> Result<VhostDump, ParseError> {
     check_size(output)?;
     let mut dump = VhostDump::default();
@@ -418,6 +441,10 @@ pub(crate) fn parse_scheme_dir(name: &str) -> Option<SchemeDir> {
 
 fn scheme_date(date: &str) -> Option<(u16, u8)> {
     let (year, month) = date.split_once('.')?;
+    year_month(year, month)
+}
+
+fn year_month(year: &str, month: &str) -> Option<(u16, u8)> {
     if year.len() != 4
         || month.len() != 2
         || !year
