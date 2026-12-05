@@ -4,7 +4,7 @@ import { Home } from "../components/Home";
 import { TabBar } from "../components/TabBar";
 import { Toolbar } from "../components/Toolbar";
 import { createMenus } from "./actions";
-import { searchSessions, terminalDescriptors } from "./history";
+import { restoreLabels, searchSessions, terminalDescriptors, type LastTab } from "./history";
 import { parseQuickConnect } from "./quickConnect";
 import { normalizeSettings, defaultSettings } from "./settings";
 import { shortcutList } from "./menu";
@@ -24,13 +24,44 @@ describe("Home search", () => {
     for (const target of ["user:password@host", "host:65536", "host:0", "ssh://host", "not a host"]) expect(parseQuickConnect(target)).toBeNull();
   });
   it("hides deleted saved recents and disables empty restoration", () => {
-    const html = renderToStaticMarkup(<Home sessions={[session]} recents={[{ kind: "saved", sessionId: "deleted", name: "Deleted", at: 0 }, { kind: "saved", sessionId: "a", name: "Old name", at: 1 }]} canRestore={false} onLocal={noop} onRestore={noop} onSaved={noop} onQuick={noop}/>);
+    const html = renderToStaticMarkup(<Home sessions={[session]} recents={[{ kind: "saved", sessionId: "deleted", name: "Deleted", at: 0 }, { kind: "saved", sessionId: "a", name: "Old name", at: 1 }]} canRestore={false} restoreLabels={[]} onLocal={noop} onRestore={noop} onSaved={noop} onQuick={noop}/>);
     expect(html).not.toContain("Deleted"); expect(html).not.toContain("Old name"); expect(html).toContain("Production");
     expect(html).toContain('disabled=""');
   });
   it("always renders the first Home tab without a close control", () => {
     const html = renderToStaticMarkup(<TabBar tabs={[]} activeId={0} hasWsl={false} onRename={noop} onSelect={noop} onClose={noop} onOpen={noop}/>);
     expect(html).toContain('id="tab-home"'); expect(html).toContain('aria-selected="true"'); expect(html).not.toContain('tab-close');
+  });
+});
+describe("Restore preview", () => {
+  it("labels restorable tabs in order and skips unavailable tabs", () => {
+    const tabs: readonly LastTab[] = [
+      { type: "local" }, { type: "saved", sessionId: "deleted" }, { type: "local", profile: "cmd" },
+      { type: "wsl" }, { type: "saved", sessionId: "a" }, { type: "quick", target: "admin@build.example.test" }, { type: "quick", target: "  " },
+    ];
+    const context = { sessions: [{ ...session, name: "db-backup" }], profiles: [], shellName: "zsh" };
+    expect(restoreLabels(tabs, { ...context, hasWsl: false })).toEqual(["zsh", "Eingabeaufforderung", "db-backup", "admin@build.example.test"]);
+    expect(restoreLabels(tabs, { ...context, hasWsl: true })).toEqual(["zsh", "Eingabeaufforderung", "WSL", "db-backup", "admin@build.example.test"]);
+  });
+  it("labels quick targets like the opened tab and skips targets connect rejects", () => {
+    const quick = (target: string): LastTab => ({ type: "quick", target });
+    const tabs = [quick("admin@web1.example.test:2222"), quick("telnet://switch.example.test"), quick("serial://COM3@9600"), quick("web2.example.test"), quick("ssh://host"), quick("host:0")];
+    expect(restoreLabels(tabs, { sessions: [], hasWsl: false, profiles: [], shellName: "zsh" })).toEqual(["admin@web1.example.test", "switch.example.test:23", "COM3@9600", "web2.example.test"]);
+  });
+  const render = (canRestore: boolean, labels: readonly string[]) => renderToStaticMarkup(<Home sessions={[]} recents={[]} canRestore={canRestore} restoreLabels={labels} onLocal={noop} onRestore={noop} onSaved={noop} onQuick={noop}/>);
+  it("shows three names and the remaining count with all names in the button title", () => {
+    const html = render(true, ["web1", "db-backup", "admin@build.example.test", "web2"]);
+    expect(html).toContain('aria-describedby="home-restore-summary"');
+    expect(html).toContain('title="web1, db-backup, admin@build.example.test, web2"');
+    expect(html).toContain('</div><p id="home-restore-summary" class="home-restore-summary">Öffnet 4 Tabs: <span class="home-restore-name">web1</span>, <span class="home-restore-name">db-backup</span>, <span class="home-restore-name">admin@build.example.test</span> +1</p>');
+  });
+  it("uses the singular form for one tab", () => {
+    expect(render(true, ["web1"])).toContain('Öffnet 1 Tab: <span class="home-restore-name">web1</span></p>');
+  });
+  it("omits the summary and button attributes when there is no preview", () => {
+    for (const html of [render(false, ["web1"]), render(true, [])]) {
+      expect(html).not.toContain("home-restore-summary"); expect(html).not.toContain("aria-describedby="); expect(html).not.toContain("title=");
+    }
   });
 });
 describe("View preferences and shared action definitions", () => {

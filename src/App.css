@@ -211,6 +211,8 @@ input::placeholder { color: var(--fg-muted); }
 .home h1 { font-size: 32px; margin: 8px 0 24px; }
 .home h2 { font-size: 17px; margin-top: 28px; }
 .home-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; }
+.home-restore-summary { margin: 10px 0 0; color: var(--fg-secondary); font-size: 13px; }
+.home-restore-name { color: var(--fg-primary); font-weight: 500; }
 .home button { border: 1px solid var(--border); border-radius: 5px; padding: 10px 14px; background: var(--bg-panel); }
 .home-search { width: 100%; margin-top: 26px; padding: 12px; }
 .home-results { max-height: 220px; overflow-y: auto; text-align: left; }

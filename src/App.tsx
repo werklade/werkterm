@@ -13,8 +13,7 @@ import { clampPanel, DEFAULT_PANEL_WIDTH, loadWidth, storeWidth } from "./lib/br
 import { useMacros } from "./components/Macros";
 import { DiffDialog } from "./components/DiffDialog";
 import { comparisonSources, rememberedSource, diffTitle, fileName, diffError, loadDiffPair, type DiffSource, type DiffPair } from "./lib/diff";
-import { connectionTitle, connectionStatus } from "./lib/connection";
-import { defaultSerial } from "./lib/sessions";
+import { connectionTitle, connectionStatus, quickTab } from "./lib/connection";
 import { tuxTestEvent } from "./components/TuxOverlay";
 import { TunnelDialog, TunnelConfirmDialog } from "./components/TunnelDialog";
 import { isLoopback, type Tunnel, type TunnelStatus } from "./lib/tunnels";
@@ -31,7 +30,7 @@ import { Home } from "./components/Home";
 import { createMenus } from "./lib/actions";
 import { resolveLanguage, setLanguage, t, tp, useLanguage, useT } from "./i18n";
 import { displayTitle, isTerminalTab } from "./lib/tabTitle";
-import { recentList, lastTabsList, terminalDescriptors, type Recent, type LastTab } from "./lib/history";
+import { recentList, lastTabsList, restoreLabels, terminalDescriptors, type Recent, type LastTab } from "./lib/history";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -741,15 +740,16 @@ export default function App() {
   };
   const connect = (target: string) => {
     if (windowClosing.current) return;
-    const parsed = parseQuickConnect(target);
-    if (!parsed) return;
+    const quick = quickTab(target);
+    if (!quick) return;
+    const { parsed } = quick;
     if (!parsed.kind && !parsed.user) { setQuickUserTarget(target.trim()); return; }
     const id = nextId.current++;
     liveTabs.current.add(id);
     sshTabs.current.add(id);
-    setTabs(current => [...current, { id, kind: parsed.kind ?? "ssh", serial: parsed.kind === "serial" ? { ...defaultSerial, device: parsed.host, baud: parsed.baud ?? 115200 } : undefined, target: target.trim(), title: connectionTitle(parsed.kind ?? "ssh", target, parsed.kind === "serial" ? { ...defaultSerial, device: parsed.host, baud: parsed.baud ?? 115200 } : undefined), exited: false, browserPath: "" }]);
+    setTabs(current => [...current, { id, kind: quick.kind, serial: quick.serial, target: target.trim(), title: quick.title, exited: false, browserPath: "" }]);
     setActiveId(id);
-    setStatus(t("app.status.connecting", { name: connectionTitle(parsed.kind ?? "ssh", target, parsed.kind === "serial" ? { ...defaultSerial, device: parsed.host, baud: parsed.baud ?? 115200 } : undefined) }));
+    setStatus(t("app.status.connecting", { name: quick.title }));
   };
   const connectSaved = (session: SavedSession, userOverride?: string) => {
     if (windowClosing.current) return;
@@ -1335,7 +1335,7 @@ export default function App() {
       {sidebarVisible && <Sidebar width={sidebarWidth} onWidthChange={resizeSidebar} macrosPanel={macros.panel} markedSource={markedSource} onCompareFile={compareBrowserFile} collapsed={sidebarCollapsed} onCollapsedChange={collapseSidebar} toolItems={menus.find(menu => menu.id === "tools")?.items ?? []} onToolAction={action} onMultiExec={toggleMultiExec} active={sidebarPanel} onActive={setSidebarPanel} onOpenSettings={() => setSettingsOpen(true)} onAccess={setBrowserAccess} onOpenFile={openEditor} onOpenCertificate={openCertificate} savedSessions={savedSessions} onSavedConnect={connectSaved} onEditSession={session => setSessionDialog({ session })} onReloadSessions={reloadSessions} onSessionsDeleted={sessionsDeleted} sessionFolders={sessionFolders} onSessionsWritten={sessionsWritten} onUndoable={(message, undo) => { reportStatus(message); undoSlot.offer(message, undo); }} transferQueue={transferQueue} onStatus={reportStatus} tab={browserTab} settings={settings} onSettings={changeSettings} onPath={setPath} />}
       <main className="terminal-workspace" aria-label={t("app.terminalArea")}>
 
-        {activeId === 0 && <Home sessions={savedSessions} recents={recents} canRestore={lastTabs.length > 0 && sessionsLoaded && shellsLoaded && restoreQueue === null} onLocal={() => openTab("local")} onRestore={restoreTabs} onSaved={connectSaved} onQuick={connect} />}
+        {activeId === 0 && (() => { const labels = restoreLabels(lastTabs, { sessions: savedSessions, hasWsl, profiles: shellProfiles, shellName }); return <Home sessions={savedSessions} recents={recents} canRestore={labels.length > 0 && sessionsLoaded && shellsLoaded && restoreQueue === null} restoreLabels={labels} onLocal={() => openTab("local")} onRestore={restoreTabs} onSaved={connectSaved} onQuick={connect} />; })()}
         {offerSave && activeTab && quickTarget && <div className="connection-save"><span>{t("app.saveConnection.question")}</span><button title={t("app.saveConnection.title")} onClick={() => setSessionDialog({ tabId: activeTab.id, preferPassword: true, session: { kind: "ssh", id: "", name: `${quickTarget.user}@${quickTarget.host}`, folder: "", host: quickTarget.host, port: quickTarget.port, user: quickTarget.user, auth: { type: "default" }, source: null, ...(quickTarget.sshOptions ? { sshOptions: quickTarget.sshOptions.join("\n") } : {}) } })}>{t("app.saveConnection.save")}</button><button title={t("app.saveConnection.dismissTitle")} onClick={() => dismissSave(activeTab.id)}>{t("app.saveConnection.dismiss")}</button></div>}
         {gridVisible && <div className="multiexec-header"><strong>{t("app.multiExec.active")}</strong><button onClick={() => setUnchecked(new Set())}>{t("app.multiExec.all")}</button><button onClick={() => setUnchecked(new Set(terminals.map(t => t.id)))}>{t("app.multiExec.none")}</button><button onClick={toggleMultiExec}>{t("app.multiExec.end")}</button></div>}
         <div className={`terminal-stack ${gridVisible ? "multiexec-grid" : ""}`} style={gridVisible ? { gridTemplateColumns: `repeat(${gridColumns(terminals.length)}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${Math.ceil(terminals.length / gridColumns(terminals.length))}, minmax(0, 1fr))` } : undefined}>
