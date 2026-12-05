@@ -237,6 +237,7 @@ pub fn run() {
             certs::project::cert_store_move,
             certs::project::cert_store_projects,
             certs::export::cert_store_export,
+            certs::bundle::cert_renewal_import,
             certs::watch::cert_store_watch,
             certs::watch::cert_store_unwatch,
             certs::view::cert_view_file,

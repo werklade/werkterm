@@ -30,7 +30,8 @@ use std::{
 use zeroize::Zeroizing;
 
 const DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.1");
-const SIGNED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.2");
+pub(super) const SIGNED_DATA: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.2");
 
 #[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,7 +69,7 @@ pub struct ExportResult {
 /// CSR files parsed to find the request key; more are ignored.
 const MAX_CSR_CANDIDATES: usize = 4;
 
-fn request_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
+pub(super) fn request_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
     let mut paths = Vec::new();
     for (index, entry) in fs::read_dir(folder).map_err(file_error)?.enumerate() {
         if index == MAX_FOLDER_ENTRIES {
@@ -115,7 +116,7 @@ fn export_chain(data: &[u8], files: &[PathBuf]) -> Result<Vec<Vec<u8>>, String> 
     Ok(chain)
 }
 
-fn pkcs7(chain: &[Vec<u8>]) -> der::Result<Vec<u8>> {
+pub(super) fn pkcs7(chain: &[Vec<u8>]) -> der::Result<Vec<u8>> {
     let certificates = chain
         .iter()
         .map(|bytes| Certificate::from_der(bytes).map(CertificateChoices::Certificate))
@@ -322,7 +323,7 @@ pub(crate) fn upload_material(
     })
 }
 
-fn certificate_pem(der: &[u8]) -> Result<String, String> {
+pub(super) fn certificate_pem(der: &[u8]) -> Result<String, String> {
     pem::encode_string("CERTIFICATE", LineEnding::LF, der).map_err(|_| FAILED.into())
 }
 

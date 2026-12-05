@@ -1,5 +1,6 @@
 //! Certificate request creation and directory overview. IPC returns public data only.
 pub mod archive;
+pub mod bundle;
 mod csr;
 pub mod export;
 pub mod fetch;
@@ -77,6 +78,16 @@ fn exists_error(path: &Path, error: io::Error) -> String {
 /// place, keeping that DACL; other files replace an existing one with ReplaceFileW, which
 /// keeps the existing file's ACL.
 fn write_atomic(path: &Path, bytes: &[u8], private: bool, overwrite: bool) -> Result<(), String> {
+    write_atomic_inner(path, bytes, private, overwrite, None)
+}
+
+fn write_atomic_inner(
+    path: &Path,
+    bytes: &[u8],
+    private: bool,
+    overwrite: bool,
+    expected_folder: Option<&Path>,
+) -> Result<(), String> {
     #[cfg(windows)]
     let replace_existing = overwrite && windows_file::existing_regular_file(path)?;
     #[cfg(not(windows))]
@@ -85,9 +96,16 @@ fn write_atomic(path: &Path, bytes: &[u8], private: bool, overwrite: bool) -> Re
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    let canonical_parent = parent.canonicalize().map_err(file_error)?;
+    if expected_folder.is_some_and(|folder| folder != canonical_parent) {
+        return Err(invalid("folder").into());
+    }
     let mut file = tempfile::Builder::new()
-        .tempfile_in(parent)
+        .tempfile_in(&canonical_parent)
         .map_err(file_error)?;
+    if file.path().parent() != Some(canonical_parent.as_path()) {
+        return Err(invalid("folder").into());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -106,6 +124,9 @@ fn write_atomic(path: &Path, bytes: &[u8], private: bool, overwrite: bool) -> Re
     file.write_all(bytes)
         .and_then(|()| file.as_file().sync_all())
         .map_err(file_error)?;
+    if parent.canonicalize().map_err(file_error)? != canonical_parent {
+        return Err(invalid("folder").into());
+    }
     persist(path, file, private, replace_existing)
 }
 

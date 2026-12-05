@@ -20,8 +20,8 @@ use x509_parser::{
 use zeroize::Zeroizing;
 
 pub(super) const UNRECOGNISED: &str = ui_code("CERT_UNRECOGNISED");
-const TOO_MANY: &str = ui_code("CERT_TOO_MANY");
-const MAX_CERTS: usize = 100;
+pub(super) const TOO_MANY: &str = ui_code("CERT_TOO_MANY");
+pub(super) const MAX_CERTS: usize = 100;
 pub(super) const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const DAY: i64 = 86_400;
 const PEM_BEGIN: &[u8] = b"-----BEGIN ";
@@ -224,18 +224,23 @@ fn pem_start(data: &[u8]) -> Option<usize> {
         .position(|window| window == PEM_BEGIN)
 }
 
-fn view_pem(
-    mut data: &[u8],
-    now: i64,
-    capture: &mut impl FnMut(&[u8]),
-) -> Result<CertView, String> {
-    let mut view = CertView::new("certificates");
-    while !data.is_empty() {
-        let end = pem_start(&data[PEM_BEGIN.len()..])
-            .map_or(data.len(), |offset| offset.saturating_add(PEM_BEGIN.len()));
-        let block = &data[..end];
-        data = &data[end..];
+pub(super) fn pem_blocks(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut remaining = pem_start(data).map_or(&[][..], |start| &data[start..]);
+    std::iter::from_fn(move || {
+        if remaining.is_empty() {
+            return None;
+        }
+        let end = pem_start(&remaining[PEM_BEGIN.len()..])
+            .map_or(remaining.len(), |offset| offset + PEM_BEGIN.len());
+        let (block, rest) = remaining.split_at(end);
+        remaining = rest;
+        Some(block)
+    })
+}
 
+fn view_pem(data: &[u8], now: i64, capture: &mut impl FnMut(&[u8])) -> Result<CertView, String> {
+    let mut view = CertView::new("certificates");
+    for block in pem_blocks(data) {
         let mut lines = block
             .split(|byte| *byte == b'\n')
             .map(|line| line.strip_suffix(b"\r").unwrap_or(line));

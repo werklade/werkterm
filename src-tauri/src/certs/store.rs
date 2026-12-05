@@ -115,12 +115,20 @@ fn folder_date(name: &str) -> Option<(&str, &str)> {
 }
 
 pub(super) fn read_file(path: &Path) -> Result<Zeroizing<Vec<u8>>, String> {
+    read_file_with_limit(path, MAX_FILE_BYTES, "4 MiB")
+}
+
+pub(super) fn read_file_with_limit(
+    path: &Path,
+    max_bytes: u64,
+    limit: &str,
+) -> Result<Zeroizing<Vec<u8>>, String> {
     let check = |metadata: fs::Metadata| {
         if !metadata.is_file() {
             return Err(file_error(io::ErrorKind::InvalidInput.into()));
         }
-        if metadata.len() > MAX_FILE_BYTES {
-            return Err(file_too_large("4 MiB"));
+        if metadata.len() > max_bytes {
+            return Err(file_too_large(limit));
         }
         Ok(())
     };
@@ -155,8 +163,8 @@ pub(super) fn read_file(path: &Path) -> Result<Zeroizing<Vec<u8>>, String> {
         }
     }
     data.truncate(length);
-    if data.len() as u64 > MAX_FILE_BYTES {
-        return Err(file_too_large("4 MiB"));
+    if data.len() as u64 > max_bytes {
+        return Err(file_too_large(limit));
     }
     if data.len() as u64 > capacity {
         return Err(file_error(io::ErrorKind::InvalidData.into()));
@@ -167,7 +175,7 @@ pub(super) fn read_file(path: &Path) -> Result<Zeroizing<Vec<u8>>, String> {
 #[derive(Default)]
 pub(super) struct PemLabels {
     key: bool,
-    encrypted: bool,
+    pub(super) encrypted: bool,
     public: bool,
 }
 
