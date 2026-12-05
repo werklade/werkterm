@@ -3,8 +3,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { errorText } from "../lib/backendError";
 import {
-  addExtraName, createLatestGuard, createRequest, DEFAULT_KEY_CHOICE, defaultProfile, emptyOrg, finishAttempt, isCountryCode, KEY_CHOICES, listProjects, localDate, pathSeparator, MAX_EXTRA_NAMES, nameProblemText, profileForProject, profileNameProblem, profileOrg,
-  removeExtraName, requestDomain, requestFolderName, requestNames, setDefaultProfile, sortProfiles, validateName, type OrgForm, type RequestKind, type RequestResult,
+  addExtraName, createLatestGuard, createRequest, DEFAULT_KEY_CHOICE, defaultProfile, emptyOrg, finishAttempt, isCountryCode, KEY_CHOICES, listProjects, localDate, matchingProfiles, pathSeparator, MAX_EXTRA_NAMES, nameProblemText, profileForProject, profileNameProblem, profileOrg,
+  removeExtraName, requestDomain, requestFolderName, requestNames, setDefaultProfile, sortProfiles, validateName, type OrgForm, type ProfileChange, type RequestKind, type RequestResult,
 } from "../lib/certs";
 import { maxCertOrgProfiles, type CertOrgProfile } from "../lib/settings";
 import { useT, type TextKey } from "../i18n";
@@ -92,7 +92,8 @@ export interface RequestSectionProps {
   /** Projects known before the first load (the list is then replaced by the loaded one). */
   initialProjects?: string[];
   profiles: CertOrgProfile[];
-  onProfilesChange(profiles: CertOrgProfile[]): void;
+  /** `change` tells a rename or delete, so assignments of that profile can be updated in the same step. */
+  onProfilesChange(profiles: CertOrgProfile[], change?: ProfileChange): void;
   onChooseFolder(path: string): void;
   /** Copies to the clipboard and reports whether it worked. */
   onCopy(value: string): Promise<boolean>;
@@ -105,6 +106,8 @@ export function RequestSection({ folder, active = true, initialProjects = [], pr
   const mounted = useRef(true);
   // True once the user picked a profile by hand; from then on a project choice no longer switches the profile.
   const profileTouched = useRef(false);
+  // True while the selected profile was picked by matching typed data (not by hand).
+  const autoSelected = useRef(false);
   const inFlight = useRef(false);
   const focusId = useRef<string | null>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -196,6 +199,7 @@ export function RequestSection({ folder, active = true, initialProjects = [], pr
     document.getElementById(fieldIds.extra)?.focus();
   };
   const applyProfile = (name: string) => {
+    autoSelected.current = false;
     setProfile(name); setProfileStatus(""); setEditingProfile(false);
     const entry = profiles.find(item => item.name === name);
     if (entry) { setOrg(profileOrg(entry)); clearError("country"); }
@@ -213,8 +217,8 @@ export function RequestSection({ folder, active = true, initialProjects = [], pr
     setProfileStatus(selectedIsDefault ? t("cert.req.profile.defaultUnset") : t("cert.req.profile.defaultSet", { name: selectedProfile }));
   };
   const updateProfile = (next: CertOrgProfile) => {
-    onProfilesChange(profiles.map(item => item.name === selectedProfile ? next : item));
-    setProfile(next.name); setOrg(profileOrg(next)); clearError("country");
+    onProfilesChange(profiles.map(item => item.name === selectedProfile ? next : item), next.name !== selectedProfile ? { kind: "rename", from: selectedProfile, to: next.name } : undefined);
+    autoSelected.current = false; setProfile(next.name); setOrg(profileOrg(next)); clearError("country");
     setEditingProfile(false); setProfileStatus(t("cert.req.profile.updated", { name: next.name }));
     document.getElementById("cert-req-profile")?.focus();
   };
@@ -228,13 +232,13 @@ export function RequestSection({ folder, active = true, initialProjects = [], pr
     // An existing profile keeps its default flag and project link.
     const entry: CertOrgProfile = { ...(index >= 0 ? profiles[index] : {}), name: index >= 0 ? profiles[index].name : name, organization: org.organization.trim(), locality: org.locality.trim(), state: org.state.trim(), country: org.country.trim().toUpperCase() };
     onProfilesChange(index >= 0 ? profiles.map((item, position) => position === index ? entry : item) : [...profiles, entry]);
-    setProfile(entry.name); setSavingProfile(false); setProfileError(""); setProfileStatus(t("cert.req.profile.saved", { name: entry.name }));
+    autoSelected.current = false; setProfile(entry.name); setSavingProfile(false); setProfileError(""); setProfileStatus(t("cert.req.profile.saved", { name: entry.name }));
     document.getElementById("cert-req-profile")?.focus();
   };
   const deleteProfile = () => {
     if (!selectedProfile) return;
-    onProfilesChange(profiles.filter(item => item.name !== selectedProfile));
-    setProfile(""); setEditingProfile(false); setProfileStatus(t("cert.req.profile.deleted", { name: selectedProfile }));
+    onProfilesChange(profiles.filter(item => item.name !== selectedProfile), { kind: "delete", name: selectedProfile });
+    autoSelected.current = false; setProfile(""); setEditingProfile(false); setProfileStatus(t("cert.req.profile.deleted", { name: selectedProfile }));
     document.getElementById("cert-req-profile")?.focus();
   };
   const changeFolder = async () => {
@@ -284,7 +288,17 @@ export function RequestSection({ folder, active = true, initialProjects = [], pr
   const openFolder = () => { if (result) void revealItemInDir(result.csrPath).catch((reason: unknown) => { if (mounted.current) setError(errorText(reason)); }); };
 
   if (!folder) return <div className="cert-section"><CertSetupPanel onChosen={onChooseFolder} /></div>;
-  const setOrgField = (field: keyof OrgForm, value: string) => { setOrg(current => ({ ...current, [field]: value })); clearError(field); };
+  const setOrgField = (field: keyof OrgForm, value: string) => {
+    const next = { ...org, [field]: value };
+    setOrg(next); clearError(field);
+    // Typed data that fits a profile selects it (the typed fields stay as they are), unless the user chose a profile by hand.
+    // A profile selected this way is re-evaluated on every edit: another match replaces it, no match clears it again.
+    if (!profileTouched.current && (selectedProfile === "" || autoSelected.current)) {
+      const match = matchingProfiles(next, profiles, project)[0];
+      if (match) { autoSelected.current = true; setProfile(match.name); setProfileStatus(t("cert.req.profile.autoSelected", { name: match.name })); }
+      else if (autoSelected.current) { autoSelected.current = false; setProfile(""); setProfileStatus(""); }
+    }
+  };
   return <div className="cert-section">
     <div className="cert-row cert-req-folder">
       <span className="cert-muted cert-source">{t("cert.overview.folder", { path: folder })}</span>

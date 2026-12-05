@@ -303,6 +303,53 @@ describe("certificate organisation profiles setting", () => {
   });
 });
 
+describe("certificate profile assignments setting", () => {
+  const assignments = { "Kunde A/example.com-2026-12-03": "Firma", "plain-folder": "" };
+  it("defaults to an empty object", () => {
+    expect(defaultSettings.certProfileAssignments).toEqual({});
+    for (const input of ["x", null, 5, [], ["a"]]) expect(normalizeSettings({ certProfileAssignments: input }).certProfileAssignments).toEqual({});
+  });
+  it("stays per device: not written to the file, taken from the cache when loading", () => {
+    expect(JSON.parse(serializeSettings({ ...defaultSettings, certProfileAssignments: assignments }))).not.toHaveProperty("certProfileAssignments");
+    const cache = JSON.stringify({ certProfileAssignments: assignments });
+    const outcome = interpretLoaded('{"certProfileAssignments":{"other":"X"},"fontSize":20}', cache);
+    expect(outcome.ok && outcome.settings).toMatchObject({ certProfileAssignments: assignments, fontSize: 20 });
+    const without = interpretLoaded('{"certProfileAssignments":{"other":"X"}}', null);
+    expect(without.ok && without.settings.certProfileAssignments).toEqual({});
+  });
+  it("always keeps the local assignments when merging", () => {
+    const base = normalizeSettings({});
+    expect(mergeSettings(base, { ...base, certProfileAssignments: assignments }, { ...base, certProfileAssignments: { other: "X" } }).certProfileAssignments).toEqual(assignments);
+  });
+  it("keeps string pairs including the empty value and drops everything else", () => {
+    const result = normalizeSettings({ certProfileAssignments: { a: "Firma", b: "", c: 5, d: null, e: ["x"], f: { name: "x" }, g: true } }).certProfileAssignments;
+    expect(result).toEqual({ a: "Firma", b: "" });
+  });
+  it("limits key and value length", () => {
+    const result = normalizeSettings({ certProfileAssignments: {
+      [`${"k".repeat(512)}`]: "ok", [`${"k".repeat(513)}`]: "too long key", short: "v".repeat(64), other: "v".repeat(65), "": "empty key",
+    } }).certProfileAssignments;
+    expect(Object.keys(result).sort()).toEqual(["k".repeat(512), "short"]);
+    expect(result.short).toHaveLength(64);
+  });
+  it("drops pairs with control characters", () => {
+    const result = normalizeSettings({ certProfileAssignments: { "a\nb": "x", ok: "x\u0000", "c\u007f": "x", fine: "Firma" } }).certProfileAssignments;
+    expect(result).toEqual({ fine: "Firma" });
+  });
+  it("keeps at most 2000 entries, the newest ones", () => {
+    const many = Object.fromEntries(Array.from({ length: 2500 }, (_, index) => [`folder-${index}`, "Firma"]));
+    const keys = Object.keys(normalizeSettings({ certProfileAssignments: many }).certProfileAssignments);
+    expect(keys).toHaveLength(2000);
+    expect(keys[0]).toBe("folder-500");
+    expect(keys[keys.length - 1]).toBe("folder-2499");
+  });
+  it("treats a __proto__ key as plain data", () => {
+    const result = normalizeSettings(JSON.parse('{"certProfileAssignments":{"__proto__":"Firma"}}')).certProfileAssignments;
+    expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
+    expect(Object.keys(result)).toEqual(["__proto__"]);
+  });
+});
+
 describe("certificate overview view setting", () => {
   const custom = { sort: "expiry", direction: "desc", group: "project", onlyProblems: true } as const;
   it("defaults to the attention order without grouping or filter", () => {

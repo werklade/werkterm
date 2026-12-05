@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { createProject, isValidProjectName, moveToProject, normalizeProjectName, PROJECT_NAME_MAX, projectErrorText, projectProblemText, validateProjectName, type StoreEntry } from "../lib/certs";
+import { createProject, isValidProjectName, movedLocation, moveToProject, type MovedLocation, normalizeProjectName, PROJECT_NAME_MAX, projectErrorText, projectProblemText, validateProjectName, type StoreEntry } from "../lib/certs";
 import { useT } from "../i18n";
 import { useModal } from "./useModal";
 import "./CertificateTool.css";
@@ -64,7 +64,11 @@ export function projectOptions(...lists: readonly (readonly (string | null | und
 }
 
 /** Inner dialog: move an entry folder into a project or back to the main folder. Escape closes only this dialog. */
-export function MoveDialog({ entry, baseDir, projects, onClose, onMoved }: { entry: StoreEntry; baseDir: string; projects: readonly string[]; onClose(): void; onMoved(entry: StoreEntry): void }) {
+export function MoveDialog({ entry, baseDir, projects, onClose, onMoved, onMoveDone }: { entry: StoreEntry; baseDir: string; projects: readonly string[]; onClose(): void;
+  /** UI reaction after a successful move; only called while the dialog is mounted. */
+  onMoved(entry: StoreEntry): void;
+  /** Data reaction after a successful move; always called, with the place the backend reports. */
+  onMoveDone(entry: StoreEntry, location: MovedLocation): void }) {
   const t = useT();
   const dialog = useModal();
   const mounted = useRef(true);
@@ -82,7 +86,9 @@ export function MoveDialog({ entry, baseDir, projects, onClose, onMoved }: { ent
     inFlight.current = true;
     setBusy(true); setError("");
     try {
-      await moveToProject(baseDir, entry.path, target || null);
+      const newPath = await moveToProject(baseDir, entry.path, target || null);
+      // The data follows the move even if the dialog is already gone; only the UI reaction needs it mounted.
+      onMoveDone(entry, movedLocation(baseDir, newPath, target ? normalizeProjectName(target) : null, entry.folderName));
       if (mounted.current) onMoved(entry);
     } catch (reason: unknown) {
       if (mounted.current) setError(projectErrorText(reason, "move"));

@@ -7,7 +7,9 @@ import {
   parsePort, removeExtraName, requestFieldError, requestFolderName, requestNames, sortEntries, sourceLabel, statusBadge, unwatchStore, validateName, watchStore,
   buildOverview, createProject, defaultProfile, expiryListText, filterEntries, groupEntries, moveToProject, profileForProject, profileNameProblem, projectErrorText, setDefaultProfile, sortProfiles,
   summarize, summaryText, validateProjectName, listProjects, pathSeparator,
-  type CertView, type ExportInput, type RequestForm, type StoreEntry,
+  assignmentKey, buildProfileFromSubject, dropAssignmentKeys, dropProfileAssignments, entryAssignmentKey, entrySubjectOrg, hasOrgData, matchingProfiles, movedLocation, moveAssignmentKey, orgMatches, orgSaveProblem, orgSummary,
+  profileAssignment, renameAssignedProfile, resolveEntryProfile, setProfileAssignment,
+  type CertView, type ExportInput, type RequestForm, type StoreEntry, type SubjectOrg,
 } from "./certs";
 import { defaultOverviewView } from "./certProject";
 import type { CertOrgProfile } from "./settings";
@@ -643,6 +645,258 @@ describe("organisation profile helpers", () => {
     expect(profileNameProblem("firma", list, "Firma")).toBeNull();
     expect(profileNameProblem("FIRMA", list, "Privat")).toBe("duplicate");
     expect(profileNameProblem("Neu", list, "Privat")).toBeNull();
+  });
+});
+
+describe("profile matching", () => {
+  const org = (patch: Partial<SubjectOrg> = {}): SubjectOrg => ({ organization: "Muster GmbH", locality: "Berlin", state: "Berlin", country: "DE", ...patch });
+  const profile = (name: string, patch: Partial<CertOrgProfile> = {}): CertOrgProfile => ({ name, ...org(), ...patch });
+  const empty = { organization: "", locality: "", state: "", country: "" };
+
+  it("knows when a subject has organisation data", () => {
+    expect(hasOrgData(org())).toBe(true);
+    expect(hasOrgData({ ...empty, country: "DE" })).toBe(true);
+    expect(hasOrgData(empty)).toBe(false);
+    expect(hasOrgData({ organization: "  ", locality: " ", state: "\t", country: " " })).toBe(false);
+    expect(hasOrgData(undefined)).toBe(false);
+    expect(hasOrgData(null)).toBe(false);
+  });
+  it("ignores case and surrounding or repeated whitespace", () => {
+    expect(orgMatches({ organization: "  MUSTER   gmbh ", locality: "berlin", state: "BERLIN ", country: " de " }, profile("p"))).toBe(true);
+    expect(orgMatches(org({ organization: "Muster\tGmbH" }), profile("p"))).toBe(true);
+  });
+  it("compares Unicode in normalised form", () => {
+    expect(orgMatches(org({ organization: "Müller AG" }), profile("p", { organization: "Müller AG" }))).toBe(true);
+    expect(orgMatches(org({ organization: "Müller AG" }), profile("p", { organization: "Müller AG" }))).toBe(true);
+  });
+  it("needs all four values to be equal", () => {
+    for (const other of [org({ organization: "Other" }), org({ locality: "Other" }), org({ state: "Other" }), org({ country: "AT" })]) expect(orgMatches(other, profile("p"))).toBe(false);
+    expect(orgMatches(org({ organization: "Muster" }), profile("p"))).toBe(false);
+  });
+  it("lets an empty profile value match only an empty or missing subject value", () => {
+    const noState = profile("p", { state: "" });
+    expect(orgMatches(org({ state: "" }), noState)).toBe(true);
+    expect(orgMatches({ organization: "Muster GmbH", locality: "Berlin", country: "DE" }, noState)).toBe(true);
+    expect(orgMatches(org(), noState)).toBe(false);
+    expect(orgMatches(org({ state: "" }), profile("p"))).toBe(false);
+  });
+  it("never matches a subject without any data, not even an empty profile", () => {
+    expect(orgMatches(empty, profile("p", empty))).toBe(false);
+    expect(orgMatches(undefined, profile("p", empty))).toBe(false);
+    expect(matchingProfiles(empty, [profile("p", empty)])).toEqual([]);
+  });
+  it("treats commas and other punctuation inside a value as part of the value", () => {
+    const value = "Muster, Meier & Söhne (Berlin), GmbH";
+    expect(orgMatches(org({ organization: value }), profile("p", { organization: value }))).toBe(true);
+    expect(orgMatches(org({ organization: value }), profile("p", { organization: "Muster" }))).toBe(false);
+  });
+
+  describe("order of several matches", () => {
+    const list = [profile("b"), profile("A"), profile("Default", { isDefault: true }), profile("Linked", { project: "Kunde A" }), profile("Other project", { project: "Kunde B" }), profile("Different", { organization: "Else" })];
+    it("puts the profile of the project first, then the default, then by name", () => {
+      expect(matchingProfiles(org(), list, "Kunde A").map(item => item.name)).toEqual(["Linked", "Default", "A", "b", "Other project"]);
+    });
+    it("ignores the project link without a project or with another one", () => {
+      expect(matchingProfiles(org(), list).map(item => item.name)).toEqual(["Default", "A", "b", "Linked", "Other project"]);
+      expect(matchingProfiles(org(), list, null).map(item => item.name)[0]).toBe("Default");
+      expect(matchingProfiles(org(), list, "Kunde C").map(item => item.name)[0]).toBe("Default");
+    });
+    it("uses the name only among equal ranks and leaves the input untouched", () => {
+      const plain = [profile("b"), profile("A")];
+      expect(matchingProfiles(org(), plain).map(item => item.name)).toEqual(["A", "b"]);
+      expect(plain.map(item => item.name)).toEqual(["b", "A"]);
+    });
+  });
+
+  describe("resolveEntryProfile", () => {
+    const list = [profile("Zeta"), profile("Alpha"), profile("Else", { organization: "Else" })];
+    it("shows the first match and counts the others", () => {
+      expect(resolveEntryProfile(org(), list, null, undefined)).toEqual({ kind: "auto", profile: list[1], more: 1 });
+      expect(resolveEntryProfile(org(), [list[2], list[1]], null, undefined)).toEqual({ kind: "auto", profile: list[1], more: 0 });
+    });
+    it("prefers the stored choice", () => {
+      expect(resolveEntryProfile(org(), list, null, "Zeta")).toEqual({ kind: "manual", profile: list[0] });
+      expect(resolveEntryProfile(org({ organization: "Nobody" }), list, null, "Else")).toEqual({ kind: "manual", profile: list[2] });
+      expect(resolveEntryProfile(undefined, list, null, "Zeta")).toEqual({ kind: "manual", profile: list[0] });
+    });
+    it("reports an explicit no-profile choice, with or without data", () => {
+      expect(resolveEntryProfile(org(), list, null, "")).toEqual({ kind: "manualNone" });
+      expect(resolveEntryProfile(undefined, list, null, "")).toEqual({ kind: "manualNone" });
+    });
+    it("ignores a stored name that no longer exists", () => {
+      expect(resolveEntryProfile(org(), list, null, "Deleted")).toEqual({ kind: "auto", profile: list[1], more: 1 });
+      expect(resolveEntryProfile(org({ organization: "Nobody" }), list, null, "Deleted")).toEqual({ kind: "unmatched", canSave: true });
+      expect(resolveEntryProfile(empty, list, null, "Deleted")).toEqual({ kind: "noData" });
+    });
+    it("offers saving when nothing matches and reports missing data", () => {
+      expect(resolveEntryProfile(org({ organization: "Nobody" }), list, null, undefined)).toEqual({ kind: "unmatched", canSave: true });
+      expect(resolveEntryProfile(org(), [], null, undefined)).toEqual({ kind: "unmatched", canSave: true });
+      expect(resolveEntryProfile(empty, list, null, undefined)).toEqual({ kind: "noData" });
+      expect(resolveEntryProfile(undefined, list, "Kunde A", undefined)).toEqual({ kind: "noData" });
+    });
+    it("lets the project of the entry decide between matches", () => {
+      const linked = [profile("Alpha"), profile("Zeta", { project: "Kunde A" })];
+      expect(resolveEntryProfile(org(), linked, "Kunde A", undefined)).toMatchObject({ kind: "auto", profile: { name: "Zeta" }, more: 1 });
+      expect(resolveEntryProfile(org(), linked, null, undefined)).toMatchObject({ kind: "auto", profile: { name: "Alpha" } });
+    });
+  });
+
+  describe("entry data", () => {
+    const csr = (subjectOrg?: SubjectOrg) => ({ file: "a.csr", names: [], keyDescription: "RSA 3072", ...(subjectOrg ? { subjectOrg } : {}) });
+    const certificate = (subjectOrg?: SubjectOrg) => ({ file: "a.crt", subject: "CN=a", issuer: "CN=CA", notAfter: 2, notBefore: 1, names: [], selfSigned: "no" as const, matchesRequest: true, ...(subjectOrg ? { subjectOrg } : {}) });
+    it("takes the CSR data if it has any, else the certificate's", () => {
+      expect(entrySubjectOrg({ csr: csr(org()), certificate: certificate(org({ organization: "Issued" })) })).toEqual(org());
+      expect(entrySubjectOrg({ csr: csr(empty), certificate: certificate(org({ organization: "Issued" })) })?.organization).toBe("Issued");
+      expect(entrySubjectOrg({ csr: csr(), certificate: certificate(org({ organization: "Issued" })) })?.organization).toBe("Issued");
+      expect(entrySubjectOrg({ csr: null, certificate: certificate(org({ organization: "Issued" })) })?.organization).toBe("Issued");
+      expect(entrySubjectOrg({ csr: csr(org()), certificate: null })).toEqual(org());
+    });
+    it("has no data without CSR and certificate or when neither carries any", () => {
+      expect(entrySubjectOrg({ csr: null, certificate: null })).toBeUndefined();
+      expect(hasOrgData(entrySubjectOrg({ csr: csr(), certificate: certificate() }))).toBe(false);
+    });
+    it("builds the assignment key from project and folder", () => {
+      expect(entryAssignmentKey({ project: null, folderName: "example.com-2026-12-03" })).toBe("example.com-2026-12-03");
+      expect(entryAssignmentKey({ project: "Kunde A", folderName: "example.com-2026-12-03" })).toBe("Kunde A/example.com-2026-12-03");
+      expect(assignmentKey(null, "x")).toBe("x");
+      expect(assignmentKey("P", "x")).toBe("P/x");
+    });
+  });
+
+  describe("assignment helpers", () => {
+    const stored = { "Kunde A/x": "Firma", y: "", z: "Firma" };
+    it("sets, clears and keeps the empty value", () => {
+      expect(setProfileAssignment(stored, "n", "Other")).toEqual({ ...stored, n: "Other" });
+      expect(setProfileAssignment(stored, "y", "Firma")).toEqual({ ...stored, y: "Firma" });
+      expect(setProfileAssignment({}, "n", "")).toEqual({ n: "" });
+      expect(setProfileAssignment(stored, "z", undefined)).toEqual({ "Kunde A/x": "Firma", y: "" });
+      expect(stored).toEqual({ "Kunde A/x": "Firma", y: "", z: "Firma" });
+    });
+    it("reads only own keys", () => {
+      expect(profileAssignment(stored, "y")).toBe("");
+      expect(profileAssignment(stored, "missing")).toBeUndefined();
+      expect(profileAssignment(stored, "constructor")).toBeUndefined();
+      expect(profileAssignment(stored, "toString")).toBeUndefined();
+    });
+    it("renames a profile in all assignments", () => {
+      expect(renameAssignedProfile(stored, "Firma", "Muster")).toEqual({ "Kunde A/x": "Muster", y: "", z: "Muster" });
+      expect(renameAssignedProfile(stored, "Same", "Same")).toBe(stored);
+      expect(renameAssignedProfile(stored, "Unknown", "Muster")).toEqual(stored);
+    });
+    it("drops the assignments of a deleted profile but keeps explicit no-profile choices", () => {
+      expect(dropProfileAssignments(stored, "Firma")).toEqual({ y: "" });
+      expect(dropProfileAssignments(stored, "Unknown")).toEqual(stored);
+    });
+    it("drops the choices of archived entries and leaves the input alone", () => {
+      expect(dropAssignmentKeys(stored, ["Kunde A/x", "unknown"])).toEqual({ y: "", z: "Firma" });
+      expect(dropAssignmentKeys(stored, [])).toEqual(stored);
+      expect(stored).toEqual({ "Kunde A/x": "Firma", y: "", z: "Firma" });
+    });
+    it("moves a choice to the key of the new project", () => {
+      expect(moveAssignmentKey(stored, "Kunde A/x", "Kunde B/x")).toEqual({ y: "", z: "Firma", "Kunde B/x": "Firma" });
+      expect(moveAssignmentKey(stored, "y", "Kunde A/y")).toEqual({ "Kunde A/x": "Firma", z: "Firma", "Kunde A/y": "" });
+      expect(moveAssignmentKey(stored, "missing", "other")).toEqual(stored);
+      expect(moveAssignmentKey(stored, "y", "y")).toBe(stored);
+    });
+    it("drops a stale choice under the new key, also when the old key has none", () => {
+      expect(moveAssignmentKey(stored, "missing", "z")).toEqual({ "Kunde A/x": "Firma", y: "" });
+      expect(moveAssignmentKey(stored, "y", "z")).toEqual({ "Kunde A/x": "Firma", z: "" });
+      expect(stored).toEqual({ "Kunde A/x": "Firma", y: "", z: "Firma" });
+    });
+    it("puts a set key at the end so the newest choices stay when the limit cuts", () => {
+      const ordered = { a: "1", b: "2", c: "3" };
+      expect(Object.keys(setProfileAssignment(ordered, "a", "9"))).toEqual(["b", "c", "a"]);
+      expect(Object.keys(setProfileAssignment(ordered, "d", "9"))).toEqual(["a", "b", "c", "d"]);
+    });
+    describe("keys that are names of Object members", () => {
+      const own = (key: string, value: string) => Object.fromEntries([[key, value]]) as Record<string, string>;
+      it("sets and clears __proto__ and constructor as plain keys", () => {
+        for (const key of ["__proto__", "constructor", "toString"]) {
+          const set = setProfileAssignment({ other: "X" }, key, "Firma");
+          expect(Object.getPrototypeOf(set)).toBe(Object.prototype);
+          expect(Object.keys(set).sort()).toEqual([key, "other"].sort());
+          expect(profileAssignment(set, key)).toBe("Firma");
+          const cleared = setProfileAssignment(set, key, undefined);
+          expect(Object.keys(cleared)).toEqual(["other"]);
+          expect(profileAssignment(cleared, key)).toBeUndefined();
+        }
+      });
+      it("moves from and to such keys", () => {
+        const toProto = moveAssignmentKey({ a: "Firma", b: "X" }, "a", "__proto__");
+        expect(Object.getPrototypeOf(toProto)).toBe(Object.prototype);
+        expect(Object.keys(toProto).sort()).toEqual(["__proto__", "b"]);
+        expect(profileAssignment(toProto, "__proto__")).toBe("Firma");
+        const fromProto = moveAssignmentKey({ ...own("__proto__", "Firma"), b: "X" }, "__proto__", "a");
+        expect(Object.keys(fromProto).sort()).toEqual(["a", "b"]);
+        expect(fromProto.a).toBe("Firma");
+        // A prototype member is not a stored choice.
+        expect(Object.keys(moveAssignmentKey({ b: "X" }, "constructor", "a"))).toEqual(["b"]);
+        expect(Object.keys(moveAssignmentKey({ b: "X" }, "toString", "b"))).toEqual([]);
+      });
+      it("drops such keys without touching the prototype", () => {
+        const dropped = dropAssignmentKeys({ ...own("__proto__", "Firma"), constructor: "Firma", b: "X" }, ["__proto__", "constructor"]);
+        expect(Object.keys(dropped)).toEqual(["b"]);
+        expect(Object.getPrototypeOf(dropped)).toBe(Object.prototype);
+        expect(Object.keys(dropAssignmentKeys({ b: "X" }, ["__proto__", "constructor"]))).toEqual(["b"]);
+      });
+    });
+  });
+
+  describe("location after a move", () => {
+    it("reads the project from the returned path", () => {
+      expect(movedLocation("/certs", "/certs/Kunde B/x-2026-12-03", "Kunde B", "x-2026-12-03")).toEqual({ project: "Kunde B", folderName: "x-2026-12-03" });
+      expect(movedLocation("C:\\certs", "C:\\certs\\Kunde B\\x-2026-12-03", "Kunde B", "x-2026-12-03")).toEqual({ project: "Kunde B", folderName: "x-2026-12-03" });
+    });
+    it("takes the folder name the backend reports", () => {
+      expect(movedLocation("/certs", "/certs/Kunde B/x-2026-12-03-2/", "Kunde B", "x-2026-12-03").folderName).toBe("x-2026-12-03-2");
+    });
+    it("has no project after a move into the main folder", () => {
+      expect(movedLocation("/certs", "/certs/x-2026-12-03", null, "x-2026-12-03")).toEqual({ project: null, folderName: "x-2026-12-03" });
+    });
+    it("falls back to the requested place without a usable path", () => {
+      expect(movedLocation("/certs", undefined, "Kunde B", "x")).toEqual({ project: "Kunde B", folderName: "x" });
+      expect(movedLocation("/certs", "", null, "x")).toEqual({ project: null, folderName: "x" });
+      expect(movedLocation("/certs", "x", "Kunde B", "x")).toEqual({ project: "Kunde B", folderName: "x" });
+    });
+  });
+
+  describe("taking data over as a profile", () => {
+    it("lists the non-empty values in order", () => {
+      expect(orgSummary(org())).toBe("Muster GmbH · Berlin · Berlin · DE");
+      expect(orgSummary({ organization: " Muster ", locality: "", state: "", country: "DE" })).toBe("Muster · DE");
+      expect(orgSummary(empty)).toBe("");
+      expect(orgSummary(undefined)).toBe("");
+    });
+    it("builds a trimmed profile with an upper-case country", () => {
+      expect(buildProfileFromSubject(" Muster ", org({ organization: " Muster GmbH ", country: "de" }), [], 50)).toEqual({ ok: true, profile: { name: "Muster", ...org({ organization: "Muster GmbH" }) } });
+      const long = buildProfileFromSubject("x".repeat(80), org(), [], 50);
+      expect(long.ok && long.profile.name).toHaveLength(64);
+    });
+    it("tells why data cannot become a profile, and does not offer saving then", () => {
+      expect(orgSaveProblem(org())).toBeNull();
+      expect(orgSaveProblem(org({ country: "" }))).toBeNull();
+      expect(orgSaveProblem(org({ country: "DEU" }))).toBe("country");
+      expect(orgSaveProblem(org({ state: "x".repeat(65) }))).toBe("length");
+      expect(orgSaveProblem(org({ country: "DEU", state: "x".repeat(65) }))).toBe("country");
+      expect(resolveEntryProfile(org({ organization: "Nobody" }), [], null, undefined)).toEqual({ kind: "unmatched", canSave: true });
+      expect(resolveEntryProfile(org({ country: "DEU" }), [], null, undefined)).toEqual({ kind: "unmatched", canSave: false });
+      expect(resolveEntryProfile(org({ locality: "x".repeat(65) }), [], null, undefined)).toEqual({ kind: "unmatched", canSave: false });
+    });
+    it("refuses organisation, locality or state longer than 64 characters after trimming", () => {
+      const long = "x".repeat(65);
+      for (const patch of [{ organization: long }, { locality: long }, { state: long }, { organization: ` ${long} ` }]) {
+        expect(buildProfileFromSubject("New", org(patch), [], 50)).toEqual({ ok: false, problem: "length" });
+      }
+      expect(buildProfileFromSubject("New", org({ organization: ` ${"x".repeat(64)} ` }), [], 50)).toMatchObject({ ok: true });
+      expect(buildProfileFromSubject("New", org({ state: "x".repeat(64) }), [], 50)).toMatchObject({ ok: true });
+    });
+    it("reports a missing or duplicate name, a bad country and the profile limit", () => {
+      expect(buildProfileFromSubject("  ", org(), [], 50)).toEqual({ ok: false, problem: "required" });
+      expect(buildProfileFromSubject("muster", org(), [profile("Muster")], 50)).toEqual({ ok: false, problem: "duplicate" });
+      expect(buildProfileFromSubject("New", org({ country: "DEU" }), [], 50)).toEqual({ ok: false, problem: "country" });
+      expect(buildProfileFromSubject("New", org(), [profile("A"), profile("B")], 2)).toEqual({ ok: false, problem: "limit" });
+      expect(buildProfileFromSubject("New", org({ country: "" }), [], 50)).toMatchObject({ ok: true });
+    });
   });
 });
 

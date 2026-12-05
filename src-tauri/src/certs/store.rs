@@ -43,6 +43,7 @@ struct StoreCsr {
     file: String,
     names: Vec<String>,
     key_description: String,
+    subject_org: view::SubjectOrg,
 }
 
 #[derive(Debug, Serialize)]
@@ -57,6 +58,7 @@ struct StoreCertificate {
     sha256: String,
     file: String,
     subject: String,
+    subject_org: view::SubjectOrg,
     issuer: String,
     not_after: i64,
     not_before: i64,
@@ -236,6 +238,7 @@ impl StoreEntry {
             file,
             names,
             key_description: csr.public_key,
+            subject_org: csr.subject_org,
         });
         csr.spki
     }
@@ -500,6 +503,7 @@ fn certificate_summary(
         sha256: cert.sha256,
         file,
         subject: cert.subject,
+        subject_org: cert.subject_org,
         issuer: cert.issuer,
         not_after: cert.not_after,
         not_before: cert.not_before,
@@ -868,6 +872,9 @@ mod tests {
             .distinguished_name
             .push(rcgen::DnType::CommonName, "example.com");
         let key = Zeroizing::new(KeyPair::generate().unwrap());
+        params
+            .distinguished_name
+            .push(rcgen::DnType::OrganizationName, "Muster GmbH");
         let csr = params.serialize_request(&*key).unwrap();
         fs::write(folder.join("example.com.csr"), csr.der()).unwrap();
         let key_pem = Zeroizing::new(key.serialize_pem());
@@ -888,7 +895,13 @@ mod tests {
                     "csr": {
                         "file": "example.com.csr",
                         "names": ["example.com", "www.example.com"],
-                        "keyDescription": "ECDSA P-256"
+                        "keyDescription": "ECDSA P-256",
+                        "subjectOrg": {
+                            "organization": "Muster GmbH",
+                            "locality": "",
+                            "state": "",
+                            "country": ""
+                        }
                     },
                     "key": {"file": "example.com.key", "encrypted": false},
                     "certificate": null,
@@ -915,6 +928,7 @@ mod tests {
         let issued = serde_json::to_value(list(base, LIMITS).unwrap()).unwrap();
         let cert = &issued["entries"][0]["certificate"];
         assert_eq!(cert["file"], "b.crt");
+        assert_eq!(cert["subjectOrg"]["organization"], "Muster GmbH");
         assert_eq!(cert["matchesRequest"], true);
         assert_eq!(cert["selfSigned"], "verified");
         assert_eq!(cert["names"], json!(["example.com", "www.example.com"]));

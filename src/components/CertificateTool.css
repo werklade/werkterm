@@ -107,6 +107,12 @@
 .cert-inline-form .cert-input { flex: 1 1 220px; }
 .cert-profile-editor { margin: 0; padding: 10px; border: 1px solid var(--border-strong); border-radius: var(--radius); display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .cert-profile-editor legend { padding: 0 6px; }
+.cert-profile-box { display: flex; flex-direction: column; min-width: 0; }
+.cert-profile-box > * + :not(:empty) { margin-top: 4px; }
+.cert-profile-value { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.cert-profile-value select { min-width: 0; max-width: 100%; }
+.cert-profile-name { overflow-wrap: anywhere; }
+.cert-profile-summary { overflow-wrap: anywhere; }
 .cert-move-dialog { width: min(480px, 92vw); }
 .cert-move-dialog h2 { margin-top: 0; overflow-wrap: anywhere; }
 .cert-move-dialog button, .cert-move-dialog select, .cert-move-dialog input:not([type="checkbox"]) { box-sizing: border-box; }

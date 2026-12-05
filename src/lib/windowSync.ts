@@ -13,7 +13,7 @@ export const toolLabel = (tool: ToolName): ToolLabel => `tool-${tool}`;
 export interface CertificateRequest { source: CertSource; key: number }
 
 type AppearanceSettings = Pick<Settings, "design" | "language" | "uiScale" | "iconSet">;
-export type CertificateSettings = Pick<Settings, "certStoreFolder" | "certOrgProfiles" | "certOverviewView" | "npmConnections" | "serverConnections">;
+export type CertificateSettings = Pick<Settings, "certStoreFolder" | "certOrgProfiles" | "certProfileAssignments" | "certOverviewView" | "npmConnections" | "serverConnections">;
 export type ToolSettingsPatch = Partial<CertificateSettings>;
 
 export type ToolSnapshot = { design: Design } & (
@@ -28,8 +28,8 @@ export function toolSnapshotFor(
 ): ToolSnapshot {
   const appearance = { design: settings.design, language: settings.language, uiScale: settings.uiScale, iconSet: settings.iconSet };
   if (tool === "certificates") {
-    const { certStoreFolder, certOrgProfiles, certOverviewView, npmConnections, serverConnections } = settings;
-    return { tool, settings: { ...appearance, certStoreFolder, certOrgProfiles, certOverviewView, npmConnections, serverConnections }, design, sessions };
+    const { certStoreFolder, certOrgProfiles, certProfileAssignments, certOverviewView, npmConnections, serverConnections } = settings;
+    return { tool, settings: { ...appearance, certStoreFolder, certOrgProfiles, certProfileAssignments, certOverviewView, npmConnections, serverConnections }, design, sessions };
   }
   if (tool === "tunnels") return { tool, settings: appearance, design, sessions, tunnels, tunnelStatuses };
   return { tool, settings: appearance, design };
@@ -39,6 +39,7 @@ export function toolSettingsPatch(base: CertificateSettings, next: CertificateSe
   const patch: ToolSettingsPatch = {};
   if (base.certStoreFolder !== next.certStoreFolder) patch.certStoreFolder = next.certStoreFolder;
   if (JSON.stringify(base.certOrgProfiles) !== JSON.stringify(next.certOrgProfiles)) patch.certOrgProfiles = next.certOrgProfiles;
+  if (JSON.stringify(base.certProfileAssignments) !== JSON.stringify(next.certProfileAssignments)) patch.certProfileAssignments = next.certProfileAssignments;
   if (JSON.stringify(base.certOverviewView) !== JSON.stringify(next.certOverviewView)) patch.certOverviewView = next.certOverviewView;
   if (JSON.stringify(base.npmConnections) !== JSON.stringify(next.npmConnections)) patch.npmConnections = next.npmConnections;
   if (JSON.stringify(base.serverConnections) !== JSON.stringify(next.serverConnections)) patch.serverConnections = next.serverConnections;

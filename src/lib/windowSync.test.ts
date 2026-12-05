@@ -97,7 +97,7 @@ it("sends each tool only the settings and collections it uses", () => {
   for (const tool of ["ascii", "ports", "keygen", "tunnels", "certificates"] as const) {
     const snapshot = toolSnapshotFor(tool, defaultSettings, design, [], [], []);
     expect(Object.keys(snapshot.settings).sort()).toEqual((tool === "certificates"
-      ? ["design", "language", "uiScale", "iconSet", "certStoreFolder", "certOrgProfiles", "certOverviewView", "npmConnections", "serverConnections"]
+      ? ["design", "language", "uiScale", "iconSet", "certStoreFolder", "certOrgProfiles", "certProfileAssignments", "certOverviewView", "npmConnections", "serverConnections"]
       : ["design", "language", "uiScale", "iconSet"]).sort());
     expect("sessions" in snapshot).toBe(tool === "certificates" || tool === "tunnels");
     expect("tunnels" in snapshot).toBe(tool === "tunnels");
