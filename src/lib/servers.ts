@@ -11,6 +11,9 @@ export interface ServerConnection {
   sessionId: string;
   sudo: boolean;
   schemeFolder?: string;
+  layout?: "flat" | "nested";
+  keyFolder?: string;
+  csrFolder?: string;
   warnDays?: number;
 }
 
@@ -18,7 +21,7 @@ export type SudoStatus = "off" | "notNeeded" | "nopasswd" | "password" | "passwo
 export type ScanStatus = "ok" | "apacheNotFound" | "dumpUnavailable";
 type ExpiryState = "ok" | "warn" | "expired";
 
-export type ChainStatus = { status: "present"; count: number } | { status: "missing" | "unreadable" | "invalid" };
+export type ChainStatus = { status: "present" | "viaCaFile"; count: number } | { status: "missing" | "unreadable" | "invalid" };
 export type KeyStatus = { status: "match" | "missing" | "mismatch" | "encrypted" | "invalid" }
   | { status: "notReadable"; sudoNeeded: boolean };
 
@@ -70,6 +73,25 @@ export type SchemeFolderEntry = { name: string; used: boolean; linkTarget: strin
   | { kind: "other" }
 );
 
+type SchemePartStatus = "present" | "missing" | "unknown";
+
+export interface SchemePeriodEntry {
+  name: string;
+  from: SchemeMonth;
+  to: SchemeMonth;
+  used: boolean;
+  key: SchemePartStatus;
+  csr: SchemePartStatus;
+}
+
+export interface SchemeDomainEntry {
+  name: string;
+  used: boolean;
+  listed: boolean;
+  periods: SchemePeriodEntry[];
+  other: string[];
+}
+
 export interface ServerScan {
   serverId: string;
   scannedAt: number;
@@ -79,6 +101,7 @@ export interface ServerScan {
   sudoStatus: SudoStatus;
   vhosts: ScannedVhost[];
   folders: SchemeFolderEntry[];
+  domains: SchemeDomainEntry[];
   warnings: string[];
   skipped: number;
 }
@@ -89,19 +112,33 @@ export const validServerWarnDays = (days: number) => Number.isInteger(days) && d
 export const validServerFolder = (path: string) => path.startsWith("/") && new TextEncoder().encode(path).length <= 4096
   && !/[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(path);
 
+const validOptionalFolder = (path: unknown): path is string | undefined =>
+  path === undefined || (typeof path === "string" && validServerFolder(path));
+
 export function normalizeServerConnections(input: unknown): ServerConnection[] {
   if (!Array.isArray(input)) return [];
   const result: ServerConnection[] = [];
   const seen = new Set<string>();
   for (const entry of input) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-    const { id, name, sessionId, sudo, schemeFolder, warnDays = defaultServerWarnDays } = entry as Record<string, unknown>;
+    const config = entry as Record<string, unknown>;
+    const { id, name, sessionId, sudo, schemeFolder: rawSchemeFolder, warnDays = defaultServerWarnDays } = config;
+    const schemeFolder = config.layout === "nested" ? rawSchemeFolder ?? undefined : rawSchemeFolder;
+    const nested = config.layout === "nested" && schemeFolder !== undefined;
+    const keyFolder = nested ? config.keyFolder ?? undefined : undefined;
+    const csrFolder = nested ? config.csrFolder ?? undefined : undefined;
     if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id) || seen.has(id)
       || typeof name !== "string" || !validServerName(name)
       || typeof sessionId !== "string" || !sessionId.trim() || /\p{Cc}/u.test(sessionId)
       || typeof sudo !== "boolean" || typeof warnDays !== "number" || !validServerWarnDays(warnDays)
-      || (schemeFolder !== undefined && (typeof schemeFolder !== "string" || !validServerFolder(schemeFolder)))) continue;
-    result.push({ id, name: name.trim(), sessionId, sudo, warnDays, ...(schemeFolder === undefined ? {} : { schemeFolder }) });
+      || !validOptionalFolder(schemeFolder) || !validOptionalFolder(keyFolder) || !validOptionalFolder(csrFolder)) continue;
+    result.push({
+      id, name: name.trim(), sessionId, sudo, warnDays,
+      ...(schemeFolder === undefined ? {} : { schemeFolder }),
+      ...(nested ? { layout: "nested" } : {}),
+      ...(keyFolder === undefined ? {} : { keyFolder }),
+      ...(csrFolder === undefined ? {} : { csrFolder }),
+    });
     seen.add(id);
   }
   return result;

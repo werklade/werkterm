@@ -10,6 +10,13 @@ import { sessionRoute } from "../lib/tunnels";
 import { useModal } from "./useModal";
 import "./TunnelDialog.css";
 
+const nestedFolders = {
+  schemeFolder: "/etc/apache2/ssl.crt",
+  keyFolder: "/etc/apache2/ssl.key",
+  csrFolder: "/etc/apache2/ssl.csr",
+} as const;
+const nestedFolderFields = ["schemeFolder", "keyFolder", "csrFolder"] as const;
+
 function ServerConnectionEditor({ connection, sessions, busy, onSave, onDeletePassword, onCancel }: {
   connection: ServerConnection;
   sessions: SavedSession[];
@@ -20,6 +27,11 @@ function ServerConnectionEditor({ connection, sessions, busy, onSave, onDeletePa
 }) {
   const t = useT();
   const [draft, setDraft] = useState(connection);
+  const [store, setStore] = useState<"none" | "flat" | "nested">(
+    connection.layout === "nested" ? "nested" : connection.schemeFolder ? "flat" : "none",
+  );
+  const [flatFolder, setFlatFolder] = useState(connection.layout === "nested" ? "" : connection.schemeFolder ?? "");
+  const [certFolder, setCertFolder] = useState(connection.layout === "nested" ? connection.schemeFolder ?? "" : "");
   const [submitted, setSubmitted] = useState(false);
   const [passwordInvalid, setPasswordInvalid] = useState(false);
   const [passwordStatus, setPasswordStatus] = useState<{ sessionId: string; stored: boolean } | null>(null);
@@ -27,13 +39,18 @@ function ServerConnectionEditor({ connection, sessions, busy, onSave, onDeletePa
   const password = useRef<HTMLInputElement>(null);
   const patch = (change: Partial<ServerConnection>) => setDraft(value => ({ ...value, ...change }));
   const sshSessions = sessions.filter(session => session.kind === "ssh");
-  const { id, sessionId, sudo, schemeFolder, warnDays = defaultServerWarnDays } = draft;
+  const { id, sessionId, sudo, keyFolder, csrFolder, warnDays = defaultServerWarnDays } = draft;
+  const nested = store === "nested";
+  const schemeFolder = nested ? certFolder : store === "flat" ? flatFolder : "";
+  const invalidFolder = [schemeFolder, ...(nested ? [keyFolder, csrFolder] : [])]
+    .some(folder => folder && !validServerFolder(folder));
   const hasSession = sshSessions.some(session => session.id === sessionId);
   const stored = passwordStatus?.sessionId === sessionId && passwordStatus.stored;
   const validation: TextKey | "" = !validServerName(draft.name) ? "server.validation.name"
     : !hasSession ? "error.SERVER_CERTS_SESSION_MISSING"
-      : schemeFolder && !validServerFolder(schemeFolder) ? "server.validation.folder"
-        : !validServerWarnDays(warnDays) ? "server.validation.warnDays" : "";
+      : nested && !schemeFolder ? "server.store.required"
+        : invalidFolder ? "server.validation.folder"
+          : !validServerWarnDays(warnDays) ? "server.validation.warnDays" : "";
 
   useEffect(() => {
     let current = true;
@@ -57,7 +74,10 @@ function ServerConnectionEditor({ connection, sessions, busy, onSave, onDeletePa
     const value = sudo ? password.current?.value ?? "" : "";
     if (value && !validServerPassword(value)) { setPasswordInvalid(true); return; }
     setPasswordInvalid(false);
-    void onSave({ ...draft, name: draft.name.trim(), schemeFolder: schemeFolder || undefined, warnDays }, value).then(saved => {
+    void onSave({
+      id, name: draft.name.trim(), sessionId, sudo, schemeFolder: schemeFolder || undefined, warnDays,
+      ...(nested ? { layout: "nested", keyFolder: keyFolder || undefined, csrFolder: csrFolder || undefined } : {}),
+    }, value).then(saved => {
       if (saved && password.current) password.current.value = "";
     });
   }}>
@@ -91,11 +111,39 @@ function ServerConnectionEditor({ connection, sessions, busy, onSave, onDeletePa
         void onDeletePassword(id).then(deleted => { if (deleted) setPasswordStatus({ sessionId, stored: false }); });
       }}>{t("server.password.delete")}</button></div>
     </div>}
-    <label className="cert-input">{t("server.schemeFolder")}
-      <input value={schemeFolder ?? ""} placeholder={t("server.schemeFolder.placeholder")} aria-describedby="server-scheme-folder-hint"
-        spellCheck={false} disabled={busy} onChange={event => patch({ schemeFolder: event.target.value })} />
+    <label className="cert-input">{t("server.store.select")}
+      <select value={store} disabled={busy} onChange={event => {
+        const next = event.target.value as typeof store;
+        setStore(next);
+        if (next === "nested") {
+          setCertFolder(certFolder || nestedFolders.schemeFolder);
+          patch({ keyFolder: keyFolder || nestedFolders.keyFolder, csrFolder: csrFolder || nestedFolders.csrFolder });
+        }
+      }}>
+        <option value="none">{t("server.store.none")}</option>
+        <option value="flat">{t("server.store.flat")}</option>
+        <option value="nested">{t("server.store.nested")}</option>
+      </select>
     </label>
-    <p className="cert-hint cert-muted" id="server-scheme-folder-hint">{t("server.schemeFolder.hint")}</p>
+    {store === "flat" && <>
+      <label className="cert-input">{t("server.schemeFolder")}
+        <input value={flatFolder} placeholder={t("server.schemeFolder.placeholder")} aria-describedby="server-scheme-folder-hint"
+          spellCheck={false} disabled={busy} onChange={event => setFlatFolder(event.target.value)} />
+      </label>
+      <p className="cert-hint cert-muted" id="server-scheme-folder-hint">{t("server.schemeFolder.hint")}</p>
+    </>}
+    {nested && <>
+      {nestedFolderFields.map(field => <label key={field} className="cert-input">{t(`server.store.${field}`)}
+        <input name={field} value={(field === "schemeFolder" ? certFolder : draft[field]) ?? ""}
+          placeholder={nestedFolders[field]} required={field === "schemeFolder"} spellCheck={false} disabled={busy}
+          aria-describedby={field === "schemeFolder" ? "server-nested-folder-hint" : undefined}
+          onChange={event => {
+            if (field === "schemeFolder") setCertFolder(event.target.value);
+            else patch({ [field]: event.target.value });
+          }} />
+      </label>)}
+      <p className="cert-hint cert-muted" id="server-nested-folder-hint">{t("server.store.periodHint")}</p>
+    </>}
     <label className="cert-input">{t("server.warnDays")}
       <input type="number" min={1} max={365} value={warnDays || ""} disabled={busy}
         onChange={event => patch({ warnDays: Number(event.target.value) })} />

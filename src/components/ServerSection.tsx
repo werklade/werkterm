@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { tp, useT } from "../i18n";
+import { currentLocale, tp, useT } from "../i18n";
 import { formatDate, formatDateTime } from "../lib/certs";
 import type { NpmPromptChannel } from "../lib/npm";
 import {
   SERVER_SORT_MODES, defaultServerSort, expiryStateText, filterServerVhosts, hiddenNonTlsCount, serverDisconnect, serverErrorText,
   serverScan, sortServerVhosts, sudoStatusText, uncoveredNames, vhostAliases, vhostChainProblem, vhostExpiry, vhostHasProblem, vhostKeyProblem, vhostName,
-  type ChainStatus, type KeyStatus, type ScannedVhost, type SchemeMonth, type ServerConnection, type ServerScan, type ServerSortMode,
+  type ChainStatus, type KeyStatus, type ScannedVhost, type SchemeDomainEntry, type SchemeMonth, type SchemePeriodEntry,
+  type ServerConnection, type ServerScan, type ServerSortMode,
 } from "../lib/servers";
 import { Badge } from "./CertificateCard";
 
@@ -31,7 +32,8 @@ function VhostCard({ vhost }: { vhost: ScannedVhost }) {
   const uncovered = uncoveredNames(vhost);
   const aliases = vhostAliases(vhost);
   const chainText = (chain: ChainStatus) => chain.status === "present"
-    ? tp("server.chain.present", chain.count) : t(`server.chain.${chain.status}`);
+    ? tp("server.chain.present", chain.count) : chain.status === "viaCaFile"
+      ? t("server.chain.viaCaFile", { count: chain.count }) : t(`server.chain.${chain.status}`);
   const keyText = (key: KeyStatus) => key.status === "notReadable" && key.sudoNeeded
     ? t("server.key.sudoNeeded") : t(`server.key.${key.status}`);
 
@@ -50,7 +52,10 @@ function VhostCard({ vhost }: { vhost: ScannedVhost }) {
       <dl className="cert-fields npm-fields">
         <div className="cert-field"><dt>{t("tunnel.field.port")}</dt><dd>{vhost.port}</dd></div>
         <div className="cert-field"><dt>{t("server.configFile")}</dt><dd><code>{vhost.file}:{vhost.line}</code></dd></div>
-        <div className={fieldClass(vhostChainProblem(vhost))}><dt>{t("server.chain")}</dt><dd>{chainText(vhost.chain)}</dd></div>
+        <div className={fieldClass(vhostChainProblem(vhost))}><dt>{t("server.chain")}</dt><dd>
+          {chainText(vhost.chain)}
+          {vhost.chain.status === "viaCaFile" && <div><small className="cert-muted">{t("server.chain.viaCaFile.hint")}</small></div>}
+        </dd></div>
         <div className={fieldClass(vhostKeyProblem(vhost))}><dt>{t("server.key")}</dt><dd>
           {vhost.keys.length > 1 ? <ul className="cert-sans">{vhost.keys.map((key, index) => <li key={index}>{keyText(key)}</li>)}</ul> : keyText(vhost.key)}
         </dd></div>
@@ -77,6 +82,54 @@ function VhostCard({ vhost }: { vhost: ScannedVhost }) {
 }
 
 const schemeMonth = ([year, month]: SchemeMonth) => `${year}-${String(month).padStart(2, "0")}`;
+const periodMonth = ([year, month]: SchemeMonth) => `${String(month).padStart(2, "0")}/${year}`;
+
+function StorePeriod({ period }: { period: SchemePeriodEntry }) {
+  const t = useT();
+  return <li className="cert-row">
+    <span>{periodMonth(period.from)} – {periodMonth(period.to)}</span>
+    {period.used && <small className="cert-muted">{t("server.store.inUse")}</small>}
+    {period.key === "missing" && <Badge tone="warn">{t("server.store.keyMissing")}</Badge>}
+    {period.csr === "missing" && <Badge tone="warn">{t("server.store.csrMissing")}</Badge>}
+  </li>;
+}
+
+function StoreDomain({ domain, readLimitReached }: { domain: SchemeDomainEntry; readLimitReached: boolean }) {
+  const t = useT();
+  const used = domain.periods.filter(period => period.used);
+  const current = used.length ? used : domain.periods.slice(0, 1);
+  const older = used.length ? domain.periods.filter(period => !period.used) : domain.periods.slice(1);
+  return <li className="cert-card npm-connection">
+    <strong>{domain.name}</strong>
+    {!domain.listed && !readLimitReached && <small className="cert-muted">{t("server.store.unreadable")}</small>}
+    {current.length > 0 && <ul className="cert-store-list">{current.map(period => <StorePeriod key={period.name} period={period} />)}</ul>}
+    {domain.listed && !domain.used && <small className="cert-muted">{t("server.store.unused")}</small>}
+    {older.length > 0 && <details>
+      <summary className="cert-muted">{tp("server.store.older", older.length)}</summary>
+      <ul className="cert-store-list">{older.map(period => <StorePeriod key={period.name} period={period} />)}</ul>
+    </details>}
+    {domain.other.length > 0 && <small className="cert-muted">{t("server.store.miscellaneous", { names: domain.other.join(", ") })}</small>}
+  </li>;
+}
+
+function NestedStore({ domains, query, onlyProblems, readLimitReached }: {
+  domains: SchemeDomainEntry[]; query: string; onlyProblems: boolean; readLimitReached: boolean;
+}) {
+  const t = useT();
+  const search = query.trim().toLowerCase();
+  const visible = domains.filter(domain => domain.name.toLowerCase().includes(search)
+    && (!onlyProblems || domain.periods.some(period => period.used && (period.key === "missing" || period.csr === "missing"))));
+  visible.sort((a, b) => Number(b.used) - Number(a.used) || a.name.localeCompare(b.name));
+  return <section className="cert-section">
+    <h4>{t("server.store.heading")}</h4>
+    <p className="cert-hint cert-muted">{t("server.store.summary", {
+      domains: tp("server.store.domainCount", domains.length),
+      used: domains.filter(domain => domain.used).length.toLocaleString(currentLocale()),
+      periods: tp("server.store.periodCount", domains.reduce((count, domain) => count + domain.periods.length, 0)),
+    })}</p>
+    <ul className="cert-store-list">{visible.map(domain => <StoreDomain key={domain.name} domain={domain} readLimitReached={readLimitReached} />)}</ul>
+  </section>;
+}
 
 export function ServerSectionView({ connection, state, query, onlyProblems, paused, onRefresh, onEdit }: {
   connection: ServerConnection;
@@ -124,7 +177,9 @@ export function ServerSectionView({ connection, state, query, onlyProblems, paus
         {visible && visible.length > 0 && <div className="cert-cards">{visible.map((vhost, index) =>
           <VhostCard key={index} vhost={vhost} />)}</div>}
         {hidden > 0 && <p className="cert-muted">{tp("server.nonTls", hidden)}</p>}
-        {scan && connection.schemeFolder && <section className="cert-section">
+        {scan && connection.layout === "nested" && <NestedStore domains={scan.domains} query={query} onlyProblems={onlyProblems}
+          readLimitReached={scan.warnings.includes("SERVER_CERTS_READ_LIMIT")} />}
+        {scan && connection.layout !== "nested" && connection.schemeFolder && <section className="cert-section">
           <h4>{t("server.folders", { path: connection.schemeFolder })}</h4>
           {scan.folders.length === 0 && <p className="cert-muted">{t("server.folders.empty")}</p>}
           <ul className="cert-store-list">{scan.folders.map(folder => <li key={folder.name} className="cert-card npm-connection">

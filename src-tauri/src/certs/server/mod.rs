@@ -77,6 +77,7 @@ impl ServerConfig {
             || self.name.chars().any(char::is_control)
             || self.session_id.is_empty()
             || self.session_id.chars().any(char::is_control)
+            || (matches!(self.layout, StoreLayout::Nested) && self.scheme_folder.is_none())
             || !(1..=365).contains(&self.warn_days)
             || [&self.scheme_folder, &self.key_folder, &self.csr_folder]
                 .into_iter()

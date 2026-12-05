@@ -89,6 +89,9 @@ pub(super) fn parse_period(name: &str) -> Option<SchemePeriodRange> {
     }
 
     let (from, to) = name.split_once('-')?;
+    if from.split_once('.')?.0.len() != to.split_once('.')?.0.len() {
+        return None;
+    }
     let (from, to) = (period_date(from)?, period_date(to)?);
     (from <= to).then_some(SchemePeriodRange { from, to })
 }

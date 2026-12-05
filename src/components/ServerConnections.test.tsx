@@ -62,7 +62,7 @@ const ssh: SavedSession = {
 const otherSsh = { ...ssh, id: "ssh-2", name: "other.example.test", host: "other.example.test" };
 const telnet = { ...ssh, id: "telnet", kind: "telnet", host: "telnet.example.test" };
 const server: ServerConnection = { id: "server-1", name: "apache.example.test", sessionId: ssh.id, sudo: true };
-function harness(initialId: string | null = server.id) {
+function harness(initialId: string | null = server.id, connection = server) {
   const dialogSlots: unknown[] = [];
   const editorSlots: unknown[] = [];
   const onUpsert = vi.fn<(connection: ServerConnection) => void>();
@@ -70,7 +70,7 @@ function harness(initialId: string | null = server.id) {
   const onSaved = vi.fn();
   const onClose = vi.fn();
   const dialog = () => render(dialogSlots, () => ServerConnections({
-    connections: [server], sessions: [ssh, otherSsh, telnet], initialId, onUpsert, onDelete, onSaved, onClose,
+    connections: [connection], sessions: [ssh, otherSsh, telnet], initialId, onUpsert, onDelete, onSaved, onClose,
   }));
   const editor = () => {
     const child = find(dialog(), element => typeof element.type === "function")!;
@@ -78,6 +78,12 @@ function harness(initialId: string | null = server.id) {
   };
   return { dialog, editor, onUpsert, onDelete, onSaved, onClose };
 }
+
+const storeSelect = (tree: ReactNode) => find(tree, node => node.type === "select"
+  && !!find(node.props.children as ReactNode, option => option.type === "option" && option.props.value === "nested"))!;
+const namedInput = (tree: ReactNode, name: string) => find(tree, node => node.type === "input" && node.props.name === name)!;
+const submit = (form: ReactNode) => ((form as Element).props.onSubmit as (event: unknown) => void)({ preventDefault: vi.fn() });
+const roots = { schemeFolder: "/etc/apache2/ssl.crt", keyFolder: "/etc/apache2/ssl.key", csrFolder: "/etc/apache2/ssl.csr" };
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -112,10 +118,54 @@ it("checks the active SSH session and stores the sudo password only through the 
 
 it("labels the scheme folder example as a placeholder and describes it with a hint", () => {
   const { editor } = harness();
+  expect(storeSelect(editor()).props.value).toBe("none");
+  change(storeSelect(editor()), "flat");
   const input = find(editor(), node => node.type === "input" && node.props["aria-describedby"] === "server-scheme-folder-hint")!;
   expect(input.props.placeholder).toBe(t("server.schemeFolder.placeholder"));
   expect(input.props.value).toBe("");
   expect(find(editor(), node => node.props.id === "server-scheme-folder-hint")!.props.children).toBe(t("server.schemeFolder.hint"));
+});
+
+it("prefills the nested roots and passes the saved folders to the scan", async () => {
+  const { editor, onUpsert } = harness(server.id, { ...server, schemeFolder: "/etc/apache2/cer" });
+  expect(storeSelect(editor()).props.value).toBe("flat");
+  change(storeSelect(editor()), "nested");
+  for (const [field, path] of Object.entries(roots)) {
+    expect(namedInput(editor(), field).props).toMatchObject({ value: path, placeholder: path });
+  }
+  change(namedInput(editor(), "schemeFolder"), "");
+  submit(editor());
+  expect(onUpsert).not.toHaveBeenCalled();
+  expect(JSON.stringify(editor())).toContain(t("server.store.required"));
+  change(namedInput(editor(), "schemeFolder"), roots.schemeFolder);
+  change(namedInput(editor(), "csrFolder"), "relative");
+  submit(editor());
+  expect(onUpsert).not.toHaveBeenCalled();
+  expect(JSON.stringify(editor())).toContain(t("server.validation.folder"));
+  change(namedInput(editor(), "csrFolder"), roots.csrFolder);
+  submit(editor());
+  await flush();
+  const saved = onUpsert.mock.calls[0][0];
+  expect(saved).toEqual({ ...server, ...roots, layout: "nested", warnDays: 30 });
+  const channel = {} as Channel<SshPrompt>;
+  render([], () => ServerSection({
+    connection: saved, scanKey: serverScanKey(saved, 0, [ssh]), active: true, paused: false, query: "", onlyProblems: false,
+    onSnapshot: vi.fn(), promptChannel: () => channel, onEdit: vi.fn(),
+  }));
+  await flush();
+  expect(invoke).toHaveBeenCalledWith("server_certs_scan", { server: saved, onPrompt: channel });
+});
+
+it.each(["flat", "none"])("drops the nested roots when saving the %s store", async store => {
+  const { editor, onUpsert } = harness(server.id, { ...server, ...roots, layout: "nested" });
+  change(storeSelect(editor()), store);
+  const folder = "/etc/apache2/cer";
+  if (store === "flat") change(find(editor(), node => node.props["aria-describedby"] === "server-scheme-folder-hint")!, folder);
+  submit(editor());
+  await flush();
+  expect(onUpsert.mock.calls[0][0]).toStrictEqual({
+    ...server, schemeFolder: store === "flat" ? folder : undefined, warnDays: 30,
+  });
 });
 
 it("rejects passwords with line breaks or NUL and keeps the field", async () => {
@@ -204,7 +254,7 @@ it("waits for the disconnect and only scans the latest SSH route", async () => {
   const newScan = deferred<ServerScan>();
   const snapshot: ServerScan = {
     serverId: server.id, scannedAt: 1_800_000_000, status: "apacheNotFound", apacheFound: false, serverRoot: null,
-    sudoStatus: "notNeeded", vhosts: [], folders: [], warnings: [], skipped: 0,
+    sudoStatus: "notNeeded", vhosts: [], folders: [], domains: [], warnings: [], skipped: 0,
   };
   vi.mocked(invoke).mockReturnValueOnce(oldScan.promise).mockReturnValueOnce(disconnect.promise)
     .mockReturnValueOnce(newScan.promise);
@@ -247,7 +297,7 @@ it("waits for the disconnect and only scans the latest SSH route", async () => {
 it("scans on activation and refresh, passes the SSH channel, and disconnects on unmount", async () => {
   const snapshot: ServerScan = {
     serverId: server.id, scannedAt: 1_800_000_000, status: "apacheNotFound", apacheFound: false, serverRoot: null,
-    sudoStatus: "notNeeded", vhosts: [], folders: [], warnings: [], skipped: 0,
+    sudoStatus: "notNeeded", vhosts: [], folders: [], domains: [], warnings: [], skipped: 0,
   };
   vi.mocked(invoke).mockResolvedValue(snapshot);
   const channel = {} as Channel<SshPrompt>;

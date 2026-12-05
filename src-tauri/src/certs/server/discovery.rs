@@ -481,10 +481,12 @@ impl<R: Remote> Discovery<'_, R> {
         for path in &tls.ca_certificate_files {
             self.load_cert(path, now).await;
         }
-        let candidates = match self.chain_certificates(&tls.ca_certificate_files) {
-            Ok(certs) => certs,
-            Err(status) => return status,
-        };
+        let candidates: Vec<_> = tls
+            .ca_certificate_files
+            .iter()
+            .filter_map(|path| self.certs[path].as_ref().ok())
+            .flatten()
+            .collect();
         let mut current = &self.certs[&tls.certificate_files[0]]
             .as_ref()
             .expect("loaded leaf")[0];
@@ -492,7 +494,13 @@ impl<R: Remote> Discovery<'_, R> {
         let mut count = 0;
         while count < 10 && current.self_signed == "no" {
             let Some(issuer) = candidates.iter().copied().find(|candidate| {
-                candidate.subject == current.issuer && !seen.contains(candidate.sha256.as_str())
+                candidate.subject_der == current.issuer_der
+                    && current
+                        .authority_key_id
+                        .as_ref()
+                        .zip(candidate.subject_key_id.as_ref())
+                        .is_none_or(|(authority, subject)| authority == subject)
+                    && !seen.contains(candidate.sha256.as_str())
             }) else {
                 break;
             };
@@ -594,11 +602,18 @@ impl<R: Remote> Discovery<'_, R> {
         Ok(entries)
     }
 
-    async fn nested_listing(&mut self, path: &str) -> Result<Vec<FolderItem>, ReadError> {
+    async fn nested_listing(
+        &mut self,
+        path: &str,
+        mut elevated: bool,
+    ) -> Result<(Vec<FolderItem>, bool), ReadError> {
         validate_remote_path(path).map_err(|_| ReadError::InvalidPath)?;
         self.count_read()?;
-        let result = match self.remote.list_dir(path, false).await {
-            Err(ReadError::Denied) => {
+        if elevated && !self.elevated().await {
+            return Err(ReadError::Denied);
+        }
+        let result = match self.remote.list_dir(path, elevated).await {
+            Err(ReadError::Denied) if !elevated => {
                 if self.file_reads >= MAX_READS {
                     self.count_read()?;
                 }
@@ -606,6 +621,7 @@ impl<R: Remote> Discovery<'_, R> {
                     return Err(ReadError::Denied);
                 }
                 self.count_read()?;
+                elevated = true;
                 self.remote.list_dir(path, true).await
             }
             result => result,
@@ -613,21 +629,50 @@ impl<R: Remote> Discovery<'_, R> {
         if result.len() > MAX_ENTRIES {
             return Err(ReadError::TooLarge);
         }
-        Ok(result)
+        Ok((result, elevated))
+    }
+
+    async fn parts_root<'a>(
+        &mut self,
+        root: Option<&'a str>,
+        missing: &'static str,
+        unreadable: &'static str,
+        warnings: &mut Vec<&'static str>,
+    ) -> Option<(&'a str, bool)> {
+        let path = root?;
+        match self.nested_listing(path, false).await {
+            Ok((_, elevated)) => Some((path, elevated)),
+            Err(error) => {
+                match error {
+                    ReadError::NotFound => warn_once(warnings, missing),
+                    ReadError::Limit => {}
+                    _ => {
+                        warn_once(warnings, unreadable);
+                        if error == ReadError::TooLarge {
+                            warn_once(warnings, error.code());
+                        }
+                    }
+                }
+                None
+            }
+        }
     }
 
     async fn domain_parts(
         &mut self,
-        root: Option<&str>,
+        root: Option<(&str, bool)>,
         domain: &str,
+        unreadable: &'static str,
         warnings: &mut Vec<&'static str>,
     ) -> Option<HashSet<String>> {
-        let path = child_path(root?, domain);
-        match self.nested_listing(&path).await {
-            Ok(entries) => Some(entries.into_iter().map(|entry| entry.name).collect()),
+        let (root, elevated) = root?;
+        let path = child_path(root, domain);
+        match self.nested_listing(&path, elevated).await {
+            Ok((entries, _)) => Some(entries.into_iter().map(|entry| entry.name).collect()),
             // No folder for this domain: every period lacks its key or request.
             Err(ReadError::NotFound) => Some(HashSet::new()),
             Err(error) => {
+                warn_once(warnings, unreadable);
                 if error == ReadError::TooLarge {
                     warn_once(warnings, error.code());
                 }
@@ -643,7 +688,25 @@ impl<R: Remote> Discovery<'_, R> {
         vhosts: &[ScannedVhost],
         warnings: &mut Vec<&'static str>,
     ) -> Result<Vec<SchemeDomainEntry>, ReadError> {
-        let mut entries = self.nested_listing(root).await?;
+        const KEY_UNREADABLE: &str = "SERVER_CERTS_KEY_FOLDER_UNREADABLE";
+        const CSR_UNREADABLE: &str = "SERVER_CERTS_CSR_FOLDER_UNREADABLE";
+        let (mut entries, elevated) = self.nested_listing(root, false).await?;
+        let keys_root = self
+            .parts_root(
+                config.key_folder.as_deref(),
+                "SERVER_CERTS_KEY_FOLDER_MISSING",
+                KEY_UNREADABLE,
+                warnings,
+            )
+            .await;
+        let csrs_root = self
+            .parts_root(
+                config.csr_folder.as_deref(),
+                "SERVER_CERTS_CSR_FOLDER_MISSING",
+                CSR_UNREADABLE,
+                warnings,
+            )
+            .await;
         entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
 
         let prefix = child_path(&normalize_absolute_path(root), "");
@@ -668,23 +731,29 @@ impl<R: Remote> Discovery<'_, R> {
             }
         }
 
+        let used_domains: HashSet<_> = used
+            .iter()
+            .filter_map(|entry| entry.split_once('/').map(|(domain, _)| domain))
+            .collect();
         let mut domains = Vec::with_capacity(entries.len());
         for entry in entries {
             let mut domain = SchemeDomainEntry {
+                used: used_domains.contains(entry.name.as_str()),
                 name: entry.name,
-                used: false,
                 listed: false,
                 periods: Vec::new(),
                 other: Vec::new(),
             };
-            match self.nested_listing(&child_path(root, &domain.name)).await {
-                Ok(children) => {
+            match self
+                .nested_listing(&child_path(root, &domain.name), elevated)
+                .await
+            {
+                Ok((children, _)) => {
                     domain.listed = true;
                     for child in children {
                         let name = child.name;
                         if let Some(range) = parse_period(&name) {
                             let used = used.contains(&format!("{}/{name}", domain.name));
-                            domain.used |= used;
                             domain.periods.push(SchemePeriodEntry {
                                 name,
                                 range,
@@ -705,10 +774,10 @@ impl<R: Remote> Discovery<'_, R> {
                     domain.other.sort_unstable();
                     if !domain.periods.is_empty() {
                         let keys = self
-                            .domain_parts(config.key_folder.as_deref(), &domain.name, warnings)
+                            .domain_parts(keys_root, &domain.name, KEY_UNREADABLE, warnings)
                             .await;
                         let csrs = self
-                            .domain_parts(config.csr_folder.as_deref(), &domain.name, warnings)
+                            .domain_parts(csrs_root, &domain.name, CSR_UNREADABLE, warnings)
                             .await;
                         for period in &mut domain.periods {
                             period.key = PartStatus::from_listing(keys.as_ref(), &period.name);

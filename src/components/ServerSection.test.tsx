@@ -7,8 +7,8 @@ import { formatDate } from "../lib/certs";
 import { getDesign } from "../lib/designs";
 import {
   defaultServerSort, isTlsVhost, normalizeServerConnections, serverErrorText, serverExpiryLines, serverScanKey, sortServerVhosts, sudoStatusText,
-  uncoveredNames, vhostState,
-  type ServerConnection, type ServerScan, type ScannedVhost, type SudoStatus,
+  uncoveredNames, vhostChainProblem, vhostState,
+  type ServerConnection, type ServerScan, type ScannedVhost, type SchemeDomainEntry, type SchemePeriodEntry, type SudoStatus,
 } from "../lib/servers";
 import type { SavedSession } from "../lib/sessions";
 import { defaultSettings, interpretLoaded, localOnlyKeys, mergeSettings, normalizeSettings, serializeSettings } from "../lib/settings";
@@ -46,6 +46,7 @@ const scan: ServerScan = {
     { kind: "scheme", name: "unused.example.test-2025.10-2026.10", fqdn: "unused.example.test", from: [2025, 10], to: [2026, 10], used: false, linkTarget: null },
     { kind: "other", name: "eta.example.test-current", used: true, linkTarget: "eta.example.test-2026.11-2027.03" },
   ],
+  domains: [],
   warnings: ["SERVER_CERTS_READ_LIMIT"], skipped: 0,
 };
 
@@ -80,14 +81,36 @@ describe("server settings", () => {
     expect(mergeSettings(defaultSettings, mine, theirs).serverConnections).toEqual(mine.serverConnections);
   });
 
+  it("keeps validated nested roots and normalizes other layouts to the legacy flat shape", () => {
+    const nested = { ...connection, layout: "nested", keyFolder: "/etc/apache2/ssl.key", csrFolder: "/etc/apache2/ssl.csr" };
+    expect(normalizeServerConnections([nested])).toStrictEqual([{ ...nested, warnDays: 30 }]);
+    expect(normalizeServerConnections([{ ...nested, keyFolder: null, csrFolder: undefined }])).toStrictEqual([
+      { ...connection, layout: "nested", warnDays: 30 },
+    ]);
+    for (const schemeFolder of [undefined, null]) {
+      expect(normalizeServerConnections([{ ...nested, schemeFolder }])).toStrictEqual([
+        { id: connection.id, name: connection.name, sessionId: connection.sessionId, sudo: connection.sudo, warnDays: 30 },
+      ]);
+    }
+    for (const layout of [undefined, "flat", "other", null]) {
+      expect(normalizeServerConnections([{ ...nested, layout, keyFolder: "relative" }])).toStrictEqual([{ ...connection, warnDays: 30 }]);
+    }
+    for (const field of ["keyFolder", "csrFolder"]) {
+      for (const path of ["relative", "/etc/\n", "/etc/\u202e", `/${"a".repeat(4096)}`, 1]) {
+        expect(normalizeServerConnections([{ ...nested, [field]: path }])).toEqual([]);
+      }
+    }
+  });
+
   it("includes connections in tool snapshots and normalized settings patches", () => {
-    const settings = normalizeSettings({ serverConnections: [connection] });
+    const nested = { ...connection, layout: "nested" as const, keyFolder: "/etc/apache2/ssl.key", csrFolder: "/etc/apache2/ssl.csr" };
+    const settings = normalizeSettings({ serverConnections: [nested] });
     const design = getDesign(settings.design);
     expect(toolSnapshotFor("certificates", settings, design, [], [], []).settings).toMatchObject({
       serverConnections: settings.serverConnections,
     });
     expect(toolSettingsPatch(settings, normalizeSettings(settings))).toEqual({});
-    expect(updateToolSettings(defaultSettings, {}, () => ({ serverConnections: [connection] }))).toEqual({
+    expect(updateToolSettings(defaultSettings, {}, () => ({ serverConnections: [nested] }))).toEqual({
       patch: { serverConnections: settings.serverConnections }, pending: { serverConnections: settings.serverConnections },
     });
   });
@@ -131,6 +154,7 @@ describe.each([["de", de], ["en", en]] as const)("server scan texts (%s)", (lang
     const codes = [
       "INVALID_CONFIG", "UNAVAILABLE", "SESSION_MISSING", "TIMEOUT", "DISCONNECTED", "EXEC_FAILED", "TOO_LARGE", "FILE_MISSING",
       "FILE_DENIED", "READ_FAILED", "INVALID_PATH", "READ_LIMIT", "INVALID_CERTIFICATE", "DUMP_UNAVAILABLE", "DUMP_FAILED", "TOO_MANY", "UNTERMINATED",
+      "KEY_FOLDER_UNREADABLE", "CSR_FOLDER_UNREADABLE", "KEY_FOLDER_MISSING", "CSR_FOLDER_MISSING",
     ] as const;
     for (const suffix of codes) {
       expect(serverErrorText(`SERVER_CERTS_${suffix}`)).toBe(messages[`error.SERVER_CERTS_${suffix}`]);
@@ -140,10 +164,73 @@ describe.each([["de", de], ["en", en]] as const)("server scan texts (%s)", (lang
   });
 });
 
-const renderSection = (query = "", onlyProblems = false, snapshot = scan) => renderToStaticMarkup(
-  <ServerSectionView connection={connection} state={{ kind: "data", scan: snapshot }} query={query} onlyProblems={onlyProblems}
+const renderSection = (query = "", onlyProblems = false, snapshot = scan, server = connection) => renderToStaticMarkup(
+  <ServerSectionView connection={server} state={{ kind: "data", scan: snapshot }} query={query} onlyProblems={onlyProblems}
     onRefresh={noop} onEdit={noop} />,
 );
+
+describe("nested certificate store", () => {
+  const domain = (name: string, patch: Partial<SchemeDomainEntry> = {}): SchemeDomainEntry => ({
+    name: `${name}.example.test`, used: false, listed: true, periods: [], other: [], ...patch,
+  });
+  const current: SchemePeriodEntry = { name: "08.2026-08.2027", from: [2026, 8], to: [2027, 8], used: true, key: "missing", csr: "unknown" };
+  const older: SchemePeriodEntry = { name: "2025.07-2026.07", from: [2025, 7], to: [2026, 7], used: false, key: "present", csr: "missing" };
+  const domains = [
+    domain("alpha-unreadable", { listed: false }),
+    domain("zeta-used", { used: true, periods: [{ ...current, key: "present" }, older] }),
+    domain("beta-unused", { periods: [older] }),
+    domain("gamma-used", { used: true, other: ["CA"], periods: [current, older, {
+      ...older, name: "2024.06-2025.06", from: [2024, 6], to: [2025, 6], csr: "present",
+    }] }),
+  ];
+  const renderStore = (query = "", onlyProblems = false, warnings: string[] = []) => renderSection(query, onlyProblems,
+    { ...scan, vhosts: [], domains, warnings }, { ...connection, layout: "nested" });
+  const names = (html: string) => [...html.matchAll(/<strong>([\w.-]+\.example\.test)<\/strong>/g)].map(match => match[1]);
+
+  it("renders totals and domains by usage then name, with older periods collapsed", () => {
+    setLanguage("en");
+    const html = renderStore();
+    expect(names(html)).toEqual(["gamma-used", "zeta-used", "alpha-unreadable", "beta-unused"].map(name => `${name}.example.test`));
+    expect(html).toContain("<h4>Certificate store</h4>");
+    expect(html).toContain("4 domains, 2 in use, 6 periods");
+    expect(html).toContain("08/2026 – 08/2027");
+    expect(html).toContain('<small class="cert-muted">in use</small>');
+    expect(html).toMatch(/<details><summary[^>]*>2 older periods<\/summary>.*07\/2025 – 07\/2026.*CSR folder missing.*<\/details>/);
+    expect(html).toContain('cert-badge-warn">Key folder missing');
+    expect(html).toMatch(/beta-unused\.example\.test.*07\/2025 – 07\/2026.*Not used by any vhost/);
+    expect(html).toContain("Other: CA");
+    expect(html).toContain("Folder not readable");
+    expect(html).not.toContain("unknown");
+    expect(html).not.toContain("Points to");
+  });
+
+  it("shows the scan warning without a folder notice when the read limit is reached", () => {
+    setLanguage("en");
+    const html = renderStore("", false, ["SERVER_CERTS_READ_LIMIT"]);
+    expect(names(html)).toContain("alpha-unreadable.example.test");
+    expect(html).toContain(en["error.SERVER_CERTS_READ_LIMIT"]);
+    expect(html).not.toContain("Folder not readable");
+  });
+
+  it("searches domain names and restricts problems to domains with missing folders in used periods", () => {
+    expect(names(renderStore("  USED.EXAMPLE.TEST "))).toEqual(["gamma-used", "zeta-used", "beta-unused"].map(name => `${name}.example.test`));
+    expect(names(renderStore("CA"))).toEqual([]);
+    expect(names(renderStore("", true))).toEqual(["gamma-used.example.test"]);
+    expect(names(renderStore("zeta", true))).toEqual([]);
+  });
+});
+
+it.each([["en", en], ["de", de]] as const)("shows a CA-file chain without a problem in %s", (language, messages) => {
+  setLanguage(language);
+  const vhost = host("ca-file", 90, { chain: { status: "viaCaFile", count: 2 } });
+  expect(vhostChainProblem(vhost)).toBe(false);
+  expect(vhostState(vhost)).toBe("ok");
+  const html = renderSection("", false, { ...scan, vhosts: [vhost] });
+  expect(html).toContain(messages["server.chain.viaCaFile"].replace("{count}", "2"));
+  expect(html).toContain(`<small class="cert-muted">${messages["server.chain.viaCaFile.hint"]}</small>`);
+  expect(html).not.toContain("cert-field-bad");
+  expect(html).not.toContain(`>${messages["server.state.problem"]}</span>`);
+});
 
 it("renders scan diagnostics, certificate expiry, and scheme folders", () => {
   setLanguage("en");

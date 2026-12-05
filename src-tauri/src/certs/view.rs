@@ -44,7 +44,7 @@ pub struct CertInfo {
     #[serde(skip)]
     pub(super) subject_der: Vec<u8>,
     #[serde(skip)]
-    issuer_der: Vec<u8>,
+    pub(super) issuer_der: Vec<u8>,
     #[serde(skip)]
     pub(super) spki: Vec<u8>,
     serial: String,
@@ -56,8 +56,8 @@ pub struct CertInfo {
     days_until_valid: Option<i64>,
     pub(super) sans: Vec<String>,
     sans_truncated: bool,
-    subject_key_id: Option<String>,
-    authority_key_id: Option<String>,
+    pub(super) subject_key_id: Option<String>,
+    pub(super) authority_key_id: Option<String>,
     key_usage: Vec<String>,
     extended_key_usage: Vec<String>,
     pub(super) is_ca: bool,
