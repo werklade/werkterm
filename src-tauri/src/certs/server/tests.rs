@@ -1,10 +1,14 @@
 use super::{
-    discovery::{FolderItem, ReadError, Remote, SudoStatus, discover},
+    discovery::{FolderItem, ReadError, Remote, RemoteWrite, SudoStatus, discover},
     exec::{
         ExecChannel, ExecOutput, MAX_BYTES, PasswordSource, SUDO_PROMPT, SUDO_READY, collect,
         exec_capped, negotiate_sudo, sudo_command,
     },
-    remote::{keeps_sftp_session, link_reply},
+    remote::{entry_path, keeps_sftp_session, link_reply, write_status},
+    write::{
+        FileEntry, FileKind, FileMeta, MAX_WRITE_BYTES, NewEntry, PERMISSION_BITS, WriteError,
+        check_parents, validate_inspect_path, validate_write_file, validate_write_mode,
+    },
     *,
 };
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
@@ -206,6 +210,9 @@ struct FakeRemote {
     wrong_password: bool,
     password_writes: usize,
     elevated: Option<SudoStatus>,
+    tree: HashMap<String, FakeNode>,
+    write_calls: Vec<(String, bool, WriteCall)>,
+    write_errors: HashMap<String, WriteError>,
 }
 
 impl Remote for FakeRemote {
@@ -1840,5 +1847,635 @@ fn detection_rejects_filesystem_root_as_a_store() {
         assert_eq!(result["schemeFolder"], Value::Null);
         assert_eq!(result["matched"], 0);
         assert_eq!(result["reason"], "noPattern");
+    }
+}
+
+struct FakeNode {
+    meta: FileMeta,
+    // File contents or the literal target of a link.
+    bytes: Vec<u8>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WriteCall {
+    Mkdir(u32),
+    SetOwnerMode {
+        uid: Option<u32>,
+        gid: Option<u32>,
+        mode: u32,
+    },
+    RemoveFile,
+    RemoveDir,
+    WriteFile(Vec<u8>, u32),
+}
+
+impl FakeNode {
+    fn new(kind: FileKind, mode: u32, bytes: &[u8]) -> Self {
+        Self {
+            meta: FileMeta {
+                kind,
+                mode,
+                uid: Some(0),
+                gid: None,
+                size: bytes.len() as u64,
+            },
+            bytes: bytes.to_vec(),
+        }
+    }
+}
+
+impl FakeRemote {
+    fn write_call(
+        &mut self,
+        path: &str,
+        elevated: bool,
+        call: WriteCall,
+    ) -> Result<(), WriteError> {
+        self.write_calls.push((path.into(), elevated, call));
+        self.write_errors.get(path).cloned().map_or(Ok(()), Err)
+    }
+
+    fn insert_node(&mut self, path: &str, node: FakeNode) -> Result<(), WriteError> {
+        if self.tree.contains_key(path) {
+            return Err(WriteError::Exists);
+        }
+        let (parent, _) = path.rsplit_once('/').ok_or_else(WriteError::failed)?;
+        if !parent.is_empty() && parent != "/" {
+            let parent = self.tree.get(parent).ok_or(WriteError::NotFound)?;
+            if parent.meta.kind != FileKind::Dir {
+                return Err(WriteError::NotFound);
+            }
+        }
+        self.tree.insert(path.into(), node);
+        Ok(())
+    }
+
+    fn record_write_read(&mut self, path: &str, elevated: bool) -> Result<(), ReadError> {
+        validate_inspect_path(path)?;
+        self.reads.push((path.into(), elevated));
+        match self.write_errors.get(path) {
+            Some(WriteError::Denied) => Err(ReadError::Denied),
+            Some(_) => Err(ReadError::Other),
+            None => Ok(()),
+        }
+    }
+}
+
+impl RemoteWrite for FakeRemote {
+    async fn lstat(&mut self, path: &str, elevated: bool) -> Result<FileMeta, ReadError> {
+        self.record_write_read(path, elevated)?;
+        if path == "/" && !self.tree.contains_key(path) {
+            return Ok(FakeNode::new(FileKind::Dir, 0o755, b"").meta);
+        }
+        Ok(self.tree.get(path).ok_or(ReadError::NotFound)?.meta)
+    }
+
+    async fn list_files(
+        &mut self,
+        path: &str,
+        elevated: bool,
+    ) -> Result<Vec<FileEntry>, ReadError> {
+        self.record_write_read(path, elevated)?;
+        if path != "/" && self.tree.get(path).ok_or(ReadError::NotFound)?.meta.kind != FileKind::Dir
+        {
+            return Err(ReadError::NotFound);
+        }
+        let prefix = format!("{}/", path.trim_end_matches('/'));
+        let children = self.tree.iter().filter_map(|(child, node)| {
+            let name = child.strip_prefix(&prefix)?;
+            (!name.contains('/') && !matches!(name, "." | "..")).then_some((name, node))
+        });
+        let mut entries = Vec::new();
+        for (index, (name, node)) in children.enumerate() {
+            if index >= discovery::MAX_ENTRIES {
+                return Err(ReadError::TooLarge);
+            }
+            if entry_path(path, name).is_some()
+                && !name.contains("${")
+                && node.meta.kind != FileKind::Other
+            {
+                entries.push(FileEntry {
+                    name: name.into(),
+                    meta: node.meta,
+                });
+            }
+        }
+        entries.sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(entries)
+    }
+
+    async fn mkdir_exclusive(
+        &mut self,
+        path: &str,
+        entry: NewEntry,
+        elevated: bool,
+        allowed_uids: &[u32],
+    ) -> Result<(), WriteError> {
+        validate_write_mode(entry.mode)?;
+        check_parents(self, path, elevated, allowed_uids).await?;
+        self.write_call(path, elevated, WriteCall::Mkdir(0o700))?;
+        self.insert_node(path, FakeNode::new(FileKind::Dir, 0o700, b""))?;
+        self.set_owner_mode(
+            path,
+            entry.uid,
+            entry.gid,
+            entry.mode,
+            elevated,
+            allowed_uids,
+        )
+        .await
+    }
+
+    async fn set_owner_mode(
+        &mut self,
+        path: &str,
+        uid: Option<u32>,
+        gid: Option<u32>,
+        mode: u32,
+        elevated: bool,
+        allowed_uids: &[u32],
+    ) -> Result<(), WriteError> {
+        validate_write_mode(mode)?;
+        check_parents(self, path, elevated, allowed_uids).await?;
+        let mode = mode & PERMISSION_BITS;
+        self.write_call(path, elevated, WriteCall::SetOwnerMode { uid, gid, mode })?;
+        let meta = &mut self.tree.get_mut(path).ok_or(WriteError::NotFound)?.meta;
+        meta.uid = uid.or(meta.uid);
+        meta.gid = gid.or(meta.gid);
+        meta.mode = mode;
+        Ok(())
+    }
+
+    async fn remove_file(
+        &mut self,
+        path: &str,
+        elevated: bool,
+        allowed_uids: &[u32],
+    ) -> Result<(), WriteError> {
+        check_parents(self, path, elevated, allowed_uids).await?;
+        self.write_call(path, elevated, WriteCall::RemoveFile)?;
+        if self.tree.get(path).ok_or(WriteError::NotFound)?.meta.kind == FileKind::Dir {
+            return Err(WriteError::failed());
+        }
+        self.tree.remove(path);
+        Ok(())
+    }
+
+    async fn remove_dir(
+        &mut self,
+        path: &str,
+        elevated: bool,
+        allowed_uids: &[u32],
+    ) -> Result<(), WriteError> {
+        check_parents(self, path, elevated, allowed_uids).await?;
+        self.write_call(path, elevated, WriteCall::RemoveDir)?;
+        let kind = self.tree.get(path).ok_or(WriteError::NotFound)?.meta.kind;
+        let prefix = format!("{}/", path.trim_end_matches('/'));
+        if kind != FileKind::Dir || self.tree.keys().any(|child| child.starts_with(&prefix)) {
+            return Err(WriteError::failed());
+        }
+        self.tree.remove(path);
+        Ok(())
+    }
+
+    async fn write_new_file(
+        &mut self,
+        path: &str,
+        bytes: &[u8],
+        entry: NewEntry,
+        elevated: bool,
+        allowed_uids: &[u32],
+    ) -> Result<(), WriteError> {
+        validate_write_file(path, bytes)?;
+        validate_write_mode(entry.mode)?;
+        check_parents(self, path, elevated, allowed_uids).await?;
+        self.write_call(path, elevated, WriteCall::WriteFile(bytes.to_vec(), 0o600))?;
+        self.insert_node(path, FakeNode::new(FileKind::File, 0o600, bytes))?;
+        self.set_owner_mode(
+            path,
+            entry.uid,
+            entry.gid,
+            entry.mode,
+            elevated,
+            allowed_uids,
+        )
+        .await
+    }
+}
+
+fn new_entry(mode: u32) -> NewEntry {
+    NewEntry {
+        uid: None,
+        gid: None,
+        mode,
+    }
+}
+
+const WRITE_DIR: &str = "/store.example.test";
+const WRITE_FILE: &str = "/store.example.test/leaf.example.test";
+const WRITE_LINK: &str = "/store.example.test/link.example.test";
+
+#[tokio::test]
+async fn exclusive_directories_apply_the_mode_after_creation() {
+    let mut remote = FakeRemote::default();
+    remote
+        .mkdir_exclusive(WRITE_DIR, new_entry(0o750), true, &[1000])
+        .await
+        .unwrap();
+    assert_eq!(
+        remote.write_calls,
+        [
+            (WRITE_DIR.into(), true, WriteCall::Mkdir(0o700)),
+            (
+                WRITE_DIR.into(),
+                true,
+                WriteCall::SetOwnerMode {
+                    uid: None,
+                    gid: None,
+                    mode: 0o750
+                }
+            ),
+        ],
+    );
+    assert_eq!(remote.lstat(WRITE_DIR, true).await.unwrap().mode, 0o750);
+    for kind in [
+        FileKind::Dir,
+        FileKind::File,
+        FileKind::Link,
+        FileKind::Other,
+    ] {
+        remote
+            .tree
+            .insert(WRITE_DIR.into(), FakeNode::new(kind, 0o750, b""));
+        assert_eq!(
+            remote
+                .mkdir_exclusive(WRITE_DIR, new_entry(0o700), false, &[1000])
+                .await,
+            Err(WriteError::Exists)
+        );
+        assert_eq!(remote.lstat(WRITE_DIR, false).await.unwrap().mode, 0o750);
+    }
+}
+
+#[tokio::test]
+async fn owner_mode_changes_only_requested_metadata() {
+    let mut remote = FakeRemote::default();
+    let mut node = FakeNode::new(FileKind::File, 0o600, b"leaf");
+    node.meta.gid = Some(42);
+    remote
+        .tree
+        .insert(WRITE_DIR.into(), FakeNode::new(FileKind::Dir, 0o750, b""));
+    remote.tree.insert(WRITE_FILE.into(), node);
+    remote
+        .set_owner_mode(WRITE_FILE, Some(21), None, 0o100640, true, &[1000])
+        .await
+        .unwrap();
+    assert_eq!(
+        remote.write_calls,
+        [(
+            WRITE_FILE.into(),
+            true,
+            WriteCall::SetOwnerMode {
+                uid: Some(21),
+                gid: None,
+                mode: 0o640
+            }
+        )],
+    );
+    assert_eq!(
+        remote.lstat(WRITE_FILE, true).await.unwrap(),
+        FileMeta {
+            kind: FileKind::File,
+            uid: Some(21),
+            gid: Some(42),
+            mode: 0o640,
+            size: 4
+        },
+    );
+    assert_eq!(remote.tree[WRITE_FILE].bytes, b"leaf");
+}
+
+#[tokio::test]
+async fn removal_propagates_errors_and_removes_only_the_selected_entry() {
+    let mut remote = FakeRemote::default();
+    for error in [WriteError::Denied, WriteError::failed()] {
+        remote.write_errors.insert(WRITE_FILE.into(), error.clone());
+        remote
+            .tree
+            .insert(WRITE_DIR.into(), FakeNode::new(FileKind::Dir, 0o750, b""));
+        remote.write_errors.remove(WRITE_DIR);
+        assert_eq!(
+            remote.remove_file(WRITE_FILE, true, &[1000]).await,
+            Err(error.clone())
+        );
+        remote.write_errors.insert(WRITE_DIR.into(), error.clone());
+        assert_eq!(
+            remote.remove_dir(WRITE_DIR, true, &[1000]).await,
+            Err(error)
+        );
+    }
+    remote.write_errors.clear();
+    remote.tree.remove(WRITE_DIR);
+    assert_eq!(
+        remote.remove_file(WRITE_FILE, false, &[1000]).await,
+        Err(WriteError::NotFound)
+    );
+    assert_eq!(
+        remote.remove_dir(WRITE_DIR, false, &[1000]).await,
+        Err(WriteError::NotFound)
+    );
+
+    remote
+        .mkdir_exclusive(WRITE_DIR, new_entry(0o750), false, &[1000])
+        .await
+        .unwrap();
+    remote
+        .write_new_file(WRITE_FILE, b"leaf", new_entry(0o600), false, &[1000])
+        .await
+        .unwrap();
+    assert_eq!(
+        remote.remove_dir(WRITE_DIR, false, &[1000]).await,
+        Err(WriteError::failed())
+    );
+    remote
+        .remove_file(WRITE_FILE, false, &[1000])
+        .await
+        .unwrap();
+    remote.remove_dir(WRITE_DIR, false, &[1000]).await.unwrap();
+    assert!(remote.tree.is_empty());
+}
+
+#[tokio::test]
+async fn write_operations_reject_unsafe_parents_and_privileged_modes() {
+    let mut remote = FakeRemote::default();
+    remote
+        .tree
+        .insert(WRITE_DIR.into(), FakeNode::new(FileKind::Dir, 0o777, b""));
+    assert_eq!(
+        remote
+            .set_owner_mode(WRITE_FILE, None, None, 0o600, false, &[1000])
+            .await,
+        Err(WriteError::UnsafePath)
+    );
+    assert_eq!(
+        remote.remove_file(WRITE_FILE, false, &[1000]).await,
+        Err(WriteError::UnsafePath)
+    );
+    assert_eq!(
+        remote.remove_dir(WRITE_FILE, false, &[1000]).await,
+        Err(WriteError::UnsafePath)
+    );
+
+    for mode in [0o4600, 0o2600, 0o6750] {
+        assert_eq!(
+            remote
+                .mkdir_exclusive(WRITE_DIR, new_entry(mode), false, &[1000])
+                .await,
+            Err(WriteError::InvalidMode)
+        );
+        assert_eq!(
+            remote
+                .write_new_file(WRITE_FILE, b"leaf", new_entry(mode), false, &[1000])
+                .await,
+            Err(WriteError::InvalidMode)
+        );
+        assert_eq!(
+            remote
+                .set_owner_mode(WRITE_FILE, None, None, mode, false, &[1000])
+                .await,
+            Err(WriteError::InvalidMode)
+        );
+    }
+    assert!(remote.write_calls.is_empty());
+}
+
+#[tokio::test]
+async fn new_file_is_exclusive_and_enforces_the_write_limit() {
+    let mut remote = FakeRemote::default();
+    remote
+        .mkdir_exclusive(WRITE_DIR, new_entry(0o750), false, &[1000])
+        .await
+        .unwrap();
+    remote.write_calls.clear();
+    let bytes = vec![b'x'; MAX_WRITE_BYTES];
+    assert_eq!(
+        remote
+            .write_new_file(
+                WRITE_FILE,
+                &vec![0; MAX_WRITE_BYTES + 1],
+                new_entry(0o600),
+                false,
+                &[1000]
+            )
+            .await,
+        Err(WriteError::TooLarge),
+    );
+    assert!(remote.write_calls.is_empty());
+    remote
+        .write_new_file(WRITE_FILE, &bytes, new_entry(0o640), false, &[1000])
+        .await
+        .unwrap();
+    assert_eq!(
+        remote.write_calls,
+        [
+            (
+                WRITE_FILE.into(),
+                false,
+                WriteCall::WriteFile(bytes.clone(), 0o600)
+            ),
+            (
+                WRITE_FILE.into(),
+                false,
+                WriteCall::SetOwnerMode {
+                    uid: None,
+                    gid: None,
+                    mode: 0o640
+                }
+            ),
+        ],
+    );
+    assert_eq!(
+        remote
+            .write_new_file(WRITE_FILE, b"second", new_entry(0o777), false, &[1000])
+            .await,
+        Err(WriteError::Exists)
+    );
+    assert_eq!(remote.tree[WRITE_FILE].bytes, bytes);
+    assert_eq!(remote.tree[WRITE_FILE].meta.mode, 0o640);
+}
+
+#[tokio::test]
+async fn write_primitives_reject_invalid_paths_before_io() {
+    let mut remote = FakeRemote::default();
+    for path in [
+        "relative.example.test",
+        "/invalid\n.example.test",
+        "/${invalid}.example.test",
+        "/invalid/./name",
+        "/invalid/../name",
+        "/invalid//name",
+        "//invalid",
+        "/invalid/",
+    ] {
+        assert_eq!(remote.lstat(path, true).await, Err(ReadError::InvalidPath));
+        assert_eq!(
+            remote.list_files(path, true).await,
+            Err(ReadError::InvalidPath)
+        );
+        for result in [
+            remote
+                .mkdir_exclusive(path, new_entry(0o700), true, &[1000])
+                .await,
+            remote
+                .set_owner_mode(path, None, None, 0o600, true, &[1000])
+                .await,
+            remote.remove_dir(path, true, &[1000]).await,
+            remote.remove_file(path, true, &[1000]).await,
+            remote
+                .write_new_file(path, b"", new_entry(0o600), true, &[1000])
+                .await,
+        ] {
+            assert_eq!(result.unwrap_err().code(), "SERVER_CERTS_INVALID_PATH");
+        }
+    }
+    assert!(remote.write_calls.is_empty());
+    assert!(remote.reads.is_empty());
+}
+
+#[tokio::test]
+async fn lstat_and_listing_report_links_without_following_them() {
+    let mut remote = FakeRemote::default();
+    remote
+        .mkdir_exclusive(WRITE_DIR, new_entry(0o750), false, &[1000])
+        .await
+        .unwrap();
+    remote
+        .write_new_file(WRITE_FILE, b"leaf", new_entry(0o600), false, &[1000])
+        .await
+        .unwrap();
+    remote.tree.insert(
+        WRITE_LINK.into(),
+        FakeNode::new(FileKind::Link, 0o777, WRITE_FILE.as_bytes()),
+    );
+    remote
+        .mkdir_exclusive(
+            "/store.example.test/subdir.example.test",
+            new_entry(0o750),
+            false,
+            &[1000],
+        )
+        .await
+        .unwrap();
+    remote.tree.insert(
+        "/store.example.test/invalid\n.example.test".into(),
+        FakeNode::new(FileKind::File, 0o600, b""),
+    );
+    assert_eq!(
+        remote.lstat(WRITE_LINK, false).await.unwrap().kind,
+        FileKind::Link
+    );
+    assert_eq!(
+        remote
+            .list_files(WRITE_DIR, false)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry.name, entry.meta.kind))
+            .collect::<Vec<_>>(),
+        [
+            ("leaf.example.test".into(), FileKind::File),
+            ("link.example.test".into(), FileKind::Link),
+            ("subdir.example.test".into(), FileKind::Dir),
+        ],
+    );
+    for index in 0..discovery::MAX_ENTRIES {
+        remote.tree.insert(
+            format!("{WRITE_DIR}/leaf{index}.example.test"),
+            FakeNode::new(FileKind::File, 0o600, b""),
+        );
+    }
+    assert_eq!(
+        remote.list_files(WRITE_DIR, false).await,
+        Err(ReadError::TooLarge)
+    );
+}
+
+#[test]
+fn maps_sftp_write_status_codes() {
+    assert_eq!(
+        write_status(StatusCode::PermissionDenied),
+        WriteError::Denied
+    );
+    assert_eq!(write_status(StatusCode::NoSuchFile), WriteError::NotFound);
+    for status in [
+        StatusCode::Failure,
+        StatusCode::ConnectionLost,
+        StatusCode::NoConnection,
+        StatusCode::BadMessage,
+        StatusCode::OpUnsupported,
+        StatusCode::Eof,
+    ] {
+        assert_eq!(write_status(status), WriteError::failed());
+    }
+    assert_eq!(WriteError::Exists.code(), "SERVER_CERTS_WRITE_EXISTS");
+    assert_eq!(WriteError::Denied.code(), "SERVER_CERTS_WRITE_DENIED");
+    assert_eq!(WriteError::NotFound.code(), "SERVER_CERTS_FILE_MISSING");
+    assert_eq!(WriteError::failed().code(), "SERVER_CERTS_WRITE_FAILED");
+}
+
+#[tokio::test]
+async fn exclusive_creates_check_ancestors_in_order() {
+    let path = "/tmp/store/leaf";
+    let mut remote = FakeRemote::default();
+    let mut tmp = FakeNode::new(FileKind::Dir, 0o1777, b"");
+    tmp.meta.uid = Some(1000);
+    remote.tree.insert("/tmp".into(), tmp);
+    remote.tree.insert(
+        "/tmp/store".into(),
+        FakeNode::new(FileKind::Dir, 0o755, b""),
+    );
+
+    check_parents(&mut remote, path, true, &[1000])
+        .await
+        .unwrap();
+    assert_eq!(
+        remote.reads,
+        [
+            ("/".into(), true),
+            ("/tmp".into(), true),
+            ("/tmp/store".into(), true),
+        ]
+    );
+    for (kind, mode, uid) in [
+        (FileKind::Link, 0o1777, Some(0)),
+        (FileKind::Dir, 0o777, Some(0)),
+        (FileKind::Dir, 0o775, Some(0)),
+        (FileKind::Dir, 0o1777, Some(1001)),
+        (FileKind::Dir, 0o755, None),
+    ] {
+        let mut node = FakeNode::new(kind, mode, b"");
+        node.meta.uid = uid;
+        remote.tree.insert("/tmp".into(), node);
+        remote.reads.clear();
+        for result in [
+            remote
+                .mkdir_exclusive(path, new_entry(0o755), true, &[1000])
+                .await,
+            remote
+                .write_new_file(path, b"", new_entry(0o644), true, &[1000])
+                .await,
+        ] {
+            assert_eq!(result.unwrap_err().code(), "SERVER_CERTS_WRITE_UNSAFE_PATH");
+        }
+        assert!(remote.write_calls.is_empty());
+        assert_eq!(
+            remote.reads,
+            [
+                ("/".into(), true),
+                ("/tmp".into(), true),
+                ("/".into(), true),
+                ("/tmp".into(), true),
+            ]
+        );
     }
 }

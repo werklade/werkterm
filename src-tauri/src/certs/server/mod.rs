@@ -3,6 +3,7 @@ mod discovery;
 mod exec;
 mod parse;
 mod remote;
+mod write;
 
 pub use discovery::{ServerScan, StoreSuggestion};
 

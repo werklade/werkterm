@@ -1,3 +1,5 @@
+pub(super) use super::write::RemoteWrite;
+
 use super::{
     ServerConfig, StoreLayout, error,
     exec::{ExecOutput, MAX_BYTES, PasswordSource},
