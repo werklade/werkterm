@@ -41,12 +41,12 @@ function StoreProposal({ suggestion, detecting, onApply, onDiscard }: {
   return <div className={suggestion ? `cert-section cert-notice ${notice}` : undefined}>
     <div role="status" aria-live="polite" className={detecting ? "cert-hint cert-muted" : undefined}>{summary}</div>
     {suggestion && <>
-      <div>
+      <div className="cert-store-proposal">
         {detected && <>
           <p>{t("server.detect.certPath", { path: detected })}</p>
           <p>{suggestion.keyFolder ? t("server.detect.keyPath", { path: suggestion.keyFolder })
             : t(suggestion.layout === "flat" ? "server.detect.sharedKeys" : "server.detect.noKeys")}</p>
-          <p>{suggestion.csrFolder ? t("server.detect.csrPath", { path: suggestion.csrFolder }) : t("server.detect.noCsr")}</p>
+          {layout === "nested" && <p>{suggestion.csrFolder ? t("server.detect.csrPath", { path: suggestion.csrFolder }) : t("server.detect.noCsr")}</p>}
         </>}
         {sudoProblem && <p>{sudoStatusText(suggestion.sudoStatus)}</p>}
         {suggestion.warnings.filter(code => code !== "SERVER_CERTS_DUMP_UNAVAILABLE").map(code => <p key={code}>{serverErrorText(code)}</p>)}

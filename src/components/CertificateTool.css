@@ -120,6 +120,8 @@
 .cert-export-dialog h2 { margin-top: 0; }
 
 .cert-notice { margin: 0; padding: 8px 10px; border: 1px solid var(--border-strong); border-left-width: 4px; border-radius: var(--radius); color: var(--fg-primary); overflow-wrap: anywhere; }
+.cert-store-proposal p { margin: 0; }
+.cert-store-proposal p + p { margin-top: 4px; }
 .cert-notice-info { border-left-color: var(--border-strong); background: var(--bg-input); }
 .cert-notice-warn { border-color: var(--warning); background: var(--warning-bg); }
 .cert-notice-bad { border-color: var(--danger); background: var(--error-bg); }

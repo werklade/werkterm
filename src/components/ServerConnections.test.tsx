@@ -406,6 +406,7 @@ it("renders a flat proposal and preserves the draft when discarded", async () =>
   await flush();
   const panel = proposal(editor());
   expect(JSON.stringify(panel)).toContain(t("server.detect.flat"));
+  expect(JSON.stringify(panel)).not.toContain(t("server.detect.noCsr"));
   expect(JSON.stringify(panel)).toContain(t("server.detect.sharedKeys"));
   click(button(panel, t("server.detect.discard")));
   expect(storeSelect(editor()).props.value).toBe("nested");
