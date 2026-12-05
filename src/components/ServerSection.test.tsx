@@ -188,6 +188,23 @@ it("filters vhosts by alias and problem state", () => {
   expect(renderSection("alias.example.test", true)).toContain("No matching virtual hosts");
 });
 
+describe("problem fields", () => {
+  const marked = (vhost: ScannedVhost) => {
+    setLanguage("en");
+    const html = renderSection("", false, { ...scan, vhosts: [vhost] });
+    return [...html.matchAll(/<div class="cert-field cert-field-bad"><dt>([^<]*)<\/dt>/g)].map(match => match[1]);
+  };
+  it.each<[string, ScannedVhost, string[]]>([
+    ["nothing on a healthy vhost", host("a", 90), []],
+    ["name coverage", host("b", 90, { sanCoversName: false }), [en["server.nameCoverage"]]],
+    ["the chain", host("c", 90, { chain: { status: "invalid" } }), [en["server.chain"]]],
+    ["the key", host("d", 90, { key: { status: "mismatch" }, keys: [{ status: "mismatch" }] }), [en["server.key"]]],
+    ["nothing for an unreadable key", host("e", 90, { key: { status: "notReadable", sudoNeeded: true }, keys: [] }), []],
+  ])("marks %s", (_label, vhost, expected) => {
+    expect(marked(vhost)).toEqual(expected);
+  });
+});
+
 describe("expiry and problem badges", () => {
   const badges = (vhost: ScannedVhost) => {
     const html = renderSection("", false, { ...scan, vhosts: [vhost] });

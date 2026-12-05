@@ -4,7 +4,7 @@ import { formatDate, formatDateTime } from "../lib/certs";
 import type { NpmPromptChannel } from "../lib/npm";
 import {
   SERVER_SORT_MODES, defaultServerSort, expiryStateText, filterServerVhosts, hiddenNonTlsCount, serverDisconnect, serverErrorText,
-  serverScan, sortServerVhosts, sudoStatusText, uncoveredNames, vhostAliases, vhostExpiry, vhostHasProblem, vhostName,
+  serverScan, sortServerVhosts, sudoStatusText, uncoveredNames, vhostAliases, vhostChainProblem, vhostExpiry, vhostHasProblem, vhostKeyProblem, vhostName,
   type ChainStatus, type KeyStatus, type ScannedVhost, type SchemeMonth, type ServerConnection, type ServerScan, type ServerSortMode,
 } from "../lib/servers";
 import { Badge } from "./CertificateCard";
@@ -22,6 +22,8 @@ function ScanWarnings({ warnings }: { warnings: string[] }) {
     <ul>{[...new Set(warnings)].map(code => <li key={code}>{serverErrorText(code)}</li>)}</ul>
   </div>;
 }
+
+const fieldClass = (problem: boolean) => problem ? "cert-field cert-field-bad" : "cert-field";
 
 function VhostCard({ vhost }: { vhost: ScannedVhost }) {
   const t = useT();
@@ -48,11 +50,11 @@ function VhostCard({ vhost }: { vhost: ScannedVhost }) {
       <dl className="cert-fields npm-fields">
         <div className="cert-field"><dt>{t("tunnel.field.port")}</dt><dd>{vhost.port}</dd></div>
         <div className="cert-field"><dt>{t("server.configFile")}</dt><dd><code>{vhost.file}:{vhost.line}</code></dd></div>
-        <div className="cert-field"><dt>{t("server.chain")}</dt><dd>{chainText(vhost.chain)}</dd></div>
-        <div className="cert-field"><dt>{t("server.key")}</dt><dd>
+        <div className={fieldClass(vhostChainProblem(vhost))}><dt>{t("server.chain")}</dt><dd>{chainText(vhost.chain)}</dd></div>
+        <div className={fieldClass(vhostKeyProblem(vhost))}><dt>{t("server.key")}</dt><dd>
           {vhost.keys.length > 1 ? <ul className="cert-sans">{vhost.keys.map((key, index) => <li key={index}>{keyText(key)}</li>)}</ul> : keyText(vhost.key)}
         </dd></div>
-        <div className="cert-field"><dt>{t("server.nameCoverage")}</dt><dd>{vhost.sanCoversName ? t("server.names.covered")
+        <div className={fieldClass(!vhost.sanCoversName)}><dt>{t("server.nameCoverage")}</dt><dd>{vhost.sanCoversName ? t("server.names.covered")
           : uncovered.length > 0 ? t("server.names.notCovered", { names: uncovered.join(", ") }) : t("server.names.uncovered")}</dd></div>
       </dl>
       {vhost.certificates.map((cert, index) => {

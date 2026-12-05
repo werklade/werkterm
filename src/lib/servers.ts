@@ -158,11 +158,16 @@ export const vhostAliases = (vhost: ScannedVhost) => [...new Set([...(vhost.tls.
   ...vhost.aliases, ...vhost.tls.aliases])].filter(name => name !== vhostName(vhost));
 
 /** Problems other than expiry; the expiry badge covers that separately. */
-export function vhostHasProblem(vhost: ScannedVhost): boolean {
+export function vhostKeyProblem(vhost: ScannedVhost): boolean {
   const badKey = ({ status }: KeyStatus) => status === "mismatch" || status === "invalid"
     || (status === "missing" && vhost.certificates.length > 0);
-  return badKey(vhost.key) || vhost.keys.some(badKey) || vhost.chain.status === "missing" || vhost.chain.status === "invalid"
-    || !vhost.sanCoversName || vhost.certificateError !== null;
+  return badKey(vhost.key) || vhost.keys.some(badKey);
+}
+
+export const vhostChainProblem = (vhost: ScannedVhost) => vhost.chain.status === "missing" || vhost.chain.status === "invalid";
+
+export function vhostHasProblem(vhost: ScannedVhost): boolean {
+  return vhostKeyProblem(vhost) || vhostChainProblem(vhost) || !vhost.sanCoversName || vhost.certificateError !== null;
 }
 
 /** Expiry of the vhost's certificates; null when there is nothing to judge. */
