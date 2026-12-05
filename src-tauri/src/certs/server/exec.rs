@@ -8,13 +8,13 @@ pub(super) const MAX_BYTES: usize = 1024 * 1024;
 const MAX_STDERR: usize = 64 * 1024;
 const MAX_NEGOTIATION: usize = 8 * 1024;
 pub(super) const SUDO_PROMPT: &str = "[werkterm-sudo-prompt]";
-pub(super) const SUDO_READY: &str = "[werkterm-sudo-ready]";
+pub(crate) const SUDO_READY: &str = "[werkterm-sudo-ready]";
 
 type Password = Result<Option<Zeroizing<String>>, String>;
-pub(super) type PasswordSource<'a> =
+pub(crate) type PasswordSource<'a> =
     dyn Fn() -> Pin<Box<dyn Future<Output = Password> + Send + 'a>> + Sync + 'a;
 
-pub(super) fn sudo_command(action: &str) -> String {
+pub(crate) fn sudo_command(action: &str) -> String {
     let script = format!("printf '%s\\n' '{}' >&2; {action}", SUDO_READY);
     format!(
         "LC_ALL=C command -p sudo -k -S -p {} sh -c {}",
@@ -24,13 +24,13 @@ pub(super) fn sudo_command(action: &str) -> String {
 }
 
 #[derive(Default)]
-pub(super) struct ExecOutput {
+pub(crate) struct ExecOutput {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub exit: Option<u32>,
 }
 
-pub(super) trait ExecChannel {
+pub(crate) trait ExecChannel {
     async fn start(&mut self, command: &str) -> Result<(), String>;
     async fn write(&mut self, stdin: &[u8]) -> Result<(), String>;
     async fn eof(&mut self) -> Result<(), String>;
@@ -39,7 +39,7 @@ pub(super) trait ExecChannel {
 }
 
 // The guard also closes the channel when a scan is cancelled during setup or exec.
-pub(super) struct SessionChannel(Option<Channel<Msg>>);
+pub(crate) struct SessionChannel(Option<Channel<Msg>>);
 
 impl SessionChannel {
     pub fn new(channel: Channel<Msg>) -> Self {
@@ -101,7 +101,7 @@ impl ExecChannel for SessionChannel {
     }
 }
 
-pub(super) async fn negotiate_sudo(
+pub(crate) async fn negotiate_sudo(
     channel: &mut impl ExecChannel,
     command: &str,
     get_password: &PasswordSource<'_>,

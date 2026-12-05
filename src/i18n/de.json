@@ -1123,6 +1123,7 @@
   "error.SUDO_PASSWORD": "sudo verlangt ein Passwort",
   "error.SUDO_NO_SFTP": "sftp-server nicht gefunden",
   "error.SUDO_FAILED": "sudo-SFTP konnte nicht gestartet werden (Passwort oder Serverkonfiguration prüfen)",
+  "error.SUDO_WRONG_PASSWORD": "Falsches sudo-Passwort; nicht erneut gesendet",
   "error.EXISTS": "{name} existiert bereits",
   "error.MOVE_INTO_ITSELF": "Ein Ordner kann nicht in sich selbst verschoben werden",
   "error.MOVE_SAME_FOLDER": "Die Einträge liegen schon in diesem Ordner",

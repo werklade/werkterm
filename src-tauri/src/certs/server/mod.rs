@@ -14,7 +14,11 @@ use crate::{
     sessions::sessions_list,
     ui_error::{code_of, ui_err},
 };
-use discovery::SudoStatus;
+pub(crate) use discovery::SudoStatus;
+pub(crate) use exec::{
+    ExecChannel, ExecOutput, PasswordSource, SUDO_READY, SessionChannel, negotiate_sudo,
+    sudo_command,
+};
 use remote::{Sftp, SshRemote};
 use rsa::sha2::{Digest, Sha256};
 use serde::{Deserialize, Serialize};

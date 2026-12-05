@@ -16,6 +16,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - "Beim Start nach Updates suchen" (Settings > Updates) is on by default: new installations and settings files without this setting check https://pkg.werklade.de once at startup; no data is transmitted and a found update is only marked in the Help menu. A setting already saved as off stays off (issue #69).
 
+### Fixed
+
+- SSH browser sudo mode: the sudo password is written only after sudo actually asks for it, and at most once. Before, it was sent unconditionally, so with a `NOPASSWD` rule it reached `sftp-server` and broke the connection. A wrong password is reported as such ("Wrong sudo password; not sent again") instead of a generic error, and without a password sudo is started so that it never prompts (issue #70).
+
 ## [1.7.0] – 2026-12-04
 
 ### Added
