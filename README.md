@@ -7,6 +7,8 @@ Werkterm is a desktop application built with Tauri 2, Rust and React. It provide
 > [!NOTE]
 > The current stable release is listed on the [GitHub releases page](https://github.com/werklade/werkterm/releases). Feedback goes to [Issues](https://github.com/werklade/werkterm/issues).
 
+User manual and quick guide: [docs/manual](docs/manual/en/README.md) ([quick start](docs/manual/en/quick-start.md)).
+
 ## Contents
 
 - [Independence and trademarks](#independence-and-trademarks)

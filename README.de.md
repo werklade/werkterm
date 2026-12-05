@@ -7,6 +7,8 @@ Werkterm ist eine Desktop-Anwendung mit Tauri 2, Rust und React. Sie bietet loka
 > [!NOTE]
 > Die aktuelle stabile Version steht auf der [GitHub-Releases-Seite](https://github.com/werklade/werkterm/releases). Rückmeldungen gehen an [Issues](https://github.com/werklade/werkterm/issues).
 
+Handbuch und Schnellstart: [docs/manual](docs/manual/de/README.md) ([Schnellstart](docs/manual/de/quick-start.md)).
+
 ## Inhalt
 
 - [Unabhängigkeit und Marken](#unabhängigkeit-und-marken)

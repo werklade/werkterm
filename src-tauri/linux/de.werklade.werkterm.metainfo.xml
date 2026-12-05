@@ -2,7 +2,7 @@
 <!--
   AppStream metadata for the .deb (installed to /usr/share/metainfo/).
   On a version change add a new <release> at the top of <releases> (scripts/metainfo.test.mjs checks it).
-  Screenshots live in docs/appstream/ and are served from pkg.werklade.de (npm run publish-appstream). The URLs point to the GitHub repository, which goes public with 1.0.0.
+  Screenshots live in docs/appstream/ and are served from pkg.werklade.de (npm run publish-appstream). The URLs point to the public GitHub repository; the help URL is the user manual in docs/manual/ on main.
 -->
 <component type="desktop-application">
   <id>de.werklade.werkterm</id>
@@ -42,6 +42,7 @@
   </description>
 
   <url type="homepage">https://github.com/werklade/werkterm</url>
+  <url type="help">https://github.com/werklade/werkterm/blob/main/docs/manual/README.md</url>
   <url type="bugtracker">https://github.com/werklade/werkterm/issues</url>
   <url type="vcs-browser">https://github.com/werklade/werkterm</url>
 
