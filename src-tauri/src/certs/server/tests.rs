@@ -197,7 +197,10 @@ async fn exec_timeout_closes() {
 struct FakeRemote {
     files: HashMap<String, (Vec<u8>, bool)>,
     reads: Vec<(String, bool)>,
+    file_reads: Vec<String>,
     commands: Vec<String>,
+    openssl_path: Option<String>,
+    login_uid: Option<u32>,
     entries: Vec<String>,
     links: HashMap<String, (Result<String, ReadError>, bool)>,
     dump: String,
@@ -218,7 +221,16 @@ struct FakeRemote {
 impl Remote for FakeRemote {
     async fn exec(&mut self, command: &str) -> Result<ExecOutput, String> {
         self.commands.push(command.into());
-        let (exit, stdout) = if self.apache_missing {
+        let uid = self.login_uid.map(|uid| format!("{uid}\n"));
+        let (exit, stdout) = if command == "id -u" {
+            uid.as_deref().map_or((1, ""), |uid| (0, uid))
+        } else if command == "command -v openssl" {
+            self.openssl_path
+                .as_deref()
+                .map_or((127, ""), |path| (0, path))
+        } else if command.ends_with("/openssl version") {
+            (0, "OpenSSL 3.5.0\nextra line")
+        } else if self.apache_missing {
             (127, "")
         } else if self.protected_dump {
             (1, "")
@@ -268,6 +280,7 @@ impl Remote for FakeRemote {
         max_bytes: usize,
         elevated: bool,
     ) -> Result<Vec<u8>, ReadError> {
+        self.file_reads.push(path.into());
         self.reads.push((path.into(), elevated));
         assert!(!path.contains("${"));
         let (bytes, protected) = self.files.get(path).ok_or(ReadError::NotFound)?;
@@ -2478,4 +2491,640 @@ async fn exclusive_creates_check_ancestors_in_order() {
             ]
         );
     }
+}
+
+fn renewal_fixture(certificate_path: &str, key_path: &str) -> (FakeRemote, Value) {
+    let host = "renewal.example.test";
+    let key = KeyPair::generate().unwrap();
+    let mut params = CertificateParams::new(vec![
+        host.to_ascii_uppercase(),
+        format!("www.{host}"),
+        "192.0.2.3".into(),
+        "-invalid.example.test".into(),
+    ])
+    .unwrap();
+    params.distinguished_name.push(DnType::CommonName, host);
+    params
+        .distinguished_name
+        .push(DnType::OrganizationName, "Example Test");
+    let pem = params.self_signed(&key).unwrap().pem();
+    let fingerprint = crate::certs::view::view_bytes(pem.as_bytes(), None, NOW)
+        .unwrap()
+        .certificates
+        .remove(0)
+        .sha256;
+    let mut remote = FakeRemote {
+        dump: format!("VirtualHost configuration:\n192.0.2.1:443 {host} (/renewal.conf:1)\n"),
+        openssl_path: Some("/usr/bin/openssl\n".into()),
+        ..FakeRemote::default()
+    };
+    remote
+        .tree
+        .insert(FOLDER.into(), FakeNode::new(FileKind::Dir, 0o755, b""));
+    remote.file(certificate_path.to_owned(), pem, false);
+    remote.file("/renewal.conf", format!(
+        "<VirtualHost *:443>\nServerName {host}\nSSLCertificateFile \"{certificate_path}\"\nSSLCertificateKeyFile \"{key_path}\"\nSSLCACertificateFile /chain.pem\n</VirtualHost>\n"
+    ), false);
+    let target = json!({ "certificatePath": certificate_path, "fingerprintSha256": fingerprint });
+    (remote, target)
+}
+
+async fn renewal_plan(
+    remote: &mut FakeRemote,
+    config: &ServerConfig,
+    target: Value,
+) -> Result<Value, String> {
+    renewal_plan_with_period(remote, config, target, None).await
+}
+
+async fn renewal_plan_with_period(
+    remote: &mut FakeRemote,
+    config: &ServerConfig,
+    target: Value,
+    period: Option<Value>,
+) -> Result<Value, String> {
+    let target = serde_json::from_value(target).unwrap();
+    let mut status = if config.sudo {
+        SudoStatus::NotNeeded
+    } else {
+        SudoStatus::Off
+    };
+    let result = renewal::plan(
+        remote,
+        config,
+        target,
+        period.map(|period| serde_json::from_value(period).unwrap()),
+        time::PrimitiveDateTime::new(
+            time::Date::from_calendar_date(2027, time::Month::December, 5).unwrap(),
+            time::Time::MIDNIGHT,
+        )
+        .assume_utc(),
+        &|| Box::pin(async { Ok(None) }),
+        &mut status,
+    )
+    .await;
+    assert!(remote.write_calls.is_empty());
+    assert!(!remote.file_reads.iter().any(|path| path.ends_with(".key")));
+    result.map(|plan| serde_json::to_value(plan).unwrap())
+}
+
+#[tokio::test]
+async fn renewal_plans_flat_names_and_checks_fingerprint_and_openssl() {
+    let previous = "/certs/renewal.example.test-2027.08-2027.11";
+    let leaf = format!("{previous}/leaf.crt");
+    let key = format!("{previous}/previous.key");
+    let (mut remote, mut target) = renewal_fixture(&leaf, &key);
+    remote
+        .tree
+        .insert(previous.into(), FakeNode::new(FileKind::Dir, 0o7750, b""));
+    remote
+        .tree
+        .insert(key.clone(), FakeNode::new(FileKind::File, 0o644, b""));
+    remote.tree.insert(
+        format!("{previous}/previous.csr"),
+        FakeNode::new(FileKind::File, 0o7640, b""),
+    );
+    let folder = "/certs/renewal.example.test-2027.12-2028.03";
+    let plan = renewal_plan(&mut remote, &config(), target.clone())
+        .await
+        .unwrap();
+    assert_eq!(plan["layout"], "flat");
+    assert_eq!(
+        plan["previousPeriod"],
+        "renewal.example.test-2027.08-2027.11"
+    );
+    assert_eq!(
+        plan["period"],
+        json!({ "name": "2027.12-2028.03", "from":[2027,12], "to":[2028,3], "order": "yearFirst" })
+    );
+    assert_eq!(plan["certFolder"], folder);
+    assert_eq!(plan["keyPath"], format!("{folder}/previous.key"));
+    assert_eq!(plan["csrPath"], format!("{folder}/previous.csr"));
+    assert_eq!(
+        plan["previousFiles"],
+        json!({"certificate": leaf, "key": key, "chain": "/chain.pem"})
+    );
+    assert_eq!(plan["names"], json!(["renewal.example.test"]));
+    assert_eq!(plan["orderOptions"], json!(["www.renewal.example.test"]));
+    assert_eq!(
+        plan["droppedNames"],
+        json!(["192.0.2.3", "-invalid.example.test"])
+    );
+    assert_eq!(
+        plan["warnings"],
+        json!(["SERVER_CERTS_RENEWAL_NAMES_DROPPED"])
+    );
+    assert_eq!(plan["subjectOrg"]["organization"], "Example Test");
+    assert_eq!(plan["publicKey"], "EC P-256");
+    assert_eq!(plan["suggestedKey"], json!({"kind":"ec", "curve":"P-256"}));
+    assert_eq!(
+        plan["openssl"],
+        json!({"available":true, "path":"/usr/bin/openssl", "version":"OpenSSL 3.5.0"})
+    );
+    assert_eq!(plan["create"].as_array().unwrap().len(), 3);
+    assert_eq!(plan["create"][0]["mode"], 0o750);
+    assert_eq!(plan["create"][1]["mode"], 0o600);
+    assert_eq!(plan["create"][2]["mode"], 0o640);
+
+    remote
+        .tree
+        .insert(folder.into(), FakeNode::new(FileKind::Link, 0o777, b""));
+    remote.openssl_path = Some("/opt/openssl\n".into());
+    remote.commands.clear();
+    let plan = renewal_plan(&mut remote, &config(), target.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        plan["openssl"],
+        json!({"available": false, "path": null, "version": null})
+    );
+    assert!(
+        plan["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("SERVER_CERTS_RENEWAL_PERIOD_EXISTS"))
+    );
+    assert!(
+        !remote
+            .commands
+            .iter()
+            .any(|command| command.ends_with(" version"))
+    );
+
+    target["fingerprintSha256"] = json!("wrong");
+    assert_eq!(
+        renewal_plan(&mut remote, &config(), target)
+            .await
+            .unwrap_err(),
+        "SERVER_CERTS_RENEWAL_CHANGED"
+    );
+}
+
+#[tokio::test]
+async fn renewal_nested_uses_period_order_and_reads_previous_symlink_with_sudo() {
+    let host = "renewal.example.test";
+    let old = "08.2027-11.2027";
+    let leaf = format!("/certs/{host}/{old}/leaf.crt");
+    let key = format!("/keys/{host}/{old}/keep.key");
+    let (mut remote, target) = renewal_fixture(&leaf, &key);
+    let mut config = config();
+    config.layout = StoreLayout::Nested;
+    config.key_folder = Some("/keys".into());
+    config.csr_folder = Some("/requests".into());
+    config.sudo = true;
+    remote.nopasswd = true;
+    remote.files.get_mut(&leaf).unwrap().1 = true;
+    let alias = format!("/certs/{host}/{old}");
+    remote
+        .tree
+        .insert(alias, FakeNode::new(FileKind::Link, 0o777, b""));
+    remote.tree.insert(
+        format!("/certs/{host}"),
+        FakeNode::new(FileKind::Dir, 0o755, b""),
+    );
+    remote
+        .links
+        .insert(format!("{host}/{old}"), (Ok("/certs/archive".into()), true));
+    remote.tree.insert(
+        "/certs/archive".into(),
+        FakeNode::new(FileKind::Dir, 0o755, b""),
+    );
+    remote.tree.insert(
+        format!("/keys/{host}"),
+        FakeNode::new(FileKind::Dir, 0o755, b""),
+    );
+    remote.tree.insert(
+        format!("/keys/{host}/{old}"),
+        FakeNode::new(FileKind::Dir, 0o750, b""),
+    );
+    let mut key_meta = FakeNode::new(FileKind::File, 0o640, b"");
+    key_meta.meta.uid = Some(42);
+    key_meta.meta.gid = Some(43);
+    remote.tree.insert(key, key_meta);
+    let plan = renewal_plan(&mut remote, &config, target).await.unwrap();
+    let new = "12.2027-03.2028";
+    assert_eq!(plan["layout"], "nested");
+    assert_eq!(plan["domainFolder"], format!("/certs/{host}"));
+    assert_eq!(plan["previousPeriod"], old);
+    assert_eq!(plan["period"]["order"], "monthFirst");
+    assert_eq!(plan["certFolder"], format!("/certs/{host}/{new}"));
+    assert_eq!(plan["keyPath"], format!("/keys/{host}/{new}/keep.key"));
+    assert_eq!(
+        plan["csrPath"],
+        format!("/requests/{host}/{new}/{host}.csr")
+    );
+    assert_eq!(plan["sudoStatus"], "nopasswd");
+    assert!(
+        plan["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("SERVER_CERTS_RENEWAL_PREVIOUS_UNRESOLVED"))
+    );
+    assert!(
+        remote
+            .reads
+            .contains(&(format!("/certs/{host}/{old}"), true))
+    );
+    let create = plan["create"].as_array().unwrap();
+    assert_eq!(create.len(), 5);
+    assert!(
+        create
+            .iter()
+            .all(|entry| !entry["path"].as_str().unwrap().starts_with("/certs"))
+    );
+    assert_eq!(
+        create[3],
+        json!({"kind":"file", "path": plan["keyPath"], "mode":0o600, "uid":42, "gid":43})
+    );
+}
+
+#[tokio::test]
+async fn renewal_targets_outside_store_and_hostile_segments() {
+    let leaf = "/elsewhere/renewal.example.test/leaf.crt";
+    let (mut remote, target) = renewal_fixture(leaf, "/elsewhere/keep.key");
+    let plan = renewal_plan(&mut remote, &config(), target).await.unwrap();
+    assert_eq!(plan["layout"], "none");
+    for field in [
+        "domainFolder",
+        "previousPeriod",
+        "certFolder",
+        "keyPath",
+        "csrPath",
+    ] {
+        assert!(plan[field].is_null());
+    }
+    assert_eq!(plan["create"], json!([]));
+    let nested = ServerConfig {
+        layout: StoreLayout::Nested,
+        ..config()
+    };
+    for name in [
+        "-renewal.example.test",
+        "..",
+        "renewal site.example.test",
+        "${FOLDER}",
+    ] {
+        let path = format!("/certs/{name}/2027.08-2027.11/leaf.crt");
+        let (mut remote, target) = renewal_fixture(&path, "/elsewhere/keep.key");
+        assert_eq!(
+            renewal_plan(&mut remote, &nested, target)
+                .await
+                .unwrap_err(),
+            "SERVER_CERTS_INVALID_PATH"
+        );
+        assert!(remote.reads.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn renewal_rejects_escaping_previous_aliases_and_maps_readlink_errors() {
+    let host = "renewal.example.test";
+    let old_name = format!("{host}-2027.08-2027.11");
+    let previous = format!("/certs/{old_name}");
+    let leaf = format!("{previous}/leaf.crt");
+    let key = format!("{previous}/custom.key");
+    let (mut remote, target) = renewal_fixture(&leaf, &key);
+    remote
+        .tree
+        .insert(previous, FakeNode::new(FileKind::Link, 0o777, b""));
+    remote.tree.insert(
+        "/certs/archive".into(),
+        FakeNode::new(FileKind::Dir, 0o750, b""),
+    );
+    remote.tree.insert(
+        "/certs/archive/custom.csr".into(),
+        FakeNode::new(FileKind::File, 0o640, b""),
+    );
+    remote.tree.insert(
+        "/certs/redirect".into(),
+        FakeNode::new(FileKind::Link, 0o777, b""),
+    );
+    for alias in ["archive", "./archive", "/certs/archive"] {
+        remote
+            .links
+            .insert(old_name.clone(), (Ok(alias.into()), false));
+        let plan = renewal_plan(&mut remote, &config(), target.clone())
+            .await
+            .unwrap();
+        assert!(plan["keyPath"].as_str().unwrap().ends_with("/custom.key"));
+        assert!(plan["csrPath"].as_str().unwrap().ends_with("/custom.csr"));
+    }
+    for alias in [
+        "redirect/../archive",
+        "/certs/redirect/../archive",
+        "/certs-other/archive",
+        "redirect/archive",
+        "missing",
+    ] {
+        remote
+            .links
+            .insert(old_name.clone(), (Ok(alias.into()), false));
+        let plan = renewal_plan(&mut remote, &config(), target.clone())
+            .await
+            .unwrap();
+        assert!(
+            plan["warnings"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("SERVER_CERTS_RENEWAL_PREVIOUS_UNRESOLVED"))
+        );
+        assert!(
+            plan["keyPath"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("/{host}.key"))
+        );
+        assert!(
+            plan["csrPath"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("/{host}.csr"))
+        );
+        assert_eq!(plan["create"][0]["mode"], 0o700);
+        assert_eq!(plan["create"][2]["mode"], 0o644);
+    }
+    for error in [ReadError::Denied, ReadError::Other, ReadError::Limit] {
+        remote.links.insert(old_name.clone(), (Err(error), false));
+        assert_eq!(
+            renewal_plan(&mut remote, &config(), target.clone())
+                .await
+                .unwrap_err(),
+            error.code()
+        );
+    }
+}
+
+#[tokio::test]
+async fn renewal_checks_target_parents_and_detects_non_directory_periods() {
+    let old = "/certs/renewal.example.test-2027.08-2027.11";
+    let folder = "/certs/renewal.example.test-2027.12-2028.03";
+    let (mut remote, target) =
+        renewal_fixture(&format!("{old}/leaf.crt"), &format!("{old}/old.key"));
+    remote.login_uid = Some(1000);
+    remote
+        .tree
+        .insert(folder.into(), FakeNode::new(FileKind::Dir, 0o755, b""));
+    for (kind, mode, owner, safe) in [
+        (FileKind::Dir, 0o755, 1000, true),
+        (FileKind::Dir, 0o755, 1001, false),
+        (FileKind::Dir, 0o775, 0, false),
+        (FileKind::Link, 0o755, 0, false),
+    ] {
+        let mut node = FakeNode::new(kind, mode, b"");
+        node.meta.uid = Some(owner);
+        remote.tree.insert(FOLDER.into(), node);
+        remote.reads.clear();
+        let plan = renewal_plan(&mut remote, &config(), target.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            plan["warnings"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("SERVER_CERTS_WRITE_UNSAFE_PATH")),
+            !safe,
+        );
+        assert_eq!(
+            remote.reads.iter().filter(|(path, _)| path == "/").count(),
+            3
+        );
+    }
+    for kind in [FileKind::Link, FileKind::File, FileKind::Other] {
+        remote
+            .tree
+            .insert(folder.into(), FakeNode::new(kind, 0o755, b""));
+        let plan = renewal_plan(&mut remote, &config(), target.clone())
+            .await
+            .unwrap();
+        assert!(
+            plan["warnings"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("SERVER_CERTS_RENEWAL_PERIOD_EXISTS"))
+        );
+    }
+    remote.tree.remove(folder);
+    remote
+        .tree
+        .insert(FOLDER.into(), FakeNode::new(FileKind::Dir, 0o755, b""));
+    remote
+        .tree
+        .insert(old.into(), FakeNode::new(FileKind::Dir, 0o775, b""));
+    let plan = renewal_plan(&mut remote, &config(), target).await.unwrap();
+    assert!(
+        !plan["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("SERVER_CERTS_WRITE_UNSAFE_PATH"))
+    );
+}
+
+#[tokio::test]
+async fn renewal_skips_apache_variables_and_falls_back_for_names_with_spaces() {
+    let host = "renewal.example.test";
+    let previous = format!("/certs/{host}-2027.08-2027.11");
+    let leaf = format!("{previous}/leaf.crt");
+    for key in [
+        "${KEY_DIR}/old.key".into(),
+        format!("{previous}/old key.key"),
+    ] {
+        let (mut remote, target) = renewal_fixture(&leaf, &key);
+        let (apache, _) = remote.files.get_mut("/renewal.conf").unwrap();
+        let config_text = String::from_utf8(std::mem::take(apache)).unwrap();
+        *apache = config_text
+            .replace("/chain.pem", "${CHAIN_DIR}/chain.pem")
+            .into_bytes();
+        for (path, kind) in [
+            (previous.clone(), FileKind::Dir),
+            (format!("{previous}/old key.key"), FileKind::File),
+            (format!("{previous}/old request.csr"), FileKind::File),
+        ] {
+            remote.tree.insert(path, FakeNode::new(kind, 0o1777, b""));
+        }
+        let plan = renewal_plan(&mut remote, &config(), target).await.unwrap();
+        assert_eq!(plan["layout"], "flat");
+        assert!(
+            plan["keyPath"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("/{host}.key"))
+        );
+        assert!(
+            plan["csrPath"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("/{host}.csr"))
+        );
+        assert_eq!(plan["previousFiles"]["key"].is_null(), key.contains("${"));
+        assert!(plan["previousFiles"]["chain"].is_null());
+        assert!(
+            plan["warnings"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("SERVER_CERTS_RENEWAL_PREVIOUS_UNRESOLVED"))
+        );
+        assert_eq!(plan["create"][0]["mode"], 0o755);
+    }
+
+    for leaf in [
+        format!("{previous}/leaf certificate.crt"),
+        format!("/cert store/{host}-2027.08-2027.11/leaf.crt"),
+        format!("{previous}/extra folder/leaf.crt"),
+    ] {
+        let (mut remote, target) = renewal_fixture(&leaf, "/elsewhere/keep.key");
+        let mut config = config();
+        if leaf.starts_with("/cert store/") {
+            config.scheme_folder = Some("/cert store".into());
+        }
+        let plan = renewal_plan(&mut remote, &config, target).await.unwrap();
+        assert_eq!(plan["layout"], "none");
+        assert_eq!(plan["create"], json!([]));
+    }
+}
+
+#[tokio::test]
+async fn renewal_uses_deterministic_previous_file_names() {
+    let host = "renewal.example.test";
+    let previous = format!("/certs/{host}-2027.08-2027.11");
+    let (mut remote, target) =
+        renewal_fixture(&format!("{previous}/leaf.crt"), "/elsewhere/key.key");
+    remote
+        .tree
+        .insert(previous.clone(), FakeNode::new(FileKind::Dir, 0o755, b""));
+    for stem in ["z", "a", host] {
+        for ext in ["csr", "key"] {
+            remote.tree.insert(
+                format!("{previous}/{stem}.{ext}"),
+                FakeNode::new(FileKind::File, 0o777, b""),
+            );
+        }
+    }
+    for stem in [host, "a"] {
+        let plan = renewal_plan(&mut remote, &config(), target.clone())
+            .await
+            .unwrap();
+        for (field, ext) in [("csrPath", "csr"), ("keyPath", "key")] {
+            assert!(
+                plan[field]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!("/{stem}.{ext}"))
+            );
+            remote.tree.remove(&format!("{previous}/{stem}.{ext}"));
+        }
+        assert_eq!(plan["create"][1]["mode"], 0o600);
+        assert_eq!(plan["create"][2]["mode"], 0o644);
+    }
+}
+
+#[tokio::test]
+async fn renewal_uses_supplied_period_and_detects_conflict_only_in_key_tree() {
+    let host = "renewal.example.test";
+    let old = "2027.08-2027.11";
+    let leaf = format!("/certs/{host}/{old}/leaf.crt");
+    let key = format!("/keys/{host}/{old}/old.key");
+    let (mut remote, target) = renewal_fixture(&leaf, &key);
+    let config = ServerConfig {
+        layout: StoreLayout::Nested,
+        key_folder: Some("/keys".into()),
+        csr_folder: Some("/requests".into()),
+        ..config()
+    };
+    for root in ["/certs", "/keys", "/requests"] {
+        for path in [
+            root.to_owned(),
+            format!("{root}/{host}"),
+            format!("{root}/{host}/{old}"),
+        ] {
+            remote
+                .tree
+                .insert(path, FakeNode::new(FileKind::Dir, 0o755, b""));
+        }
+    }
+    let period = json!({"from":[2028,2], "to":[2028,4]});
+    let key_period = format!("/keys/{host}/2028.02-2028.04");
+    for (conflict, missing) in [
+        (false, None),
+        (true, None),
+        (true, Some("/keys")),
+        (true, Some("/requests")),
+    ] {
+        if conflict {
+            remote
+                .tree
+                .insert(key_period.clone(), FakeNode::new(FileKind::Dir, 0o700, b""));
+        }
+        if let Some(root) = missing {
+            remote.tree.remove(&format!("{root}/{host}/{old}"));
+        }
+        let plan =
+            renewal_plan_with_period(&mut remote, &config, target.clone(), Some(period.clone()))
+                .await
+                .unwrap();
+        assert_eq!(
+            plan["period"],
+            json!({"from":[2028,2], "to":[2028,4], "name":"2028.02-2028.04", "order":"yearFirst"})
+        );
+        assert_eq!(
+            plan["warnings"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("SERVER_CERTS_RENEWAL_PERIOD_EXISTS")),
+            conflict
+        );
+        assert_eq!(
+            plan["warnings"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("SERVER_CERTS_RENEWAL_PREVIOUS_UNRESOLVED")),
+            missing.is_some()
+        );
+        assert_eq!(plan["keyPath"], format!("{key_period}/old.key"));
+        if let Some(root) = missing {
+            remote.tree.insert(
+                format!("{root}/{host}/{old}"),
+                FakeNode::new(FileKind::Dir, 0o755, b""),
+            );
+        }
+    }
+
+    let invalid = json!({"from":[2028,4], "to":[2028,2]});
+    assert_eq!(
+        renewal_plan_with_period(&mut remote, &config, target, Some(invalid))
+            .await
+            .unwrap_err(),
+        "SERVER_CERTS_RENEWAL_INVALID_PERIOD"
+    );
+}
+
+#[tokio::test]
+async fn renewal_moves_only_the_primary_www_name_and_warns_for_ed25519() {
+    let leaf = "/elsewhere/leaf.crt";
+    let (mut remote, mut target) = renewal_fixture(leaf, "/elsewhere/keep.key");
+    let key = KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let mut params = CertificateParams::new(
+        ["a.test", "www.a.test", "b.test", "www.b.test"]
+            .map(str::to_owned)
+            .to_vec(),
+    )
+    .unwrap();
+    params.distinguished_name.push(DnType::CommonName, "a.test");
+    let pem = params.self_signed(&key).unwrap().pem();
+    target["fingerprintSha256"] = json!(
+        crate::certs::view::view_bytes(pem.as_bytes(), None, NOW)
+            .unwrap()
+            .certificates
+            .remove(0)
+            .sha256
+    );
+    remote.file(leaf, pem, false);
+
+    let plan = renewal_plan(&mut remote, &config(), target).await.unwrap();
+    assert_eq!(plan["names"], json!(["a.test", "b.test", "www.b.test"]));
+    assert_eq!(plan["orderOptions"], json!(["www.a.test"]));
+    assert_eq!(plan["suggestedKey"], json!({"kind":"rsa", "bits":3072}));
+    assert_eq!(
+        plan["warnings"],
+        json!(["SERVER_CERTS_RENEWAL_KEY_TYPE_CHANGED"])
+    );
 }

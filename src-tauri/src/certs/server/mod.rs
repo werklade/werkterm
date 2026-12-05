@@ -3,6 +3,7 @@ mod discovery;
 mod exec;
 pub(super) mod parse;
 mod remote;
+mod renewal;
 mod write;
 
 pub use discovery::{ServerScan, StoreSuggestion};
@@ -366,6 +367,36 @@ pub async fn server_certs_scan(
                 remote,
                 config,
                 now_unix(),
+                password,
+                status,
+            ))
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn server_certs_renewal_plan(
+    state: State<'_, ServerCertsManager>,
+    window: WebviewWindow,
+    on_prompt: Channel<SshPrompt>,
+    server: ServerConfig,
+    target: renewal::RenewalTarget,
+    period: Option<renewal::RenewalMonths>,
+) -> Result<renewal::RenewalPlan, String> {
+    with_server_connection(
+        state,
+        window,
+        on_prompt,
+        server,
+        None,
+        move |remote, config, password, status| {
+            Box::pin(renewal::plan(
+                remote,
+                config,
+                target,
+                period,
+                time::OffsetDateTime::now_utc(),
                 password,
                 status,
             ))

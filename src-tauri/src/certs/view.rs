@@ -399,7 +399,7 @@ fn subject_org(name: &x509_parser::x509::X509Name) -> SubjectOrg {
     }
 }
 
-fn format_sans<'a>(names: &'a [GeneralName<'a>]) -> impl Iterator<Item = String> + 'a {
+pub(super) fn format_sans<'a>(names: &'a [GeneralName<'a>]) -> impl Iterator<Item = String> + 'a {
     names.iter().filter_map(|name| match name {
         GeneralName::DNSName(name) => Some(format!("DNS:{}", escape_ui(name))),
         GeneralName::IPAddress(bytes) => san_ip(bytes).map(|ip| format!("IP:{ip}")),

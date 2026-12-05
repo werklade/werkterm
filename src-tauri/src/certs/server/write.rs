@@ -107,11 +107,35 @@ pub(super) fn validate_inspect_path(path: &str) -> Result<(), ReadError> {
     validate_write_path(path)
 }
 
+// Root is accepted by check_parents independently of the SSH login UID.
+pub(super) async fn write_login_uid(remote: &mut impl Remote) -> Option<u32> {
+    remote.exec("id -u").await.ok().and_then(|output| {
+        if output.exit != Some(0) {
+            return None;
+        }
+        std::str::from_utf8(&output.stdout)
+            .ok()?
+            .trim()
+            .parse::<u32>()
+            .ok()
+    })
+}
+
 pub(super) async fn check_parents(
     remote: &mut impl RemoteWrite,
     path: &str,
     elevated: bool,
     allowed_uids: &[u32],
+) -> Result<(), WriteError> {
+    check_parents_with_planned(remote, path, elevated, allowed_uids, &[]).await
+}
+
+pub(super) async fn check_parents_with_planned(
+    remote: &mut impl RemoteWrite,
+    path: &str,
+    elevated: bool,
+    allowed_uids: &[u32],
+    planned_dirs: &[(&str, FileMeta)],
 ) -> Result<(), WriteError> {
     validate_write_path(path)?;
     let ancestors = std::iter::once("/").chain(
@@ -120,7 +144,13 @@ pub(super) async fn check_parents(
             .map(|(index, _)| &path[..index]),
     );
     for ancestor in ancestors {
-        let meta = remote.lstat(ancestor, elevated).await?;
+        let meta = match remote.lstat(ancestor, elevated).await {
+            Err(ReadError::NotFound) => planned_dirs
+                .iter()
+                .find_map(|(path, meta)| (*path == ancestor).then_some(*meta))
+                .ok_or(ReadError::NotFound)?,
+            result => result?,
+        };
         if meta.kind != FileKind::Dir
             || (meta.mode & 0o022 != 0 && meta.mode & 0o1000 == 0)
             || !meta

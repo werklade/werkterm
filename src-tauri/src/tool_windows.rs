@@ -269,6 +269,7 @@ fn allows_command(label: &str, command: &str) -> bool {
                 | "npm_assign_certificate"
                 | "npm_disconnect_all"
                 | "server_certs_scan"
+                | "server_certs_renewal_plan"
                 | "server_certs_detect_store"
                 | "server_certs_cancel_detect"
                 | "server_certs_disconnect"

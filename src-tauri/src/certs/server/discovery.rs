@@ -43,7 +43,7 @@ pub(super) enum ReadError {
 }
 
 impl ReadError {
-    fn code(self) -> &'static str {
+    pub(super) fn code(self) -> &'static str {
         match self {
             Self::NotFound => "SERVER_CERTS_FILE_MISSING",
             Self::Denied => "SERVER_CERTS_FILE_DENIED",
@@ -266,8 +266,8 @@ impl PartStatus {
     }
 }
 
-struct Discovery<'a, R> {
-    remote: &'a mut R,
+pub(super) struct Discovery<'a, R> {
+    pub(super) remote: &'a mut R,
     sudo_status: &'a mut SudoStatus,
     get_password: &'a PasswordSource<'a>,
     sftp_failed: bool,
@@ -279,13 +279,17 @@ struct Discovery<'a, R> {
 }
 
 impl<R: Remote> Discovery<'_, R> {
+    pub(super) fn sudo_status(&self) -> SudoStatus {
+        *self.sudo_status
+    }
+
     fn record_sudo(&mut self, status: SudoStatus) {
         if *self.sudo_status == SudoStatus::NotNeeded || status.blocks_elevation() {
             *self.sudo_status = status;
         }
     }
 
-    async fn elevated(&mut self) -> bool {
+    pub(super) async fn elevated(&mut self) -> bool {
         if self.sudo_status.blocks_elevation() || self.sftp_failed {
             return false;
         }
@@ -315,7 +319,7 @@ impl<R: Remote> Discovery<'_, R> {
         Ok(bytes)
     }
 
-    async fn file(&mut self, path: &str) -> Result<Zeroizing<Vec<u8>>, ReadError> {
+    pub(super) async fn file(&mut self, path: &str) -> Result<Zeroizing<Vec<u8>>, ReadError> {
         validate_remote_path(path).map_err(|_| ReadError::InvalidPath)?;
         // Variables in Apache directives need Apache's expansion context.
         if path.contains("${") {
@@ -798,26 +802,7 @@ impl<R: Remote> Discovery<'_, R> {
     }
 
     async fn link_target(&mut self, path: &str, prefix: &str, elevated: bool) -> Option<String> {
-        self.count_read().ok()?;
-        // Re-establishes the elevated SFTP session if a transport error dropped it.
-        if elevated && !self.elevated().await {
-            return None;
-        }
-        let target = match self.remote.read_link(path, elevated).await {
-            Err(ReadError::Denied) if !elevated => {
-                if self.file_reads >= MAX_READS {
-                    self.hit_read_limit = true;
-                    return None;
-                }
-                if !self.elevated().await {
-                    return None;
-                }
-                self.count_read().ok()?;
-                self.remote.read_link(path, true).await
-            }
-            result => result,
-        }
-        .ok()?;
+        let target = self.read_link(path, elevated).await.ok()?;
         if !valid_remote_path_text(&target) {
             return None;
         }
@@ -829,9 +814,35 @@ impl<R: Remote> Discovery<'_, R> {
         };
         validate_remote_path(&normalize_absolute_path(&absolute)).ok()
     }
+
+    pub(super) async fn read_link(
+        &mut self,
+        path: &str,
+        elevated: bool,
+    ) -> Result<String, ReadError> {
+        self.count_read()?;
+        // Re-establishes the elevated SFTP session if a transport error dropped it.
+        if elevated && !self.elevated().await {
+            return Err(ReadError::Denied);
+        }
+        match self.remote.read_link(path, elevated).await {
+            Err(ReadError::Denied) if !elevated => {
+                if self.file_reads >= MAX_READS {
+                    self.hit_read_limit = true;
+                    return Err(ReadError::Limit);
+                }
+                if !self.elevated().await {
+                    return Err(ReadError::Denied);
+                }
+                self.count_read()?;
+                self.remote.read_link(path, true).await
+            }
+            result => result,
+        }
+    }
 }
 
-fn child_path(parent: &str, child: &str) -> String {
+pub(super) fn child_path(parent: &str, child: &str) -> String {
     format!("{}/{child}", parent.trim_end_matches('/'))
 }
 
@@ -872,7 +883,7 @@ fn tls_paths(tls: &VhostTls) -> impl Iterator<Item = &String> {
         .chain(&tls.certificate_chain_files)
 }
 
-fn warn_once(warnings: &mut Vec<&'static str>, code: &'static str) {
+pub(super) fn warn_once(warnings: &mut Vec<&'static str>, code: &'static str) {
     if !warnings.contains(&code) {
         warnings.push(code);
     }
@@ -949,7 +960,7 @@ fn has_vhosts(output: &ExecOutput) -> bool {
 }
 
 impl<'a, R: Remote> Discovery<'a, R> {
-    fn new(
+    pub(super) fn new(
         remote: &'a mut R,
         get_password: &'a PasswordSource<'a>,
         sudo_status: &'a mut SudoStatus,
@@ -1001,6 +1012,19 @@ impl<'a, R: Remote> Discovery<'a, R> {
             Default::default()
         };
         Ok((status, dump, warnings))
+    }
+
+    pub(super) async fn renewal_vhosts(&mut self) -> Result<Vec<VhostTls>, String> {
+        let (_, dump, _) = self.apache_dump().await?;
+        Ok(self
+            .vhost_blocks(
+                dump.vhosts,
+                Some(dump.server_root.as_deref().unwrap_or_default()),
+            )
+            .await
+            .into_iter()
+            .map(|vhost| vhost.tls)
+            .collect())
     }
 
     async fn vhost_blocks(

@@ -1,7 +1,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core";
 import { t } from "../i18n";
 import { errorText } from "./backendError";
-import { expiryListCell, formatDate } from "./certs";
+import { expiryListCell, formatDate, type SubjectOrg } from "./certs";
 import type { SavedSession } from "./sessions";
 import type { SshPrompt } from "./ssh";
 
@@ -68,6 +68,37 @@ export interface ScannedVhost {
 }
 
 export type SchemeMonth = [year: number, month: number];
+export interface RenewalTarget {
+  certificatePath: string;
+  fingerprintSha256: string;
+}
+
+export interface RenewalMonths {
+  from: SchemeMonth;
+  to: SchemeMonth;
+}
+
+export interface RenewalPlan {
+  layout: "nested" | "flat" | "none";
+  domainFolder: string | null;
+  previousPeriod: string | null;
+  period: RenewalMonths & { name: string; order: "monthFirst" | "yearFirst" };
+  names: string[];
+  orderOptions: string[];
+  droppedNames: string[];
+  subjectOrg: SubjectOrg;
+  publicKey: string;
+  suggestedKey: { kind: "rsa"; bits: number } | { kind: "ec"; curve: string };
+  keyPath: string | null;
+  csrPath: string | null;
+  certFolder: string | null;
+  previousFiles: { certificate: string; key: string | null; chain: string | null };
+  create: { kind: "dir" | "file"; path: string; mode: number; uid: number | null; gid: number | null }[];
+  openssl: { available: boolean; path: string | null; version: string | null };
+  sudoStatus: SudoStatus;
+  warnings: string[];
+}
+
 export type SchemeFolderEntry = { name: string; used: boolean; linkTarget: string | null } & (
   | { kind: "scheme"; fqdn: string; from: SchemeMonth; to: SchemeMonth }
   | { kind: "other" }
@@ -174,6 +205,13 @@ export function serverScanKey(connection: ServerConnection, revision: number, se
 
 export const serverScan = (server: ServerConnection, onPrompt: Channel<SshPrompt>) =>
   invoke<ServerScan>("server_certs_scan", { server, onPrompt });
+export const planServerRenewal = (
+  server: ServerConnection,
+  onPrompt: Channel<SshPrompt>,
+  target: RenewalTarget,
+  period?: RenewalMonths,
+) => invoke<RenewalPlan>("server_certs_renewal_plan", { server, onPrompt, target, period });
+
 export const detectServerStore = (
   server: Required<Pick<ServerConnection, "id" | "name" | "sessionId" | "sudo" | "warnDays">>,
   onPrompt: Channel<SshPrompt>,
