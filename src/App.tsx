@@ -1,5 +1,7 @@
 import { collectToolDraft, normalizeToolDraft, ToolDraftProvider, ToolDraftTooLarge, type ToolDraft } from "./lib/toolDraft";
-import { forgetToolTab, getOrOpenToolTab, isToolName, openToolInPreferredLocation, type ToolName, type ToolTab } from "./lib/toolTabs";
+import { forgetToolTab, getOrOpenManualTab, getOrOpenToolTab, isToolName, openToolInPreferredLocation, type TabToolName, type ToolName, type ToolTab } from "./lib/toolTabs";
+import { MANUAL_HOME, MANUAL_QUICK_START } from "./lib/manual";
+import { ManualView } from "./components/ManualView";
 import { isToolWindowGone, listenToolMessages, sendToTool, toolLabel, toolSettingsPatch, toolSnapshotFor, type ToolLabel, type ToolNotification } from "./lib/windowSync";
 import { activateIconSet, reloadIconSet } from "./lib/iconSets";
 import { errorCode, errorText } from "./lib/backendError";
@@ -462,7 +464,7 @@ export default function App() {
   settingsRef.current = settings;
   const nextId = useRef(1);
   // Register each tool synchronously so repeated opens can reuse a tab before React renders it.
-  const openTools = useRef(new Map<ToolName, ToolTab>());
+  const openTools = useRef(new Map<TabToolName, ToolTab>());
   const sessions = useRef(new Map<number, number>());
   const sshTabs = useRef(new Set<number>());
   const [conflict, setConflict] = useState<FileDialog | null>(null);
@@ -540,6 +542,15 @@ export default function App() {
     setActiveId(tab.id);
     setToolFocus({ id: tab.id });
     if (tool === "tunnels") void reloadTunnels().catch(reason => setStatus(errorText(reason)));
+  };
+  // The manual is tab-only: it never goes through the window operations queue.
+  const openManual = (page: string) => {
+    if (windowClosing.current) return;
+    const existing = openTools.current.get("manual");
+    const tab = getOrOpenManualTab(openTools.current, () => nextId.current++, page);
+    setTabs(current => existing ? current.map(item => item.id === tab.id ? tab : item) : [...current, tab]);
+    setActiveId(tab.id);
+    setToolFocus({ id: tab.id });
   };
   const toolOperations = useRef(new Map<ToolName, Promise<void>>());
   const runToolOperation = (tool: ToolName, operation: () => Promise<void>) => {
@@ -1187,6 +1198,8 @@ export default function App() {
         void win.isFullscreen().then(value => win.setFullscreen(!value)).catch(reason => reportStatus(errorText(reason))).finally(() => { fullscreenPending.current = false; }); break;
       }
       case "settings": setSettingsOpen(true); break;
+      case "quickGuide": openManual(MANUAL_QUICK_START); break;
+      case "manual": openManual(MANUAL_HOME); break;
       case "shortcuts": setHelp("shortcuts"); break;
       case "about": setHelp("about"); break;
       case "updates": setUpdateOpen(true); break;
@@ -1347,7 +1360,10 @@ export default function App() {
           {splitVisible && <SplitLayout mode={settings.splitMode} panes={panes} terminals={terminals.map(tab => ({ id: tab.id, title: displayTitle(tab) }))} focusedIndex={activeId !== null && panes.includes(activeId) ? panes.indexOf(activeId) : focusedPane} ratios={ratios} onRatios={setRatios} onAssign={assignSplit}
             onFocus={index => { setFocusedPane(index); setActiveId(panes[index] ?? null); }}
             onNew={index => { setFocusedPane(index); const id = nextId.current; openTab("local"); setPanes(current => assignPane(current, index, id)); }} />}
-          {tabs.filter(tab => tab.kind === "tool").map(({ id, tool, certificateRequest, draft }) => {
+          {tabs.filter(tab => tab.kind === "tool").map(({ id, tool, certificateRequest, manualRequest, draft }) => {
+            if (tool === "manual") return <div key={id} id={`tool-${id}`} className="tool-tabpanel" role="tabpanel" aria-labelledby={`tab-${id}`} hidden={activeId !== id}>
+              <ManualView request={manualRequest} />
+            </div>;
             const relocate = { destination: "window" as const, run: () => detachTool(tool) };
             return <div key={id} id={`tool-${id}`} className="tool-tabpanel" role="tabpanel" aria-labelledby={`tab-${id}`} hidden={activeId !== id}>
               <ToolDraftProvider instance={draft}>

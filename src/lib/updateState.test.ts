@@ -315,11 +315,14 @@ describe("start check (no connection without consent)", () => {
 describe("Help menu", () => {
   const help = (updateVersion?: string | null) => createMenus({ savedSessions: [], settings: defaultSettings, hasWsl: false, activeId: 1, multiExec: false, isLinux: true, updateVersion }).find(menu => menu.id === "help")!.items;
   it("offers the update check", () => {
-    expect(help().map(item => item.action)).toEqual(["shortcuts", "updates", "about"]);
-    expect(help()[1].label).toBe("Nach Updates suchen…");
+    expect(help().map(item => item.action)).toEqual(["quickGuide", "manual", "shortcuts", "updates", "about"]);
+    expect(help()[3].label).toBe("Nach Updates suchen…");
+  });
+  it("offers the bundled manual first", () => {
+    expect(help().slice(0, 2).map(item => item.label)).toEqual(["Kurzanleitung", "Handbuch"]);
   });
   it("marks an available update in the entry", () => {
-    expect(help("0.4.0")[1].label).toBe("Nach Updates suchen… (Version 0.4.0 verfügbar)");
+    expect(help("0.4.0")[3].label).toBe("Nach Updates suchen… (Version 0.4.0 verfügbar)");
   });
 });
 
