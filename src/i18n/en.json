@@ -1636,6 +1636,8 @@
   "settings.rightClick.menu": "Context menu",
   "settings.rightClick.paste": "Paste directly (like PuTTY)",
   "settings.cursorBlink": "Blinking cursor",
+  "settings.promptHighlight": "Highlight prompt (user, server, path)",
+  "settings.lineTimestamps": "Show timestamp per line",
   "settings.scrollback": "Scrollback lines",
   "settings.colorScheme": "Color scheme",
   "settings.colorScheme.design": "From design",

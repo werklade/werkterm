@@ -24,7 +24,12 @@ export interface Settings {
   compact: boolean; sidebarVisible: boolean; sidebarRight: boolean; tabNumbers: boolean; tabClose: boolean;
   followTerminalFolder: boolean; shellIntegration: boolean; sshPromptCommand: boolean; monitoring: boolean;
   fontFamily: string; fontSize: number; lineHeight: number; cursorStyle: "block" | "bar" | "underline";
-  cursorBlink: boolean; scrollback: number; theme: string; importedTheme?: TerminalTheme;
+  cursorBlink: boolean; scrollback: number;
+  /** Colours user, server and path of a shell prompt in the terminal (decorations only; copied text stays plain). */
+  promptHighlight: boolean;
+  /** Shows the arrival time of each terminal line in a column left of the terminal. */
+  lineTimestamps: boolean;
+  theme: string; importedTheme?: TerminalTheme;
   editorFontSize: number; editorWrap: boolean; editorTabSize: 2 | 4 | 8; confirmRemoteSave: boolean;
   /** One update check at program start (only pkg.werklade.de, no data sent). On by default since #69; a stored false stays off. */
   updateCheckOnStart: boolean;
@@ -97,7 +102,7 @@ export const defaultSettings: Settings = {
   bars: "both", toolbarSize: "labels", compact: false, sidebarVisible: true, sidebarRight: false, tabNumbers: false, tabClose: true,
   followTerminalFolder: true, shellIntegration: true, sshPromptCommand: true, monitoring: true,
   fontFamily: '"Cascadia Mono", "DejaVu Sans Mono", monospace', fontSize: 14, lineHeight: 1,
-  cursorStyle: "block", cursorBlink: true, scrollback: 1000, theme: "design",
+  cursorStyle: "block", cursorBlink: true, scrollback: 1000, promptHighlight: true, lineTimestamps: false, theme: "design",
   editorFontSize: 14, editorWrap: false, editorTabSize: 4, confirmRemoteSave: true,
   updateCheckOnStart: true,
   updateChannel: "stable",
@@ -119,7 +124,7 @@ export function normalizeSettings(input: unknown): Settings {
     result.design = typeof v.design === "string" ? v.design.slice(0,60) : "Werkterm Dunkel";
     if (!("theme" in v)) result.theme = "Werkterm Dunkel";
   }
-  for (const key of ["tuxEnabled", "copyOnSelect", "logAllSessions", "logStripAnsi", "confirmCloseSsh", "followTerminalFolder", "shellIntegration", "sshPromptCommand", "monitoring", "cursorBlink", "editorWrap", "confirmRemoteSave", "compact", "sidebarVisible", "sidebarRight", "tabNumbers", "tabClose", "updateCheckOnStart"] as const) if (typeof v[key] === "boolean") result[key] = v[key];
+  for (const key of ["tuxEnabled", "copyOnSelect", "logAllSessions", "logStripAnsi", "confirmCloseSsh", "followTerminalFolder", "shellIntegration", "sshPromptCommand", "monitoring", "cursorBlink", "promptHighlight", "lineTimestamps", "editorWrap", "confirmRemoteSave", "compact", "sidebarVisible", "sidebarRight", "tabNumbers", "tabClose", "updateCheckOnStart"] as const) if (typeof v[key] === "boolean") result[key] = v[key];
   for (const [key, min, max] of [["tuxIdleMinutes", 1, 120], ["tuxCount", 1, 8], ["fontSize", 8, 32], ["editorFontSize", 8, 32], ["lineHeight", 1, 2], ["scrollback", 1000, 100000]] as const) {
     const value = v[key]; if (typeof value === "number" && Number.isFinite(value)) result[key] = Math.max(min, Math.min(max, key === "lineHeight" ? value : Math.round(value)));
   }

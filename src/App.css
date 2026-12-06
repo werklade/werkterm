@@ -81,6 +81,9 @@ input::placeholder { color: var(--fg-muted); }
    Let rows overflow vertically (as in xtermjs#6265); .terminal-container still clips the
    terminal as a whole, so the bottom row keeps its underscores too. */
 .terminal-container .xterm-rows > div { overflow-x: clip !important; overflow-y: visible !important; }
+/* Timestamp column left of the terminal (outside xterm: no overlap, not part of selection or copy). Colours and font are set by terminalLineMarks.controller. */
+.line-time-gutter { flex: none; box-sizing: content-box; width: 8ch; padding: 0 6px; overflow: hidden; user-select: none; pointer-events: none; font-variant-numeric: tabular-nums; }
+.line-time-row { text-align: right; white-space: nowrap; overflow: hidden; }
 .terminal-empty { display: grid; height: 100%; place-items: center; color: var(--fg-muted); }
 .statusbar { flex: none; min-height: 23px; padding: 3px 10px; background: var(--bg-toolbar); border-top: 1px solid var(--border-strong); color: var(--fg-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
