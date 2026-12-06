@@ -21,7 +21,7 @@ import { ServerConnections } from "./ServerConnections";
 import { ServerSection } from "./ServerSection";
 import type { RenewalAction } from "./renewal/RenewalActions";
 import { RenewalHost } from "./renewal/RenewalHost";
-import { canDiscardRenewal, recordPaths, snapshotLivePaths } from "../lib/renewal";
+import { canDiscardRenewal, recordPaths, snapshotLivePaths, splitServerRecords } from "../lib/renewal";
 import { filterServerVhosts, serverExpiryLines, serverScanKey, type ServerConnection, type ServerScan } from "../lib/servers";
 import { NpmConnections } from "./NpmConnections";
 import { NpmSection } from "./NpmSection";
@@ -275,9 +275,11 @@ export interface ResultsProps {
   /** Entries before filtering; with some but none visible the "no matches" state shows. */
   total: number; collapsed: ReadonlySet<string>;
   onToggle(key: string): void; onReset(): void; renderEntry(entry: StoreEntry): ReactNode; renderGroupActions?(group: EntryGroup): ReactNode;
+  /** Muted line of a group (e.g. renewals that are listed with their servers); replaces the "empty" text. */
+  groupNote?(group: EntryGroup): ReactNode;
 }
 /** The entries as one list or as collapsible sections with their counts. */
-export function OverviewResults({ groups, grouped, total, collapsed, onToggle, onReset, renderEntry, renderGroupActions }: ResultsProps) {
+export function OverviewResults({ groups, grouped, total, collapsed, onToggle, onReset, renderEntry, renderGroupActions, groupNote }: ResultsProps) {
   const t = useT();
   if (total > 0 && groups.every(group => group.entries.length === 0)) return <NoMatches onReset={onReset} />;
   if (!grouped) return groups.length ? <ul className="cert-store-list">{groups[0].entries.map(entry => <li key={entry.path}>{renderEntry(entry)}</li>)}</ul> : null;
@@ -290,8 +292,14 @@ export function OverviewResults({ groups, grouped, total, collapsed, onToggle, o
           <span>{group.label}</span><span className="cert-muted">({group.entries.length})</span>
         </button>
       </h3>{renderGroupActions?.(group)}</div>
-      {open && (group.entries.length === 0 ? <p className="cert-muted">{t("cert.overview.groupEmpty")}</p>
-        : <ul id={listId} className="cert-store-list">{group.entries.map(entry => <li key={entry.path}>{renderEntry(entry)}</li>)}</ul>)}
+      {open && (() => {
+        const note = groupNote?.(group);
+        if (group.entries.length === 0) return note || <p className="cert-muted">{t("cert.overview.groupEmpty")}</p>;
+        return <>
+          <ul id={listId} className="cert-store-list">{group.entries.map(entry => <li key={entry.path}>{renderEntry(entry)}</li>)}</ul>
+          {note}
+        </>;
+      })()}
     </section>;
   })}</div>;
 }
@@ -677,15 +685,16 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
     const key = connection && serverScanKey(connection, serverRevisions.get(id) ?? 0, sessions);
     return snapshotLivePaths(serverSnapshots.get(id), key);
   };
-  const renderEntry = (entry: StoreEntry, inArchive: boolean) => {
+  // rowActions false: the card hangs in a server row, whose status already offers import and discard.
+  const renderEntry = (entry: StoreEntry, inArchive: boolean, options: { rowActions: boolean } = { rowActions: true }) => {
     const target = { path: entry.path, name: entry.folderName, project: false, entries: [entry] };
     const key = entryAssignmentKey(entry);
     return <EntryCard entry={entry} now={now} archiveBusy={actionBusy} onReveal={() => reveal(entry)} onExport={() => setExporting(entry)}
       profile={inArchive ? { profiles, onProfilesChange, readOnly: true } : { profiles, onProfilesChange, assignment: profileAssignment(assignments, key), onAssign: value => onAssign(key, value) }}
       onUpload={!inArchive && entry.certificate && entry.key && npmTargets.length ? () => openNpmAction({ kind: "upload", entry }) : undefined}
       npmWriting={!!npmWriting}
-      onImport={!inArchive && entry.renewal && !entry.renewal.installed ?() => setRenewalAction({ kind: "import", entry }) : undefined}
-      onDiscard={!inArchive && canDiscardRenewal(entry) ? () => setRenewalAction({ kind: "discard", entry, remote: recordPaths(entry), live: serverLive(entry) }) : undefined}
+      onImport={!inArchive && options.rowActions && entry.renewal && !entry.renewal.installed ?() => setRenewalAction({ kind: "import", entry }) : undefined}
+      onDiscard={!inArchive && options.rowActions && canDiscardRenewal(entry) ? () => setRenewalAction({ kind: "discard", entry, remote: recordPaths(entry), live: serverLive(entry) }) : undefined}
       onMove={inArchive ? undefined : () => setMoving(entry)}
       onArchive={inArchive ? undefined : () => void prepareRemoval("archive", target)}
       onRestore={inArchive ? () => void actOnFolder("restore", target) : undefined}
@@ -693,8 +702,11 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       onView={() => { const source = entryViewSource(entry); if (source) onView(source); }} />;
   };
 
+  // All entries (actions, project archiving, server sections) and the local ones: server-mode renewals of a known server live in its section only.
   const entries = list?.entries ?? [];
-  const model = buildOverview(entries, view, query, now, list?.projects ?? []);
+  const { local: localEntries, byServer } = splitServerRecords(entries, serverConnections.map(connection => connection.id));
+  const serverRecordsOfProject = (project: string) => [...byServer.values()].reduce((sum, list) => sum + list.filter(entry => entry.project === project).length, 0);
+  const model = buildOverview(localEntries, view, query, now, list?.projects ?? []);
   const serverScans = serverConnections.map(connection => ({
     connection, key: serverScanKey(connection, serverRevisions.get(connection.id) ?? 0, sessions),
   }));
@@ -725,6 +737,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       {error && <p className="cert-notice cert-notice-bad" role="alert">{error}</p>}
       {list?.truncated && <p className="cert-notice cert-notice-warn" role="status">{t("cert.overview.truncated")}</p>}
       {list && showEmpty && !error && <p className="cert-muted">{t("cert.overview.empty")}</p>}
+      {list && entries.length > 0 && localEntries.length === 0 && <p className="cert-muted">{t("cert.overview.allOnServers")}</p>}
       {list && <>
         <OverviewToolbar view={view} query={query} copied={copied} copyDisabled={model.visible.length === 0 && serverLines.length === 0} projectFormOpen={newProject}
           archiveOpen={archiveOpen} onToggleArchive={() => {
@@ -740,7 +753,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       </>}
       {actionError && !removing && <p className="cert-notice cert-notice-bad" role="alert">{actionError}</p>}
       {status && <p className="cert-muted" role="status">{status}</p>}
-      <OverviewStoreSections entries={entries} now={now} archive={archiveOpen && <>
+      <OverviewStoreSections entries={localEntries} now={now} archive={archiveOpen && <>
         {archiveError && <p className="cert-notice cert-notice-bad" role="alert">{archiveError}</p>}
         <OverviewArchive archive={archived} renderEntry={entry => renderEntry(entry, true)}
           renderProjectActions={(name, projectEntries) => {
@@ -752,8 +765,12 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
             </div>;
           }} />
       </>}>
-        <OverviewResults groups={model.groups} grouped={view.group !== "none"} total={entries.length} collapsed={collapsedGroups} onToggle={toggleGroup} onReset={resetFilter}
+        <OverviewResults groups={model.groups} grouped={view.group !== "none"} total={localEntries.length} collapsed={collapsedGroups} onToggle={toggleGroup} onReset={resetFilter}
           renderEntry={entry => renderEntry(entry, false)}
+          groupNote={group => {
+            const count = group.key.startsWith("project:") ? serverRecordsOfProject(group.label) : 0;
+            return count > 0 ? <p className="cert-muted">{tp("cert.overview.serverRecords", count)}</p> : null;
+          }}
           renderGroupActions={group => view.group === "project" && group.key.startsWith("project:") &&
             <button type="button" disabled={actionBusy} onClick={() => void prepareRemoval("archive", {
               path: joinPath(folder, group.label), name: group.label, project: true,
@@ -797,7 +814,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       onSnapshot={scan => updateServerSnapshot(connection.id, scan ? {
         key, scan,
       } : null)} onEdit={() => setServerDialog({ id: connection.id })}
-      store={{ folder, entries, profiles, onCopy, loadInstallMaterial: loadRenewalInstallMaterial, onLocalChange: () => void loadRef.current() }} />)}
+      store={{ folder, entries, renderEntry: (entry, options) => renderEntry(entry, false, options), now, profiles, onCopy, loadInstallMaterial: loadRenewalInstallMaterial, onLocalChange: () => void loadRef.current() }} />)}
     {serverDialog && <ServerConnections connections={serverConnections} sessions={sessions} initialId={serverDialog.id} promptChannel={npmPromptChannel}
       onUpsert={connection => onServerChange(current => current.some(item => item.id === connection.id)
         ? current.map(item => item.id === connection.id ? connection : item) : [...current, connection])}
