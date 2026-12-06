@@ -103,6 +103,7 @@ Der Modus gilt nur für SSH-Sitzungen. Der Editor schreibt in diesem Modus geöf
 | **Nur mit SFTP verfügbar** | Der Server bietet kein SFTP; nur Anzeigen ist möglich. |
 | **sftp-server nicht gefunden** | sudo-Modus braucht ein `sftp-server`-Programm auf dem Server. |
 | **sudo nicht erlaubt** / **sudo verlangt ein Passwort** | Benutzer hat keine sudo-Rechte bzw. Passwort fehlt. |
+| **Falsches sudo-Passwort; nicht erneut gesendet** | sudo hat das Passwort abgelehnt. Werkterm sendet es höchstens einmal und erst, wenn sudo danach fragt. Passwort prüfen. |
 | Server liefert keine Liste | Server ohne SFTP und ohne GNU `ls`: Fehlermeldung statt Liste. |
 
 ## Bekannte Einschränkungen

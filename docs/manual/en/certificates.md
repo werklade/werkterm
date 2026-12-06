@@ -60,7 +60,16 @@ The section **Request** creates a key and a CSR in one step in the main folder.
 4. Choose the **Key type**. A **Passphrase (optional)** encrypts the key with AES-256. Without a passphrase, nginx and Apache can read it directly.
 5. Click **Create request**. The result shows folder and names; **Copy CSR** puts the request on the clipboard, **Go to overview** switches back.
 
-Profiles store organization data and key type: **Save profile**, **Delete profile**, **Set as default**, **Linked project**.
+Profiles store organization data: **Save profile**, **Delete profile**, **Set as default**, **Linked project**. If the organization data you enter matches a profile, Werkterm selects that profile in the field **Profile** and reports it below the form. This happens only while the profile selection is empty or was set by Werkterm itself. Werkterm does not replace a default profile or your own choice.
+
+### Profiles from certificates and requests
+
+The cards in the overview and the section **View** show in the field **Profile** which profile belongs to a certificate or request. **View** shows only the automatic assignment; saved assignments and **Change** exist only on the overview cards. The assignment is automatic when organization, locality, state and country of the certificate match a profile. Case and extra spaces are ignored. Certificates without these fields match no profile. An automatic assignment carries the mark **automatic**; if several profiles match, Werkterm names the number of further ones.
+
+1. For **No matching profile**, choose **Save as profile** (overview and **View**), enter a profile name and click **Save**. The profile takes over organization, locality, state and country of the certificate or request.
+2. To assign another profile or none to a request folder, choose **Change** on its overview card, pick **Automatic (…)**, a profile or **No profile** in the list and click **Apply**.
+
+The assignment stays stored on this device. It follows the profile when it is renamed and the request folder when it moves to another project.
 
 ## View a certificate
 
@@ -118,9 +127,22 @@ The overview also shows the certificates of Apache servers that Werkterm queries
 1. In the overview, choose **Manage servers**, then **Add server**.
 2. Enter a **Name** and choose the saved SSH session under **Session**.
 3. Optionally enable **Use sudo to read keys and protected configuration**. The **sudo password** is stored in the keyring and goes to sudo only when sudo asks for it. With `NOPASSWD`, none is needed.
-4. Optionally enter a **Scheme folder (optional)**, for example `/etc/apache2/cer` (absolute path). It contains certificate folders such as `fqdn-2025.07-2026.06`.
+4. Optionally choose the server's store under **Certificate store**: **None**, **One folder, entries named Domain-YYYY.MM-YYYY.MM** or **Folders by domain and period, with separate roots for certificates, keys and CSRs**. Alternatively click **Detect store** (see below).
+   - For one folder, enter the **Scheme folder (optional)**, for example `/etc/apache2/cer` (absolute path). It contains certificate folders such as `fqdn-2025.07-2026.06`.
+   - For folders by domain and period, enter the **Certificate folder (required)** and optionally **Key folder (optional)** and **CSR folder (optional)**. Periods are named `MM.YYYY-MM.YYYY` or `YYYY.MM-YYYY.MM`.
 5. Set **Days before expiry warning** (1 to 365).
 6. **Save**.
+
+### Detect the store
+
+**Detect store** reads the Apache configuration of the server once and proposes the store. The button is active only after a **Session** is chosen. Werkterm reads neither certificates nor keys.
+
+1. In the server dialog, click **Detect store**.
+2. Check the proposal: **Detected: …** names the store (**Folders by domain and period** or **One folder for all domains**) and how many TLS vhosts follow it. Below it are the certificate, key and CSR folders. **Key folder not detected** means no known path scheme could be derived from the vhost paths; Werkterm does not check whether the folder exists. **CSR folder not found** means none of the candidates derived from the certificate folder exists on the server. Neither proves that a folder is missing; you can fill in the fields by hand.
+3. **Apply** enters the proposal in the fields, **Discard** closes it.
+4. **Save** stores the server configuration and closes the editor. Nothing changes until then.
+
+If Werkterm finds no store, it reports **No store detected: no TLS vhosts** or **No store detected: paths follow no known pattern**.
 
 ### Read the result
 

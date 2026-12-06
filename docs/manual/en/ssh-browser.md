@@ -103,6 +103,7 @@ The mode applies to SSH sessions only. In this mode, the editor writes opened fi
 | **Requires SFTP** | The server offers no SFTP; viewing only. |
 | **sftp-server not found** | sudo mode needs an `sftp-server` program on the server. |
 | **sudo not permitted** / **sudo requires a password** | The user has no sudo rights or the password is missing. |
+| **Wrong sudo password; not sent again** | sudo rejected the password. Werkterm sends it at most once and only after sudo asks for it. Check the password. |
 | Server returns no list | Server without SFTP and without GNU `ls`: an error message instead of a list. |
 
 ## Known limitations

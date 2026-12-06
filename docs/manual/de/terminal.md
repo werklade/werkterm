@@ -16,6 +16,8 @@ Tabs, Split-Ansichten, MultiExec, Einfügen, Protokollierung und die Monitoring-
 
 Der Start-Tab bietet **Lokales Terminal starten**, **Vorherige Sitzungen wiederherstellen**, die Suche **Sitzung oder Server suchen…** und die Liste **Zuletzt verwendet**.
 
+Unter **Vorherige Sitzungen wiederherstellen** nennt eine Zeile die Tabs, die der Knopf wieder öffnet, z. B. „Öffnet 4 Tabs: web1, db-backup, PowerShell +1“. Der Tooltip des Knopfes listet alle Tabs. Gelöschte gespeicherte Sitzungen, WSL-Tabs ohne WSL und ungültige Schnellverbindungen lässt die Wiederherstellung aus und die Zeile führt sie nicht auf. Bleibt nichts übrig, ist der Knopf deaktiviert.
+
 ## Schnellverbindung
 
 **Terminal > Schnellverbindung…** nimmt `[-o Option=Wert …] [user@]host[:port]` entgegen. IPv6-Adressen stehen in eckigen Klammern. Beispiel: `deploy@server.example.com:2222`. Danach fragt Werkterm **Verbindung speichern?**.

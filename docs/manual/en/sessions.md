@@ -90,7 +90,11 @@ Import with **Sessions > Import from Werkterm file…**, **Import from MobaXterm
 Notes:
 
 - Encrypted passwords from MobaXterm and WindTerm are not restored. Affected sessions ask for the password when connecting.
-- From 1.8.0: if imported sessions point to key files, the dialog shows under **Key files** whether the file is **Present** or **Missing**. You can choose a **Replacement** file per path for all sessions, or per session under **Change…**.
+- From 1.8.0 (MobaXterm, WindTerm): if the sessions point to key files, the dialog lists each file under **Key files** and shows whether it is **Present** or **Missing** on this computer; missing ones are highlighted.
+  - Enter a **Replacement** file for all sessions that use the same path in the list, or choose it with **Browse…**. **Reset** removes the replacement.
+  - For a single session, choose **Change…** in the table. The choice per session wins over the choice per path.
+  - Sessions you leave unchanged keep the original path.
+  - Werkterm does not check network and device paths (for example `\\server\share`), so an import file cannot make it contact other hosts.
 - WindTerm **OneKey** credentials are not imported. Assign user and authentication in the dialog under **OneKey mapping**.
 - If `profiles.config` points to a Windows path, copy the file `user.sessions` from the WindTerm profile and select it directly.
 - Terminal colors from MobaXterm: **Settings > Terminal > Import colors from MobaXterm…** (see [Settings](settings.md)).

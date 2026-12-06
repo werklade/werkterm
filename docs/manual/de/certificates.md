@@ -60,7 +60,16 @@ Der Bereich **Antrag** erzeugt Schlüssel und CSR in einem Schritt im Hauptordne
 4. **Schlüsseltyp** wählen. Eine **Passphrase (optional)** verschlüsselt den Schlüssel mit AES-256. Ohne Passphrase können nginx und Apache ihn direkt lesen.
 5. **Antrag erstellen** klicken. Das Ergebnis zeigt Ordner und Namen; **CSR kopieren** legt den Antrag in die Zwischenablage, **Zur Übersicht** wechselt zurück.
 
-Profile speichern Organisationsangaben und Schlüsseltyp: **Profil speichern**, **Profil löschen**, **Als Standard festlegen**, **Verknüpftes Projekt**.
+Profile speichern Organisationsangaben: **Profil speichern**, **Profil löschen**, **Als Standard festlegen**, **Verknüpftes Projekt**. Stimmen die eingetragenen Organisationsangaben mit einem Profil überein, wählt Werkterm dieses Profil im Feld **Profil** aus und meldet es unter dem Formular. Das geschieht nur, solange die Profilauswahl leer ist oder von Werkterm selbst gesetzt wurde. Ein Standardprofil oder eine eigene Wahl ersetzt Werkterm nicht.
+
+### Profile aus Zertifikaten und Anträgen
+
+Die Karten der Übersicht und der Bereich **Ansehen** zeigen im Feld **Profil**, welches Profil zu einem Zertifikat oder Antrag gehört. In **Ansehen** erscheint nur die automatische Zuordnung; gespeicherte Zuordnungen und **Ändern** gibt es nur auf den Karten der Übersicht. Die Zuordnung ist automatisch, wenn Organisation, Ort, Bundesland und Land des Zertifikats mit einem Profil übereinstimmen. Groß- und Kleinschreibung und zusätzliche Leerzeichen spielen keine Rolle. Zertifikate ohne diese Angaben passen zu keinem Profil. Die automatische Zuordnung trägt die Markierung **automatisch**; passen mehrere Profile, nennt Werkterm die Zahl der weiteren.
+
+1. Bei **Kein passendes Profil** **Als Profil speichern** wählen (Übersicht und **Ansehen**), einen Profilnamen eingeben und **Speichern** klicken. Das Profil übernimmt Organisation, Ort, Bundesland und Land des Zertifikats oder Antrags.
+2. Um einem Antragsordner ein anderes Profil oder keines zuzuordnen, auf der Karte in der Übersicht **Ändern** wählen, in der Liste **Automatisch (…)**, ein Profil oder **Kein Profil** wählen und **Übernehmen** klicken.
+
+Die Zuordnung bleibt auf diesem Gerät gespeichert. Sie folgt dem Profil bei einer Umbenennung und dem Antragsordner bei einem Wechsel in ein anderes Projekt.
 
 ## Zertifikat ansehen
 
@@ -118,9 +127,22 @@ Die Übersicht zeigt zusätzlich die Zertifikate von Apache-Servern, die Werkter
 1. In der Übersicht **Server verwalten** wählen, dann **Server hinzufügen**.
 2. **Name** vergeben und unter **Sitzung** die gespeicherte SSH-Sitzung wählen.
 3. Optional **Schlüssel und geschützte Konfiguration mit sudo lesen** aktivieren. Das **sudo-Passwort** liegt im Schlüsselbund und geht erst an sudo, wenn sudo danach fragt. Bei `NOPASSWD` ist keines nötig.
-4. Optional **Schema-Ordner (optional)** angeben, z. B. `/etc/apache2/cer` (absoluter Pfad). Er enthält Zertifikatsordner wie `fqdn-2025.07-2026.06`.
+4. Optional unter **Ablage der Zertifikate** die Ablage des Servers wählen: **Keine**, **Ein Ordner, Einträge Domain-JJJJ.MM-JJJJ.MM** oder **Ordner je Domain und Zeitraum, getrennt für Zertifikate, Schlüssel und CSRs**. Alternativ **Ablage erkennen** klicken (siehe unten).
+   - Bei einem Ordner den **Schema-Ordner (optional)** angeben, z. B. `/etc/apache2/cer` (absoluter Pfad). Er enthält Zertifikatsordner wie `fqdn-2025.07-2026.06`.
+   - Bei Ordnern je Domain und Zeitraum den **Zertifikatsordner (erforderlich)** angeben, optional **Schlüsselordner (optional)** und **CSR-Ordner (optional)**. Zeiträume heißen `MM.JJJJ-MM.JJJJ` oder `JJJJ.MM-JJJJ.MM`.
 5. **Tage bis zur Ablaufwarnung** setzen (1 bis 365).
 6. **Speichern**.
+
+### Ablage erkennen
+
+**Ablage erkennen** liest einmalig die Apache-Konfiguration des Servers und schlägt die Ablage vor. Die Schaltfläche ist erst aktiv, wenn eine **Sitzung** gewählt ist. Werkterm liest dabei weder Zertifikate noch Schlüssel.
+
+1. Im Dialog des Servers **Ablage erkennen** klicken.
+2. Den Vorschlag prüfen: **Erkannt: …** nennt die Ablage (**Ordner je Domain und Zeitraum** oder **Ein Ordner für alle Domains**) und wie viele TLS-vhosts ihr folgen. Darunter stehen Zertifikats-, Schlüssel- und CSR-Ordner. **Schlüsselordner nicht erkannt** heißt: Aus den Pfaden der vhosts ließ sich kein bekanntes Schema ableiten; ob der Ordner existiert, prüft Werkterm nicht. **CSR-Ordner nicht gefunden** heißt: Von den aus dem Zertifikatsordner abgeleiteten Kandidaten gibt es keiner auf dem Server. Beides ist kein Beweis, dass ein Ordner fehlt; die Felder lassen sich von Hand ausfüllen.
+3. **Übernehmen** trägt den Vorschlag in die Felder ein, **Verwerfen** schließt ihn.
+4. **Speichern** sichert die Serverkonfiguration und schließt den Editor. Bis dahin ändert sich nichts.
+
+Findet Werkterm keine Ablage, meldet es **Keine Ablage erkennbar: keine TLS-vhosts** oder **Keine Ablage erkennbar: Pfade folgen keinem bekannten Schema**.
 
 ### Ergebnis lesen
 
