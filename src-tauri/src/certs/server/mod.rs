@@ -1,8 +1,10 @@
 //! Apache certificate inventory over saved SSH sessions.
 mod discovery;
 mod exec;
-mod parse;
+pub(super) mod parse;
 mod remote;
+mod renewal;
+mod write;
 
 pub use discovery::{ServerScan, StoreSuggestion};
 
@@ -359,7 +361,7 @@ pub async fn server_certs_scan(
         window,
         on_prompt,
         server,
-        None,
+        ConnectionOperation::Scan,
         |remote, config, password, status| {
             Box::pin(discovery::discover(
                 remote,
@@ -367,6 +369,78 @@ pub async fn server_certs_scan(
                 now_unix(),
                 password,
                 status,
+            ))
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn server_certs_renewal_plan(
+    state: State<'_, ServerCertsManager>,
+    window: WebviewWindow,
+    on_prompt: Channel<SshPrompt>,
+    server: ServerConfig,
+    target: renewal::RenewalTarget,
+    period: Option<renewal::RenewalMonths>,
+) -> Result<renewal::RenewalPlan, String> {
+    with_server_connection(
+        state,
+        window,
+        on_prompt,
+        server,
+        ConnectionOperation::Scan,
+        move |remote, config, password, status| {
+            Box::pin(renewal::plan(
+                remote,
+                config,
+                target,
+                period,
+                time::OffsetDateTime::now_utc(),
+                password,
+                status,
+            ))
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn server_certs_renewal_prepare(
+    state: State<'_, ServerCertsManager>,
+    window: WebviewWindow,
+    on_prompt: Channel<SshPrompt>,
+    server: ServerConfig,
+    target: renewal::RenewalTarget,
+    period: Option<renewal::RenewalMonths>,
+    expect: renewal::prepare::Expect,
+    key: Option<renewal::prepare::Key>,
+    subject_org: Option<String>,
+    store: renewal::prepare::Store,
+) -> Result<renewal::prepare::Prepared, String> {
+    let options = renewal::prepare::Options {
+        target,
+        period,
+        expect,
+        key,
+        subject_org,
+        store,
+    };
+    with_server_connection(
+        state,
+        window,
+        on_prompt,
+        server,
+        ConnectionOperation::Write,
+        move |remote, config, password, status| {
+            Box::pin(renewal::prepare::prepare(
+                remote,
+                config,
+                password,
+                status,
+                options,
+                time::OffsetDateTime::now_utc(),
             ))
         },
     )
@@ -394,7 +468,7 @@ pub async fn server_certs_detect_store(
         window,
         on_prompt,
         server,
-        Some(cancel),
+        ConnectionOperation::Detection(cancel),
         |remote, config, password, status| {
             Box::pin(discovery::detect_store(remote, config, password, status))
         },
@@ -415,12 +489,18 @@ pub async fn server_certs_cancel_detect(
     Ok(())
 }
 
+enum ConnectionOperation {
+    Scan,
+    Detection(watch::Receiver<bool>),
+    Write,
+}
+
 async fn with_server_connection<T>(
     state: State<'_, ServerCertsManager>,
     window: WebviewWindow,
     on_prompt: Channel<SshPrompt>,
     server: ServerConfig,
-    mut detection_cancel: Option<watch::Receiver<bool>>,
+    mut kind: ConnectionOperation,
     operation: impl for<'a> FnOnce(
         &'a mut SshRemote<'_>,
         &'a ServerConfig,
@@ -436,6 +516,7 @@ async fn with_server_connection<T>(
     };
     let slot = state.slot(&server.id);
     let mut cancel = slot.cancel.subscribe();
+    let writes = matches!(kind, ConnectionOperation::Write);
     // Retain the lock on cancellation so a queued scan cannot reuse an interrupted session.
     let mut locked = None;
     let run = async {
@@ -492,26 +573,40 @@ async fn with_server_connection<T>(
         let manager = state.inner();
         let config = &server;
         let password: &exec::PasswordSource<'_> = &|| {
+            let mut cancelled = slot.cancel.subscribe();
             Box::pin(async move {
-                let _guard = manager.credentials.lock().await;
+                // A credential update signals disconnect while holding this lock.
+                let _guard = tokio::select! {
+                    biased;
+                    _ = cancelled.wait_for(|cancelled| *cancelled) => {
+                        return Err(error("SERVER_CERTS_DISCONNECTED"));
+                    }
+                    guard = manager.credentials.lock() => guard,
+                };
                 bound_password(&config.id, &config.session_id, get_zeroizing_password).await
             })
         };
-        let result = tokio::time::timeout(
-            SCAN_BUDGET,
-            operation(&mut remote, &server, password, &mut sudo.status),
-        )
-        .await;
+        let operation = operation(&mut remote, &server, password, &mut sudo.status);
+        let result = if writes {
+            // The writer bounds its phases and must reach rollback after an error.
+            operation.await
+        } else {
+            tokio::time::timeout(SCAN_BUDGET, operation)
+                .await
+                .unwrap_or_else(|_| Err(error("SERVER_CERTS_TIMEOUT")))
+        };
         ssh.deadline = IdleDeadline::after_use(Instant::now());
-        result.map_err(|_| error("SERVER_CERTS_TIMEOUT"))?
+        result
     };
     let result = tokio::select! {
         biased;
-        _ = cancel.wait_for(|cancelled| *cancelled) => Err(error("SERVER_CERTS_DISCONNECTED")),
+        _ = cancel.wait_for(|cancelled| *cancelled), if !writes => Err(error("SERVER_CERTS_DISCONNECTED")),
         _ = async {
-            match detection_cancel.as_mut() {
-                Some(cancel) => { let _ = cancel.wait_for(|cancelled| *cancelled).await; }
-                None => pending().await,
+            match &mut kind {
+                ConnectionOperation::Detection(cancel) => {
+                    let _ = cancel.wait_for(|cancelled| *cancelled).await;
+                }
+                _ => pending().await,
             }
         } => {
             if let Some(mut cached) = locked.take() {

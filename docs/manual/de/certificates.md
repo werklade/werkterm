@@ -131,10 +131,38 @@ Die Übersicht zeigt je Server einen Abschnitt **Server: <Name>** und je virtuel
 - Ist ein Schema-Ordner gesetzt, zeigt Werkterm jeden Eintrag als **Verwendet** oder **Von keinem virtuellen Host verwendet**.
 - Fehlt das sudo-Passwort oder lehnt sudo es ab, erscheint **sudo-Passwort festlegen**.
 
+### Erneuerung vorbereiten
+
+Werkterm erzeugt für ein Server-Zertifikat Schlüssel und CSR für den nächsten Zeitraum. Voraussetzung ist ein festgelegter Hauptordner. Das ausgestellte Zertifikat bleibt in dieser Version lokal; Hochladen und Aktivieren auf dem Server gehören nicht dazu.
+
+1. Auf der Karte des Zertifikats **Erneuerung vorbereiten** wählen. Im Menü **Weitere Aktionen** liegt die Aktion, bei Ablaufwarnung oder abgelaufenem Zertifikat steht sie direkt auf der Karte.
+2. Namen, **Zeitraum** und **Schlüsseltyp** prüfen. Werkterm schlägt den nächsten Zeitraum nach dem Schema des Servers vor, übernimmt die Namen des bisherigen Zertifikats und wählt einen Schlüssel gleichen Typs: EC behält die Kurve, RSA wird mindestens 3072 Bit, bei Ed25519 oder unbekanntem Typ entsteht RSA 3072 mit Warnhinweis. Zeitraum und Schlüsseltyp lassen sich ändern.
+3. Hinweise zu den Namen lesen. Den Namen mit `www.` vor der Hauptdomain (CN) nimmt Werkterm nicht in die Anforderung auf; er erscheint als Option für die Bestellung, viele CAs ergänzen ihn selbst.
+4. **Erneuerung vorbereiten** klicken.
+5. Den CSR bei der CA einreichen. Das ausgestellte Zertifikat (PEM, CRT, CER, CA-Bundle, P7B oder ZIP der CA) mit **Zertifikat importieren** übernehmen, entweder auf der Karte oder bei der vorbereiteten Erneuerung in der Übersicht.
+
+Wo Schlüssel und CSR entstehen, hängt vom Server ab:
+
+- **Mit Schema-Ordner:** Werkterm erzeugt Schlüssel und CSR mit `openssl` auf dem Server, in einem neuen Zeitraum-Ordner neben dem bisherigen (Eigentümer root, Schlüssel 0600, CSR 0644). Werkterm liest den privaten Schlüssel nie, sondern prüft nur den zurückgegebenen CSR (Signatur, Namen). sudo funktioniert wie bei der Abfrage. Scheitert ein Schritt, entfernt Werkterm, was es angelegt hat.
+- **Ohne Schema-Ordner** oder bei einem Zertifikat außerhalb des Schemas (z. B. Ordner `-current` als Symlink): Schlüssel und CSR entstehen lokal in einem Antragsordner im Hauptordner. Optional schützt eine Passphrase den Schlüssel.
+
+Vorbereitete Erneuerungen erscheinen in der Übersicht als lokaler Eintrag; die Abfrage des Servers zeigt die vorbereiteten Zeiträume je Zertifikat (**Erneuerung vorbereitet**).
+
+#### Erneuerung verwerfen
+
+Warnung: Werkterm löscht auf dem Server nichts. Die Befehle führt man selbst aus und prüft vorher, dass keine Konfiguration die Dateien verwendet.
+
+1. Bei der vorbereiteten Erneuerung **Verwerfen** wählen.
+2. Die Befehle für den Server nach **Aktualisieren** prüfen und mit **Befehle kopieren** übernehmen. Die Befehle `rm` und `rmdir` betreffen den vorbereiteten Schlüssel, den CSR und ihre Ordner.
+3. **Ins Archiv verschieben** archiviert den lokalen Ordner. Er lässt sich im Archiv wiederherstellen.
+
+Befehle erscheinen nur nach einer vollständigen, aktuellen Serverprüfung. Für Dateien, die ein virtueller Host verwendet, zeigt Werkterm keine. Konnte Werkterm die Konfiguration nicht vollständig lesen (`Include`, `Define`, Makro in einem vhost, TLS-vhost ohne eigene `SSLCertificateFile`/`SSLCertificateKeyFile`, nicht lesbarer vhost), zeigt es nur die Pfade ohne Befehle. Symlinks und Variablen, die auf die vorbereiteten Dateien zeigen, erkennt Werkterm nicht; vor dem Ausführen prüfen. Fehlt der lokale Ordner, zeigt **Verwerfen** weiterhin die Serverbefehle.
+
 ## Verifikation
 
 - Antrag: Im Hauptordner liegt ein neuer Ordner `<domain>-<Datum>` mit CSR und Schlüssel; die Übersicht zeigt **Antrag offen**.
 - Zertifikat im Ordner: Die Übersicht zeigt **Gültig** mit Ablaufdatum.
+- Erneuerung: Die Karte zeigt **Erneuerung vorbereitet** mit dem Zeitraum; auf dem Server liegen Schlüssel und CSR im neuen Zeitraum-Ordner.
 
 ## Fehlerbehebung
 

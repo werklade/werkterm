@@ -2,6 +2,7 @@ use crate::ui_error::ui_code;
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 use std::{
+    collections::HashSet,
     fmt::Write as _,
     fs::OpenOptions,
     io::{self, Read},
@@ -10,6 +11,7 @@ use std::{
 };
 use x509_parser::{
     certification_request::X509CertificationRequest,
+    cri_attributes::ParsedCriAttribute,
     error::X509Error,
     pem::parse_x509_pem,
     prelude::{
@@ -20,8 +22,8 @@ use x509_parser::{
 use zeroize::Zeroizing;
 
 pub(super) const UNRECOGNISED: &str = ui_code("CERT_UNRECOGNISED");
-const TOO_MANY: &str = ui_code("CERT_TOO_MANY");
-const MAX_CERTS: usize = 100;
+pub(super) const TOO_MANY: &str = ui_code("CERT_TOO_MANY");
+pub(super) const MAX_CERTS: usize = 100;
 pub(super) const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const DAY: i64 = 86_400;
 const PEM_BEGIN: &[u8] = b"-----BEGIN ";
@@ -224,18 +226,23 @@ fn pem_start(data: &[u8]) -> Option<usize> {
         .position(|window| window == PEM_BEGIN)
 }
 
-fn view_pem(
-    mut data: &[u8],
-    now: i64,
-    capture: &mut impl FnMut(&[u8]),
-) -> Result<CertView, String> {
-    let mut view = CertView::new("certificates");
-    while !data.is_empty() {
-        let end = pem_start(&data[PEM_BEGIN.len()..])
-            .map_or(data.len(), |offset| offset.saturating_add(PEM_BEGIN.len()));
-        let block = &data[..end];
-        data = &data[end..];
+pub(super) fn pem_blocks(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut remaining = pem_start(data).map_or(&[][..], |start| &data[start..]);
+    std::iter::from_fn(move || {
+        if remaining.is_empty() {
+            return None;
+        }
+        let end = pem_start(&remaining[PEM_BEGIN.len()..])
+            .map_or(remaining.len(), |offset| offset + PEM_BEGIN.len());
+        let (block, rest) = remaining.split_at(end);
+        remaining = rest;
+        Some(block)
+    })
+}
 
+fn view_pem(data: &[u8], now: i64, capture: &mut impl FnMut(&[u8])) -> Result<CertView, String> {
+    let mut view = CertView::new("certificates");
+    for block in pem_blocks(data) {
         let mut lines = block
             .split(|byte| *byte == b'\n')
             .map(|line| line.strip_suffix(b"\r").unwrap_or(line));
@@ -298,11 +305,50 @@ fn view_pem(
     view.finish()
 }
 
-fn parse_csr(data: &[u8]) -> Option<CsrView> {
+fn parse_csr_der(data: &[u8]) -> Option<X509CertificationRequest<'_>> {
     let (rest, csr) = X509CertificationRequest::from_der(data).ok()?;
+    rest.is_empty().then_some(csr)
+}
+
+pub(super) fn verified_csr_dns_names(pem: &str) -> Option<HashSet<String>> {
+    let pem = pem.trim();
+    let (header, _) = pem.split_once('\n')?;
+    let label = header
+        .trim_end_matches('\r')
+        .strip_prefix("-----BEGIN ")?
+        .strip_suffix("-----")?;
+    if !matches!(label, "CERTIFICATE REQUEST" | "NEW CERTIFICATE REQUEST")
+        || pem.lines().last()? != format!("-----END {label}-----")
+    {
+        return None;
+    }
+    let (rest, pem) = parse_x509_pem(pem.as_bytes()).ok()?;
     if !rest.is_empty() {
         return None;
     }
+    let csr = parse_csr_der(&pem.contents)?;
+    csr.verify_signature().ok()?;
+    csr.certification_request_info
+        .iter_attributes()
+        .filter_map(|attribute| match attribute.parsed_attribute() {
+            ParsedCriAttribute::ExtensionRequest(requested) => Some(&requested.extensions),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|extension| match extension.parsed_extension() {
+            ParsedExtension::SubjectAlternativeName(san) => Some(&san.general_names),
+            _ => None,
+        })
+        .flatten()
+        .map(|name| match name {
+            GeneralName::DNSName(name) => Some(name.to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn parse_csr(data: &[u8]) -> Option<CsrView> {
+    let csr = parse_csr_der(data)?;
     let subject = &csr.certification_request_info.subject;
     Some(CsrView {
         common_name: subject
@@ -394,7 +440,7 @@ fn subject_org(name: &x509_parser::x509::X509Name) -> SubjectOrg {
     }
 }
 
-fn format_sans<'a>(names: &'a [GeneralName<'a>]) -> impl Iterator<Item = String> + 'a {
+pub(super) fn format_sans<'a>(names: &'a [GeneralName<'a>]) -> impl Iterator<Item = String> + 'a {
     names.iter().filter_map(|name| match name {
         GeneralName::DNSName(name) => Some(format!("DNS:{}", escape_ui(name))),
         GeneralName::IPAddress(bytes) => san_ip(bytes).map(|ip| format!("IP:{ip}")),

@@ -1,5 +1,6 @@
 use super::{
     FAILED, base_directory, file_error, file_too_large, project,
+    renewal_record::{self, Mode},
     view::{self, CertInfo, MAX_FILE_BYTES, UNRECOGNISED, escape_ui},
 };
 use crate::ui_error::{code_of, ui_err};
@@ -34,7 +35,25 @@ struct StoreEntry {
     csr: Option<StoreCsr>,
     key: Option<StoreKey>,
     certificate: Option<StoreCertificate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    renewal: Option<StoreRenewal>,
     errors: Vec<StoreError>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StoreRenewal {
+    mode: Mode,
+    /// Stable id of the server connection; the name is only for display.
+    server_id: String,
+    server_name: String,
+    /// Server path of the certificate the renewal replaces.
+    certificate_path: String,
+    period: Option<String>,
+    key_on_server: bool,
+    /// Server paths of the prepared key and CSR, shown so the user can remove them by hand.
+    key_path: Option<String>,
+    csr_path: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -115,12 +134,20 @@ fn folder_date(name: &str) -> Option<(&str, &str)> {
 }
 
 pub(super) fn read_file(path: &Path) -> Result<Zeroizing<Vec<u8>>, String> {
+    read_file_with_limit(path, MAX_FILE_BYTES, "4 MiB")
+}
+
+pub(super) fn read_file_with_limit(
+    path: &Path,
+    max_bytes: u64,
+    limit: &str,
+) -> Result<Zeroizing<Vec<u8>>, String> {
     let check = |metadata: fs::Metadata| {
         if !metadata.is_file() {
             return Err(file_error(io::ErrorKind::InvalidInput.into()));
         }
-        if metadata.len() > MAX_FILE_BYTES {
-            return Err(file_too_large("4 MiB"));
+        if metadata.len() > max_bytes {
+            return Err(file_too_large(limit));
         }
         Ok(())
     };
@@ -155,8 +182,8 @@ pub(super) fn read_file(path: &Path) -> Result<Zeroizing<Vec<u8>>, String> {
         }
     }
     data.truncate(length);
-    if data.len() as u64 > MAX_FILE_BYTES {
-        return Err(file_too_large("4 MiB"));
+    if data.len() as u64 > max_bytes {
+        return Err(file_too_large(limit));
     }
     if data.len() as u64 > capacity {
         return Err(file_error(io::ErrorKind::InvalidData.into()));
@@ -167,7 +194,7 @@ pub(super) fn read_file(path: &Path) -> Result<Zeroizing<Vec<u8>>, String> {
 #[derive(Default)]
 pub(super) struct PemLabels {
     key: bool,
-    encrypted: bool,
+    pub(super) encrypted: bool,
     public: bool,
 }
 
@@ -264,6 +291,8 @@ fn file_paths(entry: &mut StoreEntry, path: &Path) -> Vec<PathBuf> {
         }
     };
     let mut paths = Vec::new();
+    let files = files
+        .filter(|file| !matches!(file, Ok(file) if file.file_name().eq_ignore_ascii_case(renewal_record::FILE_NAME)));
     for (index, file) in files.enumerate() {
         if index == MAX_FOLDER_ENTRIES {
             entry.error(entry.folder_name.clone(), &too_many_files());
@@ -273,7 +302,14 @@ fn file_paths(entry: &mut StoreEntry, path: &Path) -> Vec<PathBuf> {
             Ok(file) => {
                 let path = file.path();
                 match fs::symlink_metadata(&path) {
-                    Ok(metadata) if metadata.is_file() => paths.push(path),
+                    Ok(metadata) if metadata.is_file() => {
+                        if let Some(renewal) = &mut entry.renewal
+                            && extension(&path) == "key"
+                        {
+                            renewal.key_on_server = false;
+                        }
+                        paths.push(path);
+                    }
                     Ok(_) => {}
                     Err(error) => entry.error(filename(&path), &file_error(error)),
                 }
@@ -308,8 +344,25 @@ fn inspect_folder(path: &Path, project: Option<&str>, now: i64) -> StoreEntry {
         csr: None,
         key: None,
         certificate: None,
+        renewal: None,
         errors: Vec::new(),
     };
+    match renewal_record::read_record(path) {
+        Ok(Some(record)) => {
+            entry.renewal = Some(StoreRenewal {
+                mode: record.mode,
+                server_id: record.details.server_id,
+                server_name: record.details.server_name,
+                certificate_path: record.details.certificate_path,
+                period: record.details.period.map(|period| period.name),
+                key_on_server: record.mode == Mode::Server,
+                key_path: record.details.remote.key_path,
+                csr_path: record.details.remote.csr_path,
+            });
+        }
+        Ok(None) => {}
+        Err(error) => entry.error(renewal_record::FILE_NAME.into(), &error),
+    }
     let mut spki = None;
     let mut best_certificate = None;
     let mut paths = file_paths(&mut entry, path);
@@ -384,6 +437,9 @@ fn inspect_folder(path: &Path, project: Option<&str>, now: i64) -> StoreEntry {
                 }
             }
         }
+    }
+    if let Some(renewal) = &mut entry.renewal {
+        renewal.key_on_server &= entry.key.is_none();
     }
     entry.certificate = best_certificate.map(|(_, certificate)| certificate);
     entry
@@ -937,6 +993,43 @@ mod tests {
         assert!(cert["subject"].as_str().unwrap().contains("example.com"));
         assert_eq!(cert["issuer"], cert["subject"]);
         assert_eq!(issued["entries"][0]["errors"], json!([]));
+    }
+
+    #[test]
+    fn renewal_record_does_not_count_toward_folder_file_cap() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = fixture(temp.path());
+        let params = CertificateParams::new(vec!["example.com".into()]).unwrap();
+        let key = Zeroizing::new(KeyPair::generate().unwrap());
+        let csr = params.serialize_request(&*key).unwrap();
+        fs::write(folder.join("z.csr"), csr.der()).unwrap();
+        let key_pem = Zeroizing::new(key.serialize_pem());
+        fs::write(folder.join("z.key"), key_pem.as_bytes()).unwrap();
+        fs::write(
+            folder.join("z.crt"),
+            params.self_signed(&*key).unwrap().pem(),
+        )
+        .unwrap();
+        for index in 0..MAX_FOLDER_FILES - 3 {
+            fs::write(folder.join(format!("extra-{index}.txt")), b"").unwrap();
+        }
+        let record = json!({
+            "version": 1, "mode": "local", "createdAt": 0,
+            "serverId": "server", "serverName": "server", "certificatePath": "/etc/ssl/z.crt",
+            "previousFingerprintSha256": "ab".repeat(32), "layout": "none",
+            "remote": { "previousFiles": {} }, "names": ["example.com"]
+        });
+        fs::write(folder.join("WERKTERM-RENEWAL.JSON"), record.to_string()).unwrap();
+
+        let entry = list(temp.path().to_str().unwrap(), LIMITS)
+            .unwrap()
+            .entries
+            .remove(0);
+        assert_eq!(entry.csr.unwrap().file, "z.csr");
+        assert_eq!(entry.key.unwrap().file, "z.key");
+        assert_eq!(entry.certificate.unwrap().file, "z.crt");
+        assert!(entry.renewal.is_some());
+        assert!(entry.errors.is_empty());
     }
 
     #[test]

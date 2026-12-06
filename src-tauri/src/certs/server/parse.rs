@@ -70,30 +70,57 @@ pub(crate) struct SchemeDir {
     pub(crate) to: (u16, u8),
 }
 
+pub(super) type SchemeMonth = (u16, u8);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum DateOrder {
+    MonthFirst,
+    YearFirst,
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(super) struct SchemePeriodRange {
-    pub from: (u16, u8),
-    pub to: (u16, u8),
+    pub from: SchemeMonth,
+    pub to: SchemeMonth,
+    #[serde(skip)]
+    pub order: DateOrder,
 }
 
 pub(super) fn parse_period(name: &str) -> Option<SchemePeriodRange> {
-    fn period_date(date: &str) -> Option<(u16, u8)> {
-        let (first, second) = date.split_once('.')?;
-        let (year, month) = if first.len() == 2 {
-            (second, first)
-        } else {
-            (first, second)
-        };
-        let date = year_month(year, month)?;
-        (date.0 >= 1970).then_some(date)
-    }
-
     let (from, to) = name.split_once('-')?;
-    if from.split_once('.')?.0.len() != to.split_once('.')?.0.len() {
-        return None;
-    }
-    let (from, to) = (period_date(from)?, period_date(to)?);
-    (from <= to).then_some(SchemePeriodRange { from, to })
+    let order = if from.split_once('.')?.0.len() == 2 {
+        DateOrder::MonthFirst
+    } else {
+        DateOrder::YearFirst
+    };
+    let date = |value: &str| {
+        let (first, second) = value.split_once('.')?;
+        let date = match order {
+            DateOrder::MonthFirst => year_month(second, first),
+            DateOrder::YearFirst => year_month(first, second),
+        }?;
+        (date.0 >= 1970).then_some(date)
+    };
+    let (from, to) = (date(from)?, date(to)?);
+    (from <= to).then_some(SchemePeriodRange { from, to, order })
+}
+
+pub(super) fn format_period(from: SchemeMonth, to: SchemeMonth, order: DateOrder) -> String {
+    let date = |(year, month)| match order {
+        DateOrder::MonthFirst => format!("{month:02}.{year:04}"),
+        DateOrder::YearFirst => format!("{year:04}.{month:02}"),
+    };
+    format!("{}-{}", date(from), date(to))
+}
+
+pub(super) fn valid_path_segment(name: &str) -> bool {
+    (1..=255).contains(&name.len())
+        && !matches!(name, "." | "..")
+        && !name.starts_with('-')
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'@' | b'+' | b'-')
+        })
 }
 
 pub(crate) fn parse_vhosts_dump(output: &str) -> Result<VhostDump, ParseError> {
@@ -337,6 +364,11 @@ fn collect_directive(content: &str, server_root: Option<&str>, tls: &mut VhostTl
                 tls.unresolved = true;
                 tls.macro_uses.push(invocation.to_owned());
             }
+            return;
+        }
+        // Included files are not followed: directives in them (e.g. a key file) stay unknown.
+        "include" | "includeoptional" => {
+            tls.unresolved |= !rest.trim().is_empty();
             return;
         }
         "servername" | "serveralias" | "sslengine" => {
@@ -652,6 +684,16 @@ VirtualHost configuration:
         assert_eq!(tls.ca_certificate_files, [r"/opt/httpd/ssl/a\b.pem"]);
         assert!(tls.conditional);
         assert!(!tls.unresolved);
+    }
+
+    #[test]
+    fn includes_inside_a_vhost_mark_it_unresolved() {
+        for directive in ["Include", "IncludeOptional", "include"] {
+            let config = format!(
+                "<VirtualHost *:443>\nSSLCertificateFile /c/a.crt\n{directive} /etc/apache2/ssl-a.conf\n</VirtualHost>"
+            );
+            assert!(parse_vhost_block(&config, 1, Some("")).unwrap().unresolved);
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core";
 import { t } from "../i18n";
 import { errorText } from "./backendError";
-import { expiryListCell, formatDate } from "./certs";
+import { expiryListCell, formatDate, type SubjectOrg } from "./certs";
 import type { SavedSession } from "./sessions";
 import type { SshPrompt } from "./ssh";
 
@@ -25,14 +25,30 @@ export type ChainStatus = { status: "present" | "viaCaFile"; count: number } | {
 export type KeyStatus = { status: "match" | "missing" | "mismatch" | "encrypted" | "invalid" }
   | { status: "notReadable"; sudoNeeded: boolean };
 
+export type PublicKeyInfo = { kind: "rsa"; bits: number } | { kind: "ec"; curve: string } | { kind: "ed25519" } | { kind: "unknown" };
+
+/** Period folder newer than the certificate's period with a key and/or CSR but no certificate yet. */
+export interface PreparedPeriod {
+  period: string;
+  keyPath: string | null;
+  csrPath: string | null;
+}
+
 export interface CertificateSummary {
+  /** SSLCertificateFile path as configured. */
+  path: string;
   subjectCn: string | null;
+  /** Subject O of the leaf; null when absent (e.g. DV certificates). */
+  subjectOrg: string | null;
+  publicKey: PublicKeyInfo;
   sans: string[];
   issuer: string;
   notBefore: number;
   notAfter: number;
   fingerprintSha256: string;
   daysLeft: number;
+  /** Only filled for certificates inside the configured store layout. */
+  preparedPeriods: PreparedPeriod[];
 }
 
 export interface VhostTls {
@@ -68,6 +84,66 @@ export interface ScannedVhost {
 }
 
 export type SchemeMonth = [year: number, month: number];
+export interface RenewalTarget {
+  certificatePath: string;
+  fingerprintSha256: string;
+}
+
+export interface RenewalMonths {
+  from: SchemeMonth;
+  to: SchemeMonth;
+}
+
+export interface RenewalPlan {
+  layout: "nested" | "flat" | "none";
+  domainFolder: string | null;
+  previousPeriod: string | null;
+  period: RenewalMonths & { name: string; order: "monthFirst" | "yearFirst" };
+  names: string[];
+  orderOptions: string[];
+  droppedNames: string[];
+  subjectOrg: SubjectOrg;
+  publicKey: string;
+  suggestedKey: { kind: "rsa"; bits: number } | { kind: "ec"; curve: string };
+  keyPath: string | null;
+  csrPath: string | null;
+  certFolder: string | null;
+  previousFiles: { certificate: string; key: string | null; chain: string | null };
+  create: { kind: "dir" | "file"; path: string; mode: number; uid: number | null; gid: number | null }[];
+  openssl: { available: boolean; path: string | null; version: string | null };
+  sudoStatus: SudoStatus;
+  warnings: string[];
+}
+
+export interface RenewalExpect {
+  periodName: string;
+  keyPath: string;
+  csrPath: string;
+  names: string[];
+  create: string[];
+}
+
+export type RenewalKey = { kind: "rsa"; bits: 2048 | 3072 | 4096 } | { kind: "ec"; curve: "P-256" | "P-384" };
+
+export interface RenewalPrepareOptions {
+  target: RenewalTarget;
+  period?: RenewalMonths;
+  expect: RenewalExpect;
+  key?: RenewalKey;
+  subjectOrg?: string | null;
+  store: { base: string; project?: string };
+}
+
+export interface PreparedRenewal {
+  recordFolder: string;
+  period: RenewalPlan["period"];
+  keyPath: string;
+  csrPath: string;
+  csrPem: string;
+  created: string[];
+  warnings: string[];
+}
+
 export type SchemeFolderEntry = { name: string; used: boolean; linkTarget: string | null } & (
   | { kind: "scheme"; fqdn: string; from: SchemeMonth; to: SchemeMonth }
   | { kind: "other" }
@@ -174,6 +250,26 @@ export function serverScanKey(connection: ServerConnection, revision: number, se
 
 export const serverScan = (server: ServerConnection, onPrompt: Channel<SshPrompt>) =>
   invoke<ServerScan>("server_certs_scan", { server, onPrompt });
+export const planServerRenewal = (
+  server: ServerConnection,
+  onPrompt: Channel<SshPrompt>,
+  target: RenewalTarget,
+  period?: RenewalMonths,
+) => invoke<RenewalPlan>("server_certs_renewal_plan", { server, onPrompt, target, period });
+
+export const prepareServerRenewal = (
+  server: ServerConnection,
+  onPrompt: Channel<SshPrompt>,
+  options: RenewalPrepareOptions,
+) => invoke<PreparedRenewal>("server_certs_renewal_prepare", { ...options, server, onPrompt });
+
+/** Per-vhost warnings; the per-vhost "prepared renewal unreadable" repeats the global key folder warning and is hidden then. */
+export function vhostWarningCodes(vhost: ScannedVhost, scanWarnings: readonly string[]): string[] {
+  const hideUnreadable = scanWarnings.includes("SERVER_CERTS_KEY_FOLDER_UNREADABLE");
+  return vhost.warnings.filter(code => code !== vhost.certificateError
+    && !(hideUnreadable && code === "SERVER_CERTS_PREPARED_UNREADABLE"));
+}
+
 export const detectServerStore = (
   server: Required<Pick<ServerConnection, "id" | "name" | "sessionId" | "sudo" | "warnDays">>,
   onPrompt: Channel<SshPrompt>,

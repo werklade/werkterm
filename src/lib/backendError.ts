@@ -45,6 +45,8 @@ function messageKey(code: string, args: Record<string, string>): string | null {
 function translatedArgs(args: Record<string, string>): Record<string, string> {
   const result = { ...args };
   if ("error" in args) result.error = errorText(args.error);
+  // Incomplete-operation errors name the underlying code as `cause`.
+  if ("cause" in args && hasText(`error.${args.cause}`)) result.cause = errorText(args.cause);
   if ("errors" in args) {
     try {
       const list: unknown = JSON.parse(args.errors);

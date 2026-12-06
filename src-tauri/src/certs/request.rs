@@ -52,9 +52,9 @@ pub struct KeyChoice {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestResult {
-    folder: String,
-    key_path: String,
-    csr_path: String,
+    pub(super) folder: String,
+    pub(super) key_path: String,
+    pub(super) csr_path: String,
     csr_pem: String,
     subject: String,
     names: Vec<String>,
@@ -115,7 +115,7 @@ fn request_names(input: &RequestInput) -> Result<(String, Vec<String>), String> 
 }
 
 // time's now_local requires its local-offset feature, which this crate does not enable.
-fn local_date(now: OffsetDateTime) -> Option<Date> {
+pub(super) fn local_date(now: OffsetDateTime) -> Option<Date> {
     #[cfg(unix)]
     {
         let timestamp = i128::from(now.unix_timestamp()).try_into().ok()?;
@@ -147,7 +147,7 @@ fn local_date(now: OffsetDateTime) -> Option<Date> {
     }
 }
 
-fn reserve_folder(base_dir: &Path, stem: &str, date: Date) -> Result<PathBuf, String> {
+pub(super) fn reserve_folder(base_dir: &Path, stem: &str, date: Date) -> Result<PathBuf, String> {
     let name = format!("{stem}-{date}");
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = fs::DirBuilder::new();
@@ -165,11 +165,11 @@ fn reserve_folder(base_dir: &Path, stem: &str, date: Date) -> Result<PathBuf, St
         match builder.create(&folder) {
             Ok(()) => {
                 // Windows: replace the inherited DACL before any key material is written.
-                return match restrict_to_user(&folder, true) {
+                return match secure_folder(&folder) {
                     Ok(()) => Ok(folder),
                     Err(error) => {
                         let _ = fs::remove_dir(&folder);
-                        Err(restrict_error(error))
+                        Err(error)
                     }
                 };
             }
@@ -180,6 +180,40 @@ fn reserve_folder(base_dir: &Path, stem: &str, date: Date) -> Result<PathBuf, St
     Err(invalid("folder_exhausted").into())
 }
 
+fn secure_folder(folder: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).map_err(file_error)?;
+    }
+    restrict_to_user(folder, true).map_err(restrict_error)
+}
+
+pub(super) fn normalize_names(names: &mut Vec<String>) {
+    let mut seen = HashSet::new();
+    names.retain_mut(|name| {
+        *name = name.trim().to_ascii_lowercase();
+        seen.insert(name.clone())
+    });
+}
+
+pub(super) fn validate_names(names: &[String]) -> Result<(), String> {
+    if names.is_empty() || names.len() > csr::MAX_NAMES {
+        return Err(invalid("sans").into());
+    }
+    for (index, name) in names.iter().enumerate() {
+        if !csr::dns_valid(name, true) || name.parse::<IpAddr>().is_ok() {
+            return Err(invalid("sans").arg("index", index.to_string()).into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn request_stem(name: &str) -> String {
+    name.strip_prefix("*.")
+        .map_or_else(|| name.to_owned(), |domain| format!("wildcard.{domain}"))
+}
+
 fn write_request(
     folder: &Path,
     key_path: &Path,
@@ -188,11 +222,6 @@ fn write_request(
     write_csr: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let result = (|| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).map_err(file_error)?;
-        }
         keys::save(key, key_path, passphrase, false)?;
         if let Err(error) = write_csr() {
             let _ = fs::remove_file(key_path);
@@ -206,29 +235,65 @@ fn write_request(
     result
 }
 
-fn create_request(mut request: RequestInput, date: Date) -> Result<RequestResult, String> {
-    let base_dir = base_directory(&request.base_dir)?;
-    let base_dir = match &request.project {
-        Some(project) => project_dir(&base_dir, project)?,
-        None => base_dir,
+pub(super) fn request_base(base: &str, project: Option<&str>) -> Result<PathBuf, String> {
+    let base = base_directory(base)?;
+    match project {
+        Some(project) => project_dir(&base, project),
+        None => Ok(base),
+    }
+}
+
+fn create_request(request: RequestInput, date: Date) -> Result<RequestResult, String> {
+    let (stem, names) = match request_names(&request) {
+        Ok(value) => value,
+        Err(error) => {
+            request_base(&request.base_dir, request.project.as_deref())?;
+            return Err(error);
+        }
     };
-    let (stem, names) = request_names(&request)?;
-    let (params, subject) = csr::prepare(&names, request.organization.take().unwrap_or_default())?;
+    create_request_with_names(
+        &request.base_dir,
+        request.project.as_deref(),
+        &stem,
+        names,
+        request.organization,
+        request.key,
+        request.passphrase.as_deref().map(String::as_str),
+        date,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn create_request_with_names(
+    base: &str,
+    project: Option<&str>,
+    stem: &str,
+    names: Vec<String>,
+    org: Option<OrgInput>,
+    key: KeyChoice,
+    passphrase: Option<&str>,
+    date: Date,
+) -> Result<RequestResult, String> {
+    let base_dir = request_base(base, project)?;
+    let (params, subject) = csr::prepare(&names, org.unwrap_or_default())?;
     if !matches!(
-        (request.key.kind.as_str(), request.key.bits),
+        (key.kind.as_str(), key.bits),
         ("rsa", None | Some(2048 | 3072 | 4096)) | ("p256" | "p384", None)
     ) {
         return Err(invalid("key").into());
     }
-    let passphrase = request.passphrase.as_deref().map(String::as_str);
     if passphrase.is_some_and(|text| text.len() > 4096) {
         return Err(invalid("passphrase").into());
     }
+    validate_names(&names)?;
+    if stem != request_stem(&names[0]) {
+        return Err(invalid("domain").into());
+    }
     let passphrase = passphrase.filter(|text| !text.is_empty());
-    let (key, mut key_description) = keys::generate(&request.key.kind, request.key.bits)?;
+    let (key, mut key_description) = keys::generate(&key.kind, key.bits)?;
     key_description.encrypted = passphrase.is_some();
     let csr_pem = csr::create(&key, &params)?;
-    let folder = reserve_folder(&base_dir, &stem, date)?;
+    let folder = reserve_folder(&base_dir, stem, date)?;
     let key_path = folder.join(format!("{stem}.key"));
     let csr_path = folder.join(format!("{stem}.csr"));
     write_request(&folder, &key_path, &key, passphrase, || {
@@ -377,6 +442,22 @@ mod tests {
         assert_eq!(
             create_request(decode(value), date()).unwrap_err(),
             String::from(invalid("sans").arg("index", "1"))
+        );
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn long_domain_with_www_reports_common_name_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let label = "a".repeat(63);
+        let domain = format!("{label}.{label}.{label}.{}", "b".repeat(58));
+        assert_eq!(domain.len(), 250);
+        let mut value = input(temp.path());
+        value["domain"] = json!(domain);
+        value["includeWww"] = json!(true);
+        assert_eq!(
+            create_request(decode(value), date()).unwrap_err(),
+            String::from(invalid("common_name"))
         );
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
     }

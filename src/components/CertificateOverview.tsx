@@ -19,6 +19,9 @@ import { NewProjectForm, MoveDialog } from "./CertificateProjects";
 import { CertGuide, CertSetupPanel, chooseCertFolder } from "./CertificateSetup";
 import { ServerConnections } from "./ServerConnections";
 import { ServerSection } from "./ServerSection";
+import type { RenewalAction } from "./renewal/RenewalActions";
+import { RenewalHost } from "./renewal/RenewalHost";
+import { canDiscardRenewal, recordPaths, snapshotLivePaths } from "../lib/renewal";
 import { filterServerVhosts, serverExpiryLines, serverScanKey, type ServerConnection, type ServerScan } from "../lib/servers";
 import { NpmConnections } from "./NpmConnections";
 import { NpmSection } from "./NpmSection";
@@ -157,7 +160,9 @@ export function ExportDialog({ entry, onClose }: { entry: StoreEntry; onClose():
 }
 
 /** One store folder: state badge, validity, names, key and file errors, with the entry actions. */
-export function EntryCard({ entry, now, onView, onReveal, onExport, onMove, onArchive, onRestore, onDelete, archiveBusy, onUpload, npmWriting, profile }: { entry: StoreEntry; now: number; onView(): void; onReveal(): void; onExport(): void; onMove?(): void; onArchive?(): void; onRestore?(): void; onDelete?(): void; archiveBusy?: boolean; onUpload?(): void; npmWriting?: boolean;
+export function EntryCard({ entry, now, onView, onReveal, onExport, onMove, onArchive, onRestore, onDelete, archiveBusy, onUpload, npmWriting, onImport, onDiscard, profile }: { entry: StoreEntry; now: number; onView(): void; onReveal(): void; onExport(): void; onMove?(): void; onArchive?(): void; onRestore?(): void; onDelete?(): void; archiveBusy?: boolean; onUpload?(): void; npmWriting?: boolean;
+  /** Prepared renewal (entry has a renewal record): import the CA's certificate, or discard the renewal. */
+  onImport?(): void; onDiscard?(): void;
   /** Profile row of the card; absent: no row. `readOnly` (archived entries) shows the automatic result without buttons. */
   profile?: Pick<ProfileFieldProps, "profiles" | "onProfilesChange" | "assignment" | "onAssign" | "readOnly"> }) {
   const t = useT();
@@ -166,7 +171,15 @@ export function EntryCard({ entry, now, onView, onReveal, onExport, onMove, onAr
   const expired = !!certificate && certificate.notAfter <= now;
   const uploadReasonId = useId();
   const names = certificate?.names ?? entry.csr?.names ?? [];
-  const keyText = [entry.csr?.keyDescription, entry.key ? (entry.key.encrypted ? t("cert.overview.key.encrypted") : t("cert.overview.key.plain")) : t("cert.overview.key.missing")].filter(Boolean).join(", ");
+  const renewal = entry.renewal;
+  const keyFileText = entry.key
+    ? t(entry.key.encrypted ? "cert.overview.key.encrypted" : "cert.overview.key.plain")
+    : renewal?.keyOnServer ? "" : t("cert.overview.key.missing");
+  const keyText = [entry.csr?.keyDescription, keyFileText].filter(Boolean).join(", ");
+  const renewalText = [
+    renewal?.keyOnServer && t("cert.overview.key.onServer", { server: renewal.serverName }),
+    renewal?.period && t("cert.overview.renewalPeriod", { period: renewal.period }),
+  ].filter(Boolean).join(" · ");
   const days = state.daysLeft;
   const remaining = certificate && days !== null ? (days < 0 ? tp("cert.overview.daysAgo", Math.max(1, -days)) : days === 0 ? t("cert.overview.expiresToday") : tp("cert.overview.daysLeft", days)) : "";
   return <article className="cert-card" aria-label={entry.domain}>
@@ -181,16 +194,19 @@ export function EntryCard({ entry, now, onView, onReveal, onExport, onMove, onAr
       {entry.project && <div className="cert-field"><dt>{t("cert.project.label")}</dt><dd>{entry.project}</dd></div>}
       {certificate && <div className="cert-field"><dt>{t("cert.overview.validUntil")}</dt><dd>{`${formatDate(certificate.notAfter)} (${remaining})`}</dd></div>}
       {certificate && <div className="cert-field"><dt>{t("cert.field.issuer")}</dt><dd>{certificate.issuer || "–"}</dd></div>}
-      <div className="cert-field"><dt>{t("cert.overview.key")}</dt><dd>{keyText}</dd></div>
+      {keyText && <div className="cert-field"><dt>{t("cert.overview.key")}</dt><dd>{keyText}</dd></div>}
       {profile && <CertificateProfileField {...profile} subject={entrySubjectOrg(entry)} project={entry.project} />}
       <div className="cert-field cert-field-wide"><dt>{t("cert.req.result.names")}</dt><dd>{names.length ? <ul className="cert-sans">{names.map(name => <li key={name}>{name}</li>)}</ul> : "–"}</dd></div>
     </dl>
+    {renewalText && <p className="cert-muted cert-hint">{renewalText}</p>}
     {state.kind === "mismatch" && <p className="cert-notice cert-notice-bad">{t("cert.overview.mismatchNote")}</p>}
     {entry.errors.length > 0 && <div className="cert-notice cert-notice-warn"><ul className="cert-store-errors">{entry.errors.map((item, index) => <li key={index}>{`${item.file}: ${errorText(item.code)}`}</li>)}</ul></div>}
     <div className="cert-row cert-store-actions">
       <button type="button" disabled={!entryViewSource(entry)} onClick={onView}>{t("cert.tab.view")}</button>
       <button type="button" onClick={onReveal}>{t("cert.overview.openFolder")}</button>
       <button type="button" disabled={!certificate} onClick={onExport}>{t("cert.overview.export")}</button>
+      {onImport && <button type="button" disabled={archiveBusy} onClick={onImport}>{t("renewal.import.open")}</button>}
+      {onDiscard && <button type="button" disabled={archiveBusy} onClick={onDiscard}>{t("renewal.discard.open")}</button>}
       {onUpload && <button type="button" disabled={expired || npmWriting} aria-describedby={expired ? uploadReasonId : undefined}
         onClick={onUpload}>{t("npm.write.upload.open")}</button>}
       {onMove && <button type="button" onClick={onMove}>{t("cert.overview.move")}</button>}
@@ -436,6 +452,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   // null: follow the default (open while the overview is empty); a click overrides it.
   const [guide, setGuide] = useToolDraft<boolean | null>("overview.guide", null, value => value === null || typeof value === "boolean");
   const [exporting, setExporting] = useState<StoreEntry | null>(null);
+  const [renewalAction, setRenewalAction] = useState<RenewalAction | null>(null);
 
   const load = async (includeArchive = archiveOpen || archiveRequested.current) => {
     if (!folder) return;
@@ -472,7 +489,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
     guard.invalidate(); setList(null); setLoading(false); setError(""); setMoving(null); setNewProject(false);
     archiveRequested.current = false;
     setArchived(null); setArchiveError(""); setRemoving(null); setActionError(""); setStatus("");
-    setExporting(null); setNpmSnapshots(new Map()); setNpmAction(null); setNpmStatus(null); setNpmWriteError(null); setNpmWriteNotice(null);
+    setExporting(null); setRenewalAction(null); setNpmSnapshots(new Map()); setNpmAction(null); setNpmStatus(null); setNpmWriteError(null); setNpmWriteNotice(null);
   }, [folder]);
   useEffect(() => { if (folder && active) void loadRef.current(); }, [folder, active]);
   useEffect(() => {
@@ -629,6 +646,14 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   };
 
   const archiveBase = archived?.root ?? joinPath(folder, "_archive");
+  // Live paths from the current scan of the record's server; null (server not checked) without one.
+  const serverLive = (entry: StoreEntry) => {
+    const id = entry.renewal?.serverId;
+    if (!id) return null;
+    const connection = serverConnections.find(item => item.id === id);
+    const key = connection && serverScanKey(connection, serverRevisions.get(id) ?? 0, sessions);
+    return snapshotLivePaths(serverSnapshots.get(id), key);
+  };
   const renderEntry = (entry: StoreEntry, inArchive: boolean) => {
     const target = { path: entry.path, name: entry.folderName, project: false, entries: [entry] };
     const key = entryAssignmentKey(entry);
@@ -636,6 +661,8 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       profile={inArchive ? { profiles, onProfilesChange, readOnly: true } : { profiles, onProfilesChange, assignment: profileAssignment(assignments, key), onAssign: value => onAssign(key, value) }}
       onUpload={!inArchive && entry.certificate && entry.key && npmTargets.length ? () => openNpmAction({ kind: "upload", entry }) : undefined}
       npmWriting={!!npmWriting}
+      onImport={!inArchive && entry.renewal ? () => setRenewalAction({ kind: "import", entry }) : undefined}
+      onDiscard={!inArchive && canDiscardRenewal(entry) ? () => setRenewalAction({ kind: "discard", entry, remote: recordPaths(entry), live: serverLive(entry) }) : undefined}
       onMove={inArchive ? undefined : () => setMoving(entry)}
       onArchive={inArchive ? undefined : () => void prepareRemoval("archive", target)}
       onRestore={inArchive ? () => void actOnFolder("restore", target) : undefined}
@@ -717,6 +744,9 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
         onClose={() => { setRemoving(null); setActionError(""); }}
         onConfirm={() => void actOnFolder(removing.mode, removing.target)} onExport={setExporting} />}
       {exporting && <ExportDialog entry={exporting} onClose={() => setExporting(null)} />}
+      {renewalAction && renewalAction.kind !== "prepare" && <RenewalHost action={renewalAction} onClose={() => setRenewalAction(null)} context={{
+        folder, profiles, promptChannel: npmPromptChannel, onCopy, onChanged: () => void loadRef.current(),
+      }} />}
       {moving && list && <MoveDialog entry={moving} baseDir={folder} projects={list.projects} onClose={() => setMoving(null)} onMoved={moved}
         onMoveDone={(entry, location) => onAssignmentMove(entryAssignmentKey(entry), assignmentKey(location.project, location.folderName))} />}
     </> : <CertSetupPanel onChosen={onChooseFolder} />}
@@ -743,7 +773,8 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       promptChannel={npmPromptChannel} query={query} onlyProblems={view.onlyProblems}
       onSnapshot={scan => updateServerSnapshot(connection.id, scan ? {
         key, scan,
-      } : null)} onEdit={() => setServerDialog({ id: connection.id })} />)}
+      } : null)} onEdit={() => setServerDialog({ id: connection.id })}
+      store={{ folder, entries, profiles, onCopy, onLocalChange: () => void loadRef.current() }} />)}
     {serverDialog && <ServerConnections connections={serverConnections} sessions={sessions} initialId={serverDialog.id} promptChannel={npmPromptChannel}
       onUpsert={connection => onServerChange(current => current.some(item => item.id === connection.id)
         ? current.map(item => item.id === connection.id ? connection : item) : [...current, connection])}

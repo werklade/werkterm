@@ -1,3 +1,5 @@
+pub(super) use super::write::RemoteWrite;
+
 use super::{
     ServerConfig, StoreLayout, error,
     exec::{ExecOutput, MAX_BYTES, PasswordSource},
@@ -5,6 +7,10 @@ use super::{
         SchemeDir, SchemePeriodRange, VhostDump, VhostRef, VhostTls, parse_period,
         parse_scheme_dir, parse_vhost_block, parse_vhosts_dump, valid_remote_path_text,
         validate_remote_path,
+    },
+    renewal::{
+        PublicKeyInfo,
+        prepared::{PREPARED_UNREADABLE, PreparedLookup, PreparedPeriod},
     },
 };
 use crate::{
@@ -41,7 +47,7 @@ pub(super) enum ReadError {
 }
 
 impl ReadError {
-    fn code(self) -> &'static str {
+    pub(super) fn code(self) -> &'static str {
         match self {
             Self::NotFound => "SERVER_CERTS_FILE_MISSING",
             Self::Denied => "SERVER_CERTS_FILE_DENIED",
@@ -60,6 +66,13 @@ pub(super) struct FolderItem {
 
 pub(super) trait Remote {
     async fn exec(&mut self, command: &str) -> Result<ExecOutput, String>;
+    fn exec_with_stdin(
+        &mut self,
+        command: &str,
+        stdin: &[u8],
+        password: Option<&PasswordSource<'_>>,
+        stdout_limit: usize,
+    ) -> impl Future<Output = Result<ExecOutput, String>> + Send;
     async fn elevated_dump(
         &mut self,
         action: &str,
@@ -93,6 +106,15 @@ pub(crate) enum SudoStatus {
 }
 
 impl SudoStatus {
+    pub(super) fn error_code(self) -> &'static str {
+        match self {
+            Self::PasswordMissing => "SUDO_PASSWORD",
+            Self::WrongPassword => "SUDO_WRONG_PASSWORD",
+            Self::Denied => "SUDO_DENIED",
+            _ => "SUDO_FAILED",
+        }
+    }
+
     fn blocks_elevation(self) -> bool {
         matches!(
             self,
@@ -144,17 +166,22 @@ struct ScannedVhost {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CertificateSummary {
+    /// The `SSLCertificateFile` path as configured.
+    path: String,
     subject_cn: Option<String>,
+    subject_org: Option<String>,
+    public_key: PublicKeyInfo,
     sans: Vec<String>,
     issuer: String,
     not_before: i64,
     not_after: i64,
     fingerprint_sha256: String,
     days_left: i64,
+    prepared_periods: Vec<PreparedPeriod>,
 }
 
 impl CertificateSummary {
-    fn new(info: &CertInfo, remaining: i64) -> Self {
+    fn new(path: &str, info: &CertInfo, remaining: i64) -> Self {
         let subject_cn = X509Name::from_der(&info.subject_der)
             .ok()
             .and_then(|(_, subject)| {
@@ -163,14 +190,19 @@ impl CertificateSummary {
                     .find_map(|cn| cn.as_str().ok())
                     .map(crate::certs::view::escape_ui)
             });
+        let organization = &info.subject_org.organization;
         Self {
+            path: path.to_owned(),
             subject_cn,
+            subject_org: (!organization.is_empty()).then(|| organization.clone()),
+            public_key: PublicKeyInfo::from_description(&info.public_key),
             sans: info.sans.clone(),
             issuer: info.issuer.clone(),
             not_before: info.not_before,
             not_after: info.not_after,
             fingerprint_sha256: info.sha256.clone(),
             days_left: remaining.div_euclid(86400),
+            prepared_periods: Vec::new(),
         }
     }
 }
@@ -264,8 +296,8 @@ impl PartStatus {
     }
 }
 
-struct Discovery<'a, R> {
-    remote: &'a mut R,
+pub(super) struct Discovery<'a, R> {
+    pub(super) remote: &'a mut R,
     sudo_status: &'a mut SudoStatus,
     get_password: &'a PasswordSource<'a>,
     sftp_failed: bool,
@@ -277,13 +309,17 @@ struct Discovery<'a, R> {
 }
 
 impl<R: Remote> Discovery<'_, R> {
-    fn record_sudo(&mut self, status: SudoStatus) {
+    pub(super) fn sudo_status(&self) -> SudoStatus {
+        *self.sudo_status
+    }
+
+    pub(super) fn record_sudo(&mut self, status: SudoStatus) {
         if *self.sudo_status == SudoStatus::NotNeeded || status.blocks_elevation() {
             *self.sudo_status = status;
         }
     }
 
-    async fn elevated(&mut self) -> bool {
+    pub(super) async fn elevated(&mut self) -> bool {
         if self.sudo_status.blocks_elevation() || self.sftp_failed {
             return false;
         }
@@ -295,7 +331,16 @@ impl<R: Remote> Discovery<'_, R> {
         !self.sftp_failed
     }
 
-    fn count_read(&mut self) -> Result<(), ReadError> {
+    /// Fails with `Limit` (and records it) when no read is left for a sudo retry.
+    pub(in crate::certs::server) fn retry_budget(&mut self) -> Result<(), ReadError> {
+        if self.file_reads >= MAX_READS {
+            self.hit_read_limit = true;
+            return Err(ReadError::Limit);
+        }
+        Ok(())
+    }
+
+    pub(super) fn count_read(&mut self) -> Result<(), ReadError> {
         if self.file_reads >= MAX_READS {
             self.hit_read_limit = true;
             return Err(ReadError::Limit);
@@ -313,7 +358,7 @@ impl<R: Remote> Discovery<'_, R> {
         Ok(bytes)
     }
 
-    async fn file(&mut self, path: &str) -> Result<Zeroizing<Vec<u8>>, ReadError> {
+    pub(super) async fn file(&mut self, path: &str) -> Result<Zeroizing<Vec<u8>>, ReadError> {
         validate_remote_path(path).map_err(|_| ReadError::InvalidPath)?;
         // Variables in Apache directives need Apache's expansion context.
         if path.contains("${") {
@@ -402,7 +447,7 @@ impl<R: Remote> Discovery<'_, R> {
                 let remaining = leaf.not_after.saturating_sub(now);
                 vhost
                     .certificates
-                    .push(CertificateSummary::new(leaf, remaining));
+                    .push(CertificateSummary::new(path, leaf, remaining));
                 let expiry = if remaining < 0 {
                     ExpiryState::Expired
                 } else if remaining <= i64::from(warn_days) * 86400 {
@@ -796,26 +841,7 @@ impl<R: Remote> Discovery<'_, R> {
     }
 
     async fn link_target(&mut self, path: &str, prefix: &str, elevated: bool) -> Option<String> {
-        self.count_read().ok()?;
-        // Re-establishes the elevated SFTP session if a transport error dropped it.
-        if elevated && !self.elevated().await {
-            return None;
-        }
-        let target = match self.remote.read_link(path, elevated).await {
-            Err(ReadError::Denied) if !elevated => {
-                if self.file_reads >= MAX_READS {
-                    self.hit_read_limit = true;
-                    return None;
-                }
-                if !self.elevated().await {
-                    return None;
-                }
-                self.count_read().ok()?;
-                self.remote.read_link(path, true).await
-            }
-            result => result,
-        }
-        .ok()?;
+        let target = self.read_link(path, elevated).await.ok()?;
         if !valid_remote_path_text(&target) {
             return None;
         }
@@ -827,9 +853,35 @@ impl<R: Remote> Discovery<'_, R> {
         };
         validate_remote_path(&normalize_absolute_path(&absolute)).ok()
     }
+
+    pub(super) async fn read_link(
+        &mut self,
+        path: &str,
+        elevated: bool,
+    ) -> Result<String, ReadError> {
+        self.count_read()?;
+        // Re-establishes the elevated SFTP session if a transport error dropped it.
+        if elevated && !self.elevated().await {
+            return Err(ReadError::Denied);
+        }
+        match self.remote.read_link(path, elevated).await {
+            Err(ReadError::Denied) if !elevated => {
+                if self.file_reads >= MAX_READS {
+                    self.hit_read_limit = true;
+                    return Err(ReadError::Limit);
+                }
+                if !self.elevated().await {
+                    return Err(ReadError::Denied);
+                }
+                self.count_read()?;
+                self.remote.read_link(path, true).await
+            }
+            result => result,
+        }
+    }
 }
 
-fn child_path(parent: &str, child: &str) -> String {
+pub(super) fn child_path(parent: &str, child: &str) -> String {
     format!("{}/{child}", parent.trim_end_matches('/'))
 }
 
@@ -870,7 +922,7 @@ fn tls_paths(tls: &VhostTls) -> impl Iterator<Item = &String> {
         .chain(&tls.certificate_chain_files)
 }
 
-fn warn_once(warnings: &mut Vec<&'static str>, code: &'static str) {
+pub(super) fn warn_once(warnings: &mut Vec<&'static str>, code: &'static str) {
     if !warnings.contains(&code) {
         warnings.push(code);
     }
@@ -947,7 +999,7 @@ fn has_vhosts(output: &ExecOutput) -> bool {
 }
 
 impl<'a, R: Remote> Discovery<'a, R> {
-    fn new(
+    pub(super) fn new(
         remote: &'a mut R,
         get_password: &'a PasswordSource<'a>,
         sudo_status: &'a mut SudoStatus,
@@ -999,6 +1051,19 @@ impl<'a, R: Remote> Discovery<'a, R> {
             Default::default()
         };
         Ok((status, dump, warnings))
+    }
+
+    pub(super) async fn renewal_vhosts(&mut self) -> Result<Vec<VhostTls>, String> {
+        let (_, dump, _) = self.apache_dump().await?;
+        Ok(self
+            .vhost_blocks(
+                dump.vhosts,
+                Some(dump.server_root.as_deref().unwrap_or_default()),
+            )
+            .await
+            .into_iter()
+            .map(|vhost| vhost.tls)
+            .collect())
     }
 
     async fn vhost_blocks(
@@ -1064,7 +1129,7 @@ impl<'a, R: Remote> Discovery<'a, R> {
 }
 
 pub(super) async fn discover<'a>(
-    remote: &'a mut impl Remote,
+    remote: &'a mut impl RemoteWrite,
     config: &ServerConfig,
     now: i64,
     get_password: &'a PasswordSource<'a>,
@@ -1101,6 +1166,32 @@ pub(super) async fn discover<'a>(
         };
         if let Err(error) = result {
             warn_once(&mut warnings, error.code());
+        }
+        let mut lookup = PreparedLookup::default();
+        for vhost in &mut vhosts {
+            let tls = &vhost.tls;
+            for summary in &mut vhost.certificates {
+                let key = tls
+                    .certificate_files
+                    .iter()
+                    .position(|path| path == &summary.path)
+                    .and_then(|index| tls.certificate_key_files.get(index))
+                    .map(String::as_str);
+                match discovery
+                    .prepared_periods(&mut lookup, config, &summary.path, key)
+                    .await
+                {
+                    Ok(prepared) => {
+                        summary.prepared_periods = prepared.periods;
+                        if prepared.had_error {
+                            warn_once(&mut vhost.warnings, PREPARED_UNREADABLE);
+                        }
+                    }
+                    // The scan reports the read limit once.
+                    Err(ReadError::Limit) => {}
+                    Err(_) => warn_once(&mut vhost.warnings, PREPARED_UNREADABLE),
+                }
+            }
         }
     }
     if discovery.hit_read_limit {
