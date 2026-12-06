@@ -1,10 +1,11 @@
 # STATUS – Werkterm
 
-Stand: 2026-12-03
+Stand: 2026-12-06
 
 Einzelheiten stehen in der Git-Historie und im CHANGELOG.
 
 ## Erledigt
+- 1.8.0 (2026-12-06, stable, Run 47683700281): Release-Commit 8ad3670, Tag v1.8.0. Enthält #67 (Stufen 1–3: Server-Zertifikate lesen, Erneuerung vorbereiten, auf dem Server installieren), #83, #68, #69, #70, #71, #72, #73, #74, #78, #79, #80, #81. Direkt im Kanal stable veröffentlicht (APT stable, updates/latest.json 1.8.0, AppStream stable aus dem Tag-Stand); von außen geprüft (latest.json 1.8.0, SHA256SUMS identisch). GitHub-Release v1.8.0 als Latest. Sicherung der vorigen latest.json (1.7.0) in `%LOCALAPPDATA%\werkterm-publishackups`. Issues #67, #68, #69, #79, #83 und Meilenstein 1.8.0 geschlossen; #82, #84, #85 nach 1.9.0. Hell-Design der Zertifikatsübersicht in der Dev-App geprüft.
 - 1.7.0 (2026-12-04, stable, Run 47408204788): Release-Commit dad335e, Tag v1.7.0. Enthält #57 Stufe 1 und 2, #59, #60, #61, #62, #63, #64, #65, #66. Direkt im Kanal stable veröffentlicht (APT stable, updates/latest.json 1.7.0, AppStream stable aus dem Tag-Stand); von außen geprüft (latest.json, SHA256SUMS identisch, MSI gegen Prüfsumme). GitHub-Release v1.7.0 als Latest. Stabile Versionen gehen ab jetzt direkt nach stable (docs/release.md).
 - Release 1.6.0 (2026-12-03): Zertifikatswerkzeug (#13, #58), vom Nutzer mit Testbuild 1.5.3 geprüft. Tag v1.6.0
   (35a3941), CI-Lauf 47164308262, pkg.werklade.de `test` und `stable`, APT beide, AppStream stable; von außen geprüft
@@ -299,8 +300,7 @@ Hier nur, was nicht öffentlich geführt wird:
   Icon-Änderung.
 
 ## Nächster Schritt
-- Aufräumen nach 1.6.0: Server-Download 1.4.0 entfernen und sperren (Nutzer), Pre-release test-1.5.3 klären.
-- 1.7.0: #57 (Zertifikate aus Nginx Proxy Manager), Stufe 1 Ansehen über SSH-Tunnel oder HTTPS, Stufe 2 Hochladen,
-  Erneuern, Proxy-Host zuweisen.
+- Aufräumen nach 1.8.0: Server-Download 1.6.0 entfernen und sperren (Nutzer; behalten werden 1.8.0, 1.7.0 und Test 1.7.4); gemergte Branches und WSL-Arbeitsbranches `codex/wp67s3*` nach Freigabe löschen.
+- 1.9.0: #82 (Symlink-Aliase im Servermodus), #84 (Neuladen bei `httpd`), #85 (Rückbau-Ausgabe bei geändertem Server).
 - Danach 2.0.0: #47 (RDP/VNC); #46 ohne Milestone im Backlog.
 - Release-Ablauf: `docs/release.md`.
