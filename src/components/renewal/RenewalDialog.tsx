@@ -136,7 +136,8 @@ export function RenewalDialog({ server, cert, name, promptChannel, storeBase, pr
   const org = selected.org;
   const local = plan?.layout === "none";
   const orgError = !local && !validRenewalOrg(serverOrganization(org)) ? t("error.SERVER_CERTS_RENEWAL_INVALID_ORG") : "";
-  const blockReason = plan && !local ? serverPrepareBlock(plan) : null;
+  const preparedPeriods = useMemo(() => cert.preparedPeriods.map(item => item.period), [cert]);
+  const blockReason = plan && !local ? serverPrepareBlock(plan, preparedPeriods) : null;
   // The shown months must be the ones the loaded plan was built for (a failed re-plan keeps the old plan).
   const planMatchesInputs = !!plan && (local
     || (monthValue(plan.period.from) === fromText && monthValue(plan.period.to) === toText));
@@ -219,7 +220,7 @@ export function RenewalDialog({ server, cert, name, promptChannel, storeBase, pr
             onPassphraseVisible={() => setPassphraseVisible(value => !value)}
             repeat={repeat} repeatVisible={repeatVisible} repeatError={repeatError} onRepeat={setRepeat}
             onRepeatVisible={() => setRepeatVisible(value => !value)}
-            disabled={busy || loading} periodDisabled={busy} blockReason={blockReason} blockId={blockId} />}
+            disabled={busy || loading} periodDisabled={busy} blockReason={blockReason} blockId={blockId} preparedPeriods={preparedPeriods} />}
         </>}
       {error && <div className="cert-section">
         <p className="cert-notice cert-notice-bad" role="alert">{error}</p>

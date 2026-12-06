@@ -1,7 +1,7 @@
 import { useId } from "react";
 import { useT } from "../../i18n";
 import {
-  RENEWAL_KEY_CHOICES, planBlockers, planNotes, type OrgOption,
+  RENEWAL_KEY_CHOICES, blockerText, planBlockers, planNotes, type OrgOption,
 } from "../../lib/renewal";
 import { serverErrorText, sudoStatusText, type RenewalPlan } from "../../lib/servers";
 import { PasswordField } from "../PasswordField";
@@ -41,6 +41,8 @@ export interface PlanViewProps {
   /** Reason the primary button is disabled (server mode); shown and referenced by the button. */
   blockReason: string | null;
   blockId: string;
+  /** Periods the scan found prepared on the server; an existing target period among them gets a specific hint. */
+  preparedPeriods?: readonly string[];
 }
 
 const problemSudo = ["passwordMissing", "wrongPassword", "denied", "failed"];
@@ -135,7 +137,7 @@ export function RenewalPlanView(props: PlanViewProps) {
       <ul>{notes.map(code => <li key={code}>{serverErrorText(code)}</li>)}</ul>
     </div>}
     {!local && blockers.length > 0 && <div id={blockId} className="cert-notice cert-notice-bad">
-      <ul>{blockers.map(code => <li key={code}>{serverErrorText(code)}</li>)}</ul>
+      <ul>{blockers.map(code => <li key={code}>{blockerText(code, plan, props.preparedPeriods)}</li>)}</ul>
     </div>}
     {!local && blockers.length === 0 && blockReason && <p id={blockId} className="cert-notice cert-notice-bad">{blockReason}</p>}
   </div>;

@@ -1,29 +1,35 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { archiveErrorText, type StoreEntry } from "../../lib/certs";
-import { discardShellCommands, remotePeriodFolders, runDiscard, type DiscardResult, type RenewalRemotePaths } from "../../lib/renewal";
+import { discardPlan, remotePeriodFolders, runDiscard, type DiscardResult, type RenewalRemotePaths } from "../../lib/renewal";
 import { useModal } from "../useModal";
+import type { ServerOnlyDiscard } from "./RenewalActions";
 import "./Renewal.css";
 
 /** Server paths and ready-to-copy shell commands; Werkterm itself removes nothing on the server. */
-export function ServerDiscardInfo({ serverName, period, remote, onCopy }: {
+export function ServerDiscardInfo({ serverName, period, remote, live, onCopy, primary }: {
   serverName: string;
   period: string | null;
   /** Paths from the renewal record; null when the frontend cannot read them. */
-  remote: RenewalRemotePaths | null;
+  remote: RenewalRemotePaths | readonly RenewalRemotePaths[] | null;
+  /** Paths Apache uses according to the latest scan; null when the server was not checked. */
+  live: ReadonlySet<string> | null;
   onCopy(value: string): Promise<boolean>;
+  /** Server-only variant: the copy button is the primary action. */
+  primary?: boolean;
 }) {
   const t = useT();
   const [copied, setCopied] = useState(false);
+  const list = remote ? (Array.isArray(remote) ? remote as readonly RenewalRemotePaths[] : [remote as RenewalRemotePaths]) : [];
   const mounted = useRef(true);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; clearTimeout(copyTimer.current); };
   }, []);
-  const paths = remote ? [remote.keyPath, remote.csrPath].filter((path): path is string => !!path) : [];
-  const folders = remote ? remotePeriodFolders(remote) : [];
-  const commands = remote ? discardShellCommands(remote) : "";
+  const { files, folders, live: inUse, commands } = discardPlan(list, live);
+  // Without a current scan the paths are still shown (no commands): the user checks them by hand.
+  const knownPaths = [...new Set([...list.flatMap(item => [item.keyPath, item.csrPath].filter((path): path is string => !!path)), ...list.flatMap(remotePeriodFolders)])];
   const copy = async () => {
     const ok = await onCopy(commands);
     if (!mounted.current || !ok) return;
@@ -33,21 +39,46 @@ export function ServerDiscardInfo({ serverName, period, remote, onCopy }: {
   };
   return <div className="cert-section">
     <p>{t("renewal.discard.server", { server: serverName, period: period ?? "–" })}</p>
+    {list.length > 0 && !live && <p className="cert-notice cert-notice-warn">{t("renewal.discard.unchecked")}</p>}
+    {inUse.map(path => <p key={path} className="cert-notice cert-notice-warn">{t("renewal.discard.live", { path })}</p>)}
+    {!live && knownPaths.length > 0 && <ul className="renewal-paths">{knownPaths.map(path => <li key={path}><code className="cert-mono">{path}</code></li>)}</ul>}
     {commands ? <>
-      <ul className="renewal-paths">{[...paths, ...folders].map(path => <li key={path}><code className="cert-mono">{path}</code></li>)}</ul>
+      <ul className="renewal-paths">{[...files, ...folders].map(path => <li key={path}><code className="cert-mono">{path}</code></li>)}</ul>
       <p className="cert-muted">{t("renewal.discard.commands")}</p>
       <pre className="cert-mono" tabIndex={0} aria-label={t("renewal.discard.commands")}>{commands}</pre>
-      <p className="cert-muted">{t("renewal.discard.rmdirNote")}</p>
-      <div><button type="button" onClick={() => void copy()}>{copied ? t("cert.req.copied") : t("renewal.discard.copyCommands")}</button></div>
-    </> : <p className="cert-muted">{t("renewal.discard.noPaths")}</p>}
+      {folders.length > 0 && <p className="cert-muted">{t("renewal.discard.rmdirNote")}</p>}
+      <div><button type="button" className={primary ? "cert-primary" : undefined} onClick={() => void copy()}>{copied ? t("cert.req.copied") : t("renewal.discard.copyCommands")}</button></div>
+    </> : !inUse.length && <p className="cert-muted">{t("renewal.discard.noPaths")}</p>}
     <p className="cert-notice cert-notice-warn">{t("renewal.discard.note")}</p>
   </div>;
 }
 
+/** Local record folder is gone: only the server cleanup commands for the periods the scan found. Nothing local to archive. */
+export function ServerOnlyDiscardDialog({ info, live, onCopy, onClose }: {
+  info: ServerOnlyDiscard; live: ReadonlySet<string> | null; onCopy(value: string): Promise<boolean>; onClose(): void;
+}) {
+  const t = useT();
+  const dialog = useModal();
+  const titleId = useId();
+  const remotes = info.periods.map(item => ({ keyPath: item.keyPath, csrPath: item.csrPath }));
+  return <dialog ref={dialog} className="ssh-dialog renewal-dialog" aria-modal="true" aria-labelledby={titleId}
+    onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose(); }}>
+    <div className="cert-section">
+      <h2 id={titleId}>{t("renewal.discard.title", { name: info.name })}</h2>
+      <ServerDiscardInfo serverName={info.serverName} period={info.periods.map(item => item.period).join(", ")} remote={remotes} live={live} onCopy={onCopy} primary />
+      <div className="dialog-actions">
+        <button type="button" data-autofocus="" onClick={onClose}>{t("common.close")}</button>
+      </div>
+    </div>
+  </dialog>;
+}
+
 /** Discards a prepared renewal: confirmation, then the local record folder goes to the archive. The server is never touched. */
-export function RenewalDiscardDialog({ entry, remote, baseDir, onCopy, onChanged, onClose }: {
+export function RenewalDiscardDialog({ entry, remote, live, baseDir, onCopy, onChanged, onClose }: {
   entry: StoreEntry;
   remote: RenewalRemotePaths | null;
+  /** Paths Apache uses according to the latest scan of the record's server; null when it was not checked. */
+  live: ReadonlySet<string> | null;
   baseDir: string;
   onCopy(value: string): Promise<boolean>;
   onChanged(): void;
@@ -91,7 +122,7 @@ export function RenewalDiscardDialog({ entry, remote, baseDir, onCopy, onChanged
     onCancel={event => { event.preventDefault(); event.stopPropagation(); close(); }}>
     <div className="cert-section">
       <h2 id={titleId}>{t("renewal.discard.title", { name: entry.domain })}</h2>
-      {serverMode && <ServerDiscardInfo serverName={entry.renewal?.serverName ?? ""} period={entry.renewal?.period ?? null} remote={remote} onCopy={onCopy} />}
+      {serverMode && <ServerDiscardInfo serverName={entry.renewal?.serverName ?? ""} period={entry.renewal?.period ?? null} remote={remote} live={live} onCopy={onCopy} />}
       {!result && <p>{t("renewal.discard.local", { folder: entry.folderName })}</p>}
       <p role="status" className="cert-muted">{busy ? t("renewal.discard.busy") : result ? t("renewal.discard.done") : ""}</p>
       {result && <p className="cert-muted">{t("renewal.discard.archived", { path: result.archivedTo })}</p>}

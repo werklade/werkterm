@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { currentLocale, tp, useT } from "../i18n";
 import { formatDate, formatDateTime } from "../lib/certs";
 import type { NpmPromptChannel } from "../lib/npm";
 import type { StoreEntry } from "../lib/certs";
+import { livePaths } from "../lib/renewal";
 import type { CertOrgProfile } from "../lib/settings";
 import {
   SERVER_SORT_MODES, defaultServerSort, expiryStateText, filterServerVhosts, hiddenNonTlsCount, serverDisconnect, serverErrorText,
@@ -41,8 +42,10 @@ function ScanWarnings({ warnings }: { warnings: string[] }) {
 
 const fieldClass = (problem: boolean) => problem ? "cert-field cert-field-bad" : "cert-field";
 
-function VhostCard({ vhost, connection, scanWarnings, renewal }: {
-  vhost: ScannedVhost; connection: ServerConnection; scanWarnings: readonly string[]; renewal?: ServerRenewalView;
+function VhostCard({ vhost, connection, scanWarnings, live, renewal }: {
+  vhost: ScannedVhost; connection: ServerConnection; scanWarnings: readonly string[];
+  /** Paths any vhost of the scan uses: the discard dialogs offer no command for them. */
+  live: ReadonlySet<string> | null; renewal?: ServerRenewalView;
 }) {
   const t = useT();
   const expiry = vhostExpiry(vhost);
@@ -90,7 +93,7 @@ function VhostCard({ vhost, connection, scanWarnings, renewal }: {
             <dd>{t("npm.expiry", { date: formatDate(cert.notAfter), remaining })}</dd></div>
           {renewal && <div className="cert-field cert-field-wide"><dt>{t("renewal.heading")}</dt><dd>
             <RenewalRowActions cert={cert} connection={connection} name={vhostName(vhost)} entries={renewal.entries}
-              folderReady={renewal.folderReady} onAction={renewal.onAction}
+              folderReady={renewal.folderReady} live={live} onAction={renewal.onAction}
               focus={!!renewal.focusPath && renewal.focusPath === cert.path} onFocused={renewal.onFocused} />
           </dd></div>}
         </dl>;
@@ -167,6 +170,8 @@ export function ServerSectionView({ connection, state, query, onlyProblems, paus
   const [open, setOpen] = useState(true);
   const contentId = useId();
   const scan = state.kind === "data" ? state.scan : null;
+  // All vhosts, not only the visible ones: a filtered-out vhost still uses its files.
+  const live = useMemo(() => scan ? livePaths(scan) : null, [scan]);
   const [sort, setSort] = useState<ServerSortMode>(defaultServerSort);
   const visible = scan && sortServerVhosts(filterServerVhosts(scan, query, onlyProblems), sort);
   const hidden = scan ? hiddenNonTlsCount(scan) : 0;
@@ -198,7 +203,7 @@ export function ServerSectionView({ connection, state, query, onlyProblems, paus
         {state.kind === "error" && <p className="cert-notice cert-notice-bad" role="alert">{serverErrorText(state.error)}</p>}
         {scan?.status === "ok" && visible?.length === 0 && <p className="cert-muted">{t("server.vhosts.empty")}</p>}
         {visible && visible.length > 0 && <div className="cert-cards">{visible.map((vhost, index) =>
-          <VhostCard key={index} vhost={vhost} connection={connection} scanWarnings={scan?.warnings ?? []} renewal={renewal} />)}</div>}
+          <VhostCard key={index} vhost={vhost} connection={connection} scanWarnings={scan?.warnings ?? []} live={live} renewal={renewal} />)}</div>}
         {hidden > 0 && <p className="cert-muted">{tp("server.nonTls", hidden)}</p>}
         {scan && connection.layout === "nested" && <NestedStore domains={scan.domains} query={query} onlyProblems={onlyProblems}
           readLimitReached={scan.warnings.includes("SERVER_CERTS_READ_LIMIT")} />}

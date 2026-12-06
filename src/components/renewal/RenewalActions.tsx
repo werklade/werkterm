@@ -2,20 +2,24 @@ import { useEffect, useId, useRef } from "react";
 import { useT } from "../../i18n";
 import type { StoreEntry } from "../../lib/certs";
 import { inWarnPeriod, preparedPaths, renewalStatus, type RenewalRemotePaths } from "../../lib/renewal";
-import type { CertificateSummary, ServerConnection } from "../../lib/servers";
+import type { CertificateSummary, PreparedPeriod, ServerConnection } from "../../lib/servers";
 import "./Renewal.css";
 
 export type RenewalAction =
   | { kind: "prepare"; server: ServerConnection; cert: CertificateSummary; name: string }
   | { kind: "import"; entry: StoreEntry }
-  | { kind: "discard"; entry: StoreEntry; remote: RenewalRemotePaths | null };
+  /** Without an entry (local folder gone) only `serverOnly` is set: all periods the scan found, one dialog with the commands for all. */
+  /** `live`: paths Apache uses according to the latest scan of the server; null when the server was not checked. */
+  | { kind: "discard"; entry: StoreEntry | null; remote: RenewalRemotePaths | null; live: ReadonlySet<string> | null; serverOnly?: ServerOnlyDiscard };
+
+export interface ServerOnlyDiscard { serverName: string; name: string; periods: readonly PreparedPeriod[] }
 
 /**
  * Renewal actions of one certificate in the server section.
  * Prepared: status with import and discard. In its warn period or expired: prominent prepare button (accent outline).
  * Otherwise the prepare button sits in the overflow menu, as it does while a renewal is prepared.
  */
-export function RenewalRowActions({ cert, connection, name, entries, folderReady, onAction, focus, onFocused }: {
+export function RenewalRowActions({ cert, connection, name, entries, folderReady, live = null, onAction, focus, onFocused }: {
   cert: CertificateSummary;
   connection: ServerConnection;
   /** Vhost name, part of the accessible button names. */
@@ -23,6 +27,8 @@ export function RenewalRowActions({ cert, connection, name, entries, folderReady
   entries: readonly StoreEntry[];
   /** False without a main folder: the request folder has nowhere to go. */
   folderReady: boolean;
+  /** Paths Apache uses according to the scan this row comes from. */
+  live?: ReadonlySet<string> | null;
   onAction(action: RenewalAction): void;
   /** Move the focus here once (after a prepare dialog closed: its opener is gone or replaced by the status). */
   focus?: boolean;
@@ -34,6 +40,8 @@ export function RenewalRowActions({ cert, connection, name, entries, folderReady
   const status = renewalStatus(cert, connection, entries);
   const prominent = !status && inWarnPeriod(cert, connection.warnDays);
   const entry = status?.entry ?? null;
+  // Prepared on the server without a local record: only the server cleanup commands remain.
+  const serverOnly = !entry && cert.preparedPeriods.length > 0;
   const label = (key: "renewal.prepare" | "renewal.import.open" | "renewal.discard.open" | "renewal.menu") => t("renewal.actionFor", { action: t(key), name });
   useEffect(() => {
     if (!focus) return;
@@ -51,8 +59,11 @@ export function RenewalRowActions({ cert, connection, name, entries, folderReady
       <p className="renewal-status" tabIndex={-1}>{t("renewal.status.prepared", { period: status.periods.join(", ") || "–" })}</p>
       <button type="button" disabled={!entry} aria-label={label("renewal.import.open")} aria-describedby={entry ? undefined : hintId}
         onClick={() => entry && onAction({ kind: "import", entry })}>{t("renewal.import.open")}</button>
-      <button type="button" disabled={!entry} aria-label={label("renewal.discard.open")} aria-describedby={entry ? undefined : hintId}
-        onClick={() => entry && onAction({ kind: "discard", entry, remote: preparedPaths(cert, entry) })}>{t("renewal.discard.open")}</button>
+      <button type="button" disabled={!entry && !serverOnly} aria-label={label("renewal.discard.open")} aria-describedby={entry ? undefined : hintId}
+        onClick={() => {
+          if (entry) onAction({ kind: "discard", entry, remote: preparedPaths(cert, entry), live });
+          else if (serverOnly) onAction({ kind: "discard", entry: null, remote: null, live, serverOnly: { serverName: connection.name, name, periods: cert.preparedPeriods } });
+        }}>{t("renewal.discard.open")}</button>
     </>}
     {prominent && prepareButton("renewal-prominent")}
     {(status || !prominent) && <details className="renewal-menu">

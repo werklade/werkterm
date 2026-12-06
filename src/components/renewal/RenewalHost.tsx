@@ -2,7 +2,7 @@ import type { NpmPromptChannel } from "../../lib/npm";
 import type { CertOrgProfile } from "../../lib/settings";
 import type { RenewalAction } from "./RenewalActions";
 import { RenewalDialog } from "./RenewalDialog";
-import { RenewalDiscardDialog } from "./RenewalDiscardDialog";
+import { RenewalDiscardDialog, ServerOnlyDiscardDialog } from "./RenewalDiscardDialog";
 import { RenewalImportDialog } from "./RenewalImportDialog";
 
 export interface RenewalContext {
@@ -27,6 +27,9 @@ export function RenewalHost({ action, context, onClose }: { action: RenewalActio
   }
   const localChanged = () => context.onChanged("local");
   if (action.kind === "import") return <RenewalImportDialog entry={action.entry} onChanged={localChanged} onClose={onClose} />;
-  return <RenewalDiscardDialog entry={action.entry} remote={action.remote} baseDir={context.folder} onCopy={context.onCopy}
+  if (!action.entry) {
+    return action.serverOnly ? <ServerOnlyDiscardDialog info={action.serverOnly} live={action.live} onCopy={context.onCopy} onClose={onClose} /> : null;
+  }
+  return <RenewalDiscardDialog entry={action.entry} remote={action.remote} live={action.live} baseDir={context.folder} onCopy={context.onCopy}
     onChanged={localChanged} onClose={onClose} />;
 }

@@ -21,7 +21,7 @@ import { ServerConnections } from "./ServerConnections";
 import { ServerSection } from "./ServerSection";
 import type { RenewalAction } from "./renewal/RenewalActions";
 import { RenewalHost } from "./renewal/RenewalHost";
-import { canDiscardRenewal, recordPaths } from "../lib/renewal";
+import { canDiscardRenewal, recordPaths, snapshotLivePaths } from "../lib/renewal";
 import { filterServerVhosts, serverExpiryLines, serverScanKey, type ServerConnection, type ServerScan } from "../lib/servers";
 import { NpmConnections } from "./NpmConnections";
 import { NpmSection } from "./NpmSection";
@@ -646,6 +646,14 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
   };
 
   const archiveBase = archived?.root ?? joinPath(folder, "_archive");
+  // Live paths from the current scan of the record's server; null (server not checked) without one.
+  const serverLive = (entry: StoreEntry) => {
+    const id = entry.renewal?.serverId;
+    if (!id) return null;
+    const connection = serverConnections.find(item => item.id === id);
+    const key = connection && serverScanKey(connection, serverRevisions.get(id) ?? 0, sessions);
+    return snapshotLivePaths(serverSnapshots.get(id), key);
+  };
   const renderEntry = (entry: StoreEntry, inArchive: boolean) => {
     const target = { path: entry.path, name: entry.folderName, project: false, entries: [entry] };
     const key = entryAssignmentKey(entry);
@@ -654,7 +662,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       onUpload={!inArchive && entry.certificate && entry.key && npmTargets.length ? () => openNpmAction({ kind: "upload", entry }) : undefined}
       npmWriting={!!npmWriting}
       onImport={!inArchive && entry.renewal ? () => setRenewalAction({ kind: "import", entry }) : undefined}
-      onDiscard={!inArchive && canDiscardRenewal(entry) ? () => setRenewalAction({ kind: "discard", entry, remote: recordPaths(entry) }) : undefined}
+      onDiscard={!inArchive && canDiscardRenewal(entry) ? () => setRenewalAction({ kind: "discard", entry, remote: recordPaths(entry), live: serverLive(entry) }) : undefined}
       onMove={inArchive ? undefined : () => setMoving(entry)}
       onArchive={inArchive ? undefined : () => void prepareRemoval("archive", target)}
       onRestore={inArchive ? () => void actOnFolder("restore", target) : undefined}

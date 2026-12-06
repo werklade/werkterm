@@ -4,11 +4,11 @@ import de from "../i18n/de.json";
 import { setLanguage } from "../i18n";
 import { emptyOrg } from "./certs";
 import {
-  CERT_ORG, DEFAULT_RENEWAL_KEY, NO_ORG, canDiscardRenewal, defaultOrgId, passphraseState, periodEdit, periodErrorText, renewalKey, discardShellCommands, expectFromPlan, extraCertificateNames, inWarnPeriod, localKey, monthValue, openRenewalEntries,
+  CERT_ORG, DEFAULT_RENEWAL_KEY, NO_ORG, canDiscardRenewal, defaultOrgId, passphraseState, periodEdit, periodErrorText, renewalKey, discardPlan, discardShellCommands, livePaths, samePathForm, snapshotLivePaths, splitLivePaths, expectFromPlan, extraCertificateNames, inWarnPeriod, localKey, monthValue, openRenewalEntries,
   orgOptions, parseMonth, periodProblem, planBlockers, posixDirname, preparedPaths, recordPaths, remotePeriodFolders, renewalStatus, runDiscard, shellQuote, runImport, runLocalRenewal, runServerPrepare, serverOrganization,
   serverPrepareBlock, suggestedKeyId, validRenewalOrg,
 } from "./renewal";
-import { certificate, entry, importResult, plan, renewalRecord, server, vhost } from "./renewal.fixtures";
+import { certificate, entry, importResult, plan, renewalRecord, scan, server, vhost } from "./renewal.fixtures";
 import { vhostWarningCodes } from "./servers";
 import type { Channel } from "@tauri-apps/api/core";
 import type { SshPrompt } from "./ssh";
@@ -281,7 +281,7 @@ describe("server shell commands", () => {
     expect(shellQuote("/srv/it's here/a.key")).toBe(`'/srv/it'\\''s here/a.key'`);
   });
   it("quotes a path with a quote and a space in every command", () => {
-    const commands = discardShellCommands({ keyPath: "/etc/ssl key/o'neil/12.2026-06.2027/a.key", csrPath: "/etc/ssl key/o'neil/12.2026-06.2027/a.csr" }).split("\n");
+    const commands = discardShellCommands({ keyPath: "/etc/ssl key/o'neil/12.2026-06.2027/a.key", csrPath: "/etc/ssl key/o'neil/12.2026-06.2027/a.csr" }, new Set()).split("\n");
     expect(commands).toEqual([
       `rm -- '/etc/ssl key/o'\\''neil/12.2026-06.2027/a.key'`,
       `rm -- '/etc/ssl key/o'\\''neil/12.2026-06.2027/a.csr'`,
@@ -293,9 +293,39 @@ describe("server shell commands", () => {
     expect(remotePeriodFolders({ keyPath: "/ssl.key/d/12.2026-06.2027/a.key", csrPath: "/ssl.csr/d/12.2026-06.2027/a.csr" }))
       .toEqual(["/ssl.key/d/12.2026-06.2027", "/ssl.csr/d/12.2026-06.2027"]);
   });
+  it("builds no command without a current server scan", () => {
+    expect(discardShellCommands({ keyPath: "/a/b.key", csrPath: "/a/b.csr" }, null)).toBe("");
+  });
+  it("resolves dot segments before comparing with live paths", () => {
+    expect(samePathForm("/etc/ssl.key/ex/./p/../p/a.key")).toBe("/etc/ssl.key/ex/p/a.key");
+    expect(discardShellCommands({ keyPath: "/etc/ssl.key/ex/p/a.key", csrPath: null }, livePaths(scan([vhost(certificate(10), { tls: { ...vhost(certificate(10)).tls, certificateKeyFiles: ["/etc/ssl.key/ex/./p/a.key"] } })])))).toBe("");
+  });
   it("skips missing paths and never builds a command for the root folder", () => {
-    expect(discardShellCommands({ keyPath: "/a.key", csrPath: null })).toBe("rm -- '/a.key'");
-    expect(discardShellCommands({ keyPath: null, csrPath: null })).toBe("");
+    expect(discardShellCommands({ keyPath: "/a.key", csrPath: null }, new Set())).toBe("rm -- '/a.key'");
+    expect(discardShellCommands({ keyPath: null, csrPath: null }, new Set())).toBe("");
+  });
+  it("collects every configured file of all vhosts as live paths", () => {
+    const tls = { ...vhost(certificate(10)).tls, certificateKeyFiles: ["/k//a.key"], certificateChainFiles: ["/c/chain.pem"], caCertificateFiles: ["/c/ca.pem"] };
+    const live = livePaths(scan([vhost(certificate(10), { tls }), vhost(certificate(10, { path: "/other.crt" }))]));
+    expect([...(live ?? [])].sort()).toEqual([certificate(10).path, "/c/ca.pem", "/c/chain.pem", "/k/a.key", "/other.crt", "/other.key"].sort());
+    expect(splitLivePaths(["/k/a.key", "//k/a.key", "/k/b.key"], new Set(["/k/a.key"]))).toEqual({ free: ["/k/b.key"], live: ["/k/a.key", "//k/a.key"] });
+    expect(splitLivePaths(["/k/a.key"], null)).toEqual({ free: ["/k/a.key"], live: [] });
+  });
+  it("leaves a live key of a prepared period and its folder out of the commands", () => {
+    const remote = { keyPath: "/ssl.key/d/12.2026-06.2027/a.key", csrPath: "/ssl.csr/d/12.2026-06.2027/a.csr" };
+    const result = discardPlan(remote, new Set(["/ssl.key/d/12.2026-06.2027/a.key"]));
+    expect(result.live).toEqual(["/ssl.key/d/12.2026-06.2027/a.key"]);
+    expect(result.commands.split("\n")).toEqual(["rm -- '/ssl.csr/d/12.2026-06.2027/a.csr'", "rmdir -- '/ssl.csr/d/12.2026-06.2027'"]);
+    // Another live file below the folder also blocks its rmdir.
+    expect(discardShellCommands(remote, new Set(["/ssl.csr/d/12.2026-06.2027/sub/x.pem"]))).not.toContain("rmdir -- '/ssl.csr/");
+    expect(discardPlan(remote, new Set([remote.keyPath, remote.csrPath])).commands).toBe("");
+  });
+  it("treats a stale or missing snapshot as an unchecked server", () => {
+    const snapshot = { key: "k1", scan: scan([vhost(certificate(10))]) };
+    expect(snapshotLivePaths(undefined, "k1")).toBeNull();
+    expect(snapshotLivePaths(snapshot, "k2")).toBeNull();
+    expect(snapshotLivePaths(snapshot, undefined)).toBeNull();
+    expect(snapshotLivePaths(snapshot, "k1")?.has(certificate(10).path)).toBe(true);
   });
 });
 
@@ -362,5 +392,31 @@ describe("recorded server paths", () => {
     const cert = { preparedPeriods: [{ period: "01.2030-06.2030", keyPath: "/elsewhere.key", csrPath: null }] };
     expect(preparedPaths(cert, { renewal: recorded })).toEqual({ keyPath: recorded.keyPath, csrPath: recorded.csrPath });
     expect(recordPaths({ renewal: { ...recorded, keyPath: null, csrPath: null } })).toBeNull();
+  });
+});
+
+describe("incomplete scans", () => {
+  it("knows no live paths when a vhost configuration was not read completely", () => {
+    const unread = vhost(certificate(10), { tls: { ...vhost(certificate(10)).tls, certificateFiles: [], certificateKeyFiles: [] }, warnings: ["SERVER_CERTS_INVALID_CONFIG"] });
+    expect(livePaths(scan([vhost(certificate(10)), unread]))).toBeNull();
+    const macro = vhost(certificate(10), { tls: { ...vhost(certificate(10)).tls, unresolved: true } });
+    expect(livePaths(scan([macro]))).toBeNull();
+    expect(livePaths({ ...scan([vhost(certificate(10))]), skipped: 1 })).toBeNull();
+    expect(livePaths({ ...scan([vhost(certificate(10))]), warnings: ["SERVER_CERTS_READ_LIMIT"] })).toBeNull();
+    expect(livePaths(scan([vhost(certificate(10))]))).not.toBeNull();
+  });
+});
+
+describe("inherited keys", () => {
+  it("knows no live paths when a vhost has a certificate but no key directive", () => {
+    const inherited = vhost(certificate(10), { tls: { ...vhost(certificate(10)).tls, certificateKeyFiles: [] } });
+    expect(livePaths(scan([inherited]))).toBeNull();
+  });
+});
+
+describe("inherited certificates", () => {
+  it("knows no live paths when a vhost configures neither certificate nor key itself", () => {
+    const bare = vhost(certificate(10), { tls: { ...vhost(certificate(10)).tls, certificateFiles: [], certificateKeyFiles: [] } });
+    expect(livePaths(scan([vhost(certificate(10)), bare]))).toBeNull();
   });
 });

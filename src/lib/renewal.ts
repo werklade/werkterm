@@ -9,7 +9,7 @@ import type { CertOrgProfile } from "./settings";
 import {
   defaultServerWarnDays, prepareServerRenewal, serverErrorText,
   type CertificateSummary, type PreparedRenewal, type RenewalExpect, type RenewalKey, type RenewalMonths, type RenewalPlan,
-  type RenewalTarget, type SchemeMonth, type ServerConnection,
+  type RenewalTarget, type SchemeMonth, type ServerConnection, type ServerScan,
 } from "./servers";
 import type { SshPrompt } from "./ssh";
 
@@ -130,11 +130,18 @@ export function planBlockers(plan: RenewalPlan): string[] {
 export const planNotes = (plan: RenewalPlan): string[] =>
   [...new Set(plan.warnings.filter(code => !BLOCKING_WARNINGS.includes(code)))];
 
+const PERIOD_EXISTS = "SERVER_CERTS_RENEWAL_PERIOD_EXISTS";
+
+/** Text of one blocking plan warning; an existing period that the scan found as prepared gets the specific hint. */
+export function blockerText(code: string, plan: Pick<RenewalPlan, "period">, preparedPeriods: readonly string[] = []): string {
+  return code === PERIOD_EXISTS && preparedPeriods.includes(plan.period.name) ? t("renewal.block.prepared") : serverErrorText(code);
+}
+
 /** Why the server preparation cannot start, or null. Local mode (no recognised store layout) is not covered. */
-export function serverPrepareBlock(plan: RenewalPlan): string | null {
+export function serverPrepareBlock(plan: RenewalPlan, preparedPeriods: readonly string[] = []): string | null {
   if (plan.layout === "none") return t("renewal.block.layout");
   const [first] = planBlockers(plan);
-  if (first) return serverErrorText(first);
+  if (first) return blockerText(first, plan, preparedPeriods);
   if (!plan.keyPath || !plan.csrPath) return t("renewal.block.targets");
   return null;
 }
@@ -271,12 +278,100 @@ export function remotePeriodFolders(remote: RenewalRemotePaths): string[] {
   return [...new Set(folders)];
 }
 
-/** Shell commands the user runs on the server themselves; Werkterm removes nothing there. */
-export function discardShellCommands(remote: RenewalRemotePaths): string {
-  return [
-    ...[remote.keyPath, remote.csrPath].flatMap(path => path ? [`rm -- ${shellQuote(path)}`] : []),
-    ...remotePeriodFolders(remote).map(folder => `rmdir -- ${shellQuote(folder)}`),
-  ].join("\n");
+/** Lexical normalisation for comparing server paths: duplicate slashes, "." and ".." resolve (symlinks stay invisible here). */
+export function samePathForm(path: string): string {
+  const absolute = path.startsWith("/");
+  const parts: string[] = [];
+  for (const part of path.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (parts.length && parts[parts.length - 1] !== "..") parts.pop();
+      else if (!absolute) parts.push(part);
+      continue;
+    }
+    parts.push(part);
+  }
+  return (absolute ? "/" : "") + parts.join("/");
+}
+
+/** Scan warnings that mean the Apache configuration was not seen completely. */
+const INCOMPLETE_SCAN = new Set(["SERVER_CERTS_DUMP_UNAVAILABLE", "SERVER_CERTS_DUMP_FAILED", "SERVER_CERTS_READ_LIMIT"]);
+
+/**
+ * Every certificate, key, chain and CA file path any scanned vhost configures (normalised, see samePathForm).
+ * Null when the configuration was not seen completely (unreadable or unparsable vhost, unexpanded macro or
+ * include, vhost without its own certificate or key directive, skipped vhosts, failed dump): then nothing is known to be unused.
+ */
+export function livePaths(scan: Pick<ServerScan, "vhosts"> & Partial<Pick<ServerScan, "status" | "skipped" | "warnings">>): Set<string> | null {
+  if ((scan.status !== undefined && scan.status !== "ok") || (scan.skipped ?? 0) > 0
+    || (scan.warnings ?? []).some(code => INCOMPLETE_SCAN.has(code))) return null;
+  const live = new Set<string>();
+  for (const vhost of scan.vhosts) {
+    const tls = vhost.tls;
+    // Without its own certificate or key directive (or unread) a vhost may use files from the main
+    // configuration, which the scan does not list.
+    const inherited = tls.certificateFiles.length === 0 || tls.certificateKeyFiles.length === 0;
+    if (tls.unresolved || inherited) return null;
+  }
+  for (const vhost of scan.vhosts) {
+    const tls = vhost.tls;
+    for (const path of [...tls.certificateFiles, ...tls.certificateKeyFiles, ...tls.certificateChainFiles, ...tls.caCertificateFiles]) {
+      if (path) live.add(samePathForm(path));
+    }
+  }
+  return live;
+}
+
+/** Live paths of a server snapshot; null when there is none or it belongs to an older scan key (server not checked). */
+export function snapshotLivePaths(snapshot: { key: string; scan: ServerScan } | undefined, currentKey: string | undefined): Set<string> | null {
+  return snapshot && currentKey !== undefined && snapshot.key === currentKey ? livePaths(snapshot.scan) : null;
+}
+
+/** Splits server paths into those safe to list in commands and those Apache uses live (input order, no duplicates). */
+export function splitLivePaths(paths: readonly string[], live: ReadonlySet<string> | null): { free: string[]; live: string[] } {
+  const unique = [...new Set(paths)];
+  if (!live) return { free: unique, live: [] };
+  return {
+    free: unique.filter(path => !live.has(samePathForm(path))),
+    live: unique.filter(path => live.has(samePathForm(path))),
+  };
+}
+
+/** True when a live path sits in this folder or below it. */
+const holdsLivePath = (folder: string, live: ReadonlySet<string>) => {
+  const prefix = samePathForm(folder).replace(/\/+$/, "") + "/";
+  for (const path of live) if (path.startsWith(prefix)) return true;
+  return false;
+};
+
+export interface DiscardPlan {
+  /** Files that get an rm command. */
+  files: string[];
+  /** Folders that get an rmdir command. */
+  folders: string[];
+  /** Files Apache uses live: shown with a warning, never in a command. */
+  live: string[];
+  commands: string;
+}
+
+/**
+ * Shell commands the user runs on the server themselves; Werkterm removes nothing there.
+ * With `live` (from a server scan), files Apache uses and folders holding such a file get no command.
+ */
+export function discardPlan(remote: RenewalRemotePaths | readonly RenewalRemotePaths[], live: ReadonlySet<string> | null = null): DiscardPlan {
+  const list: readonly RenewalRemotePaths[] = Array.isArray(remote) ? remote : [remote as RenewalRemotePaths];
+  // Without a current server scan nothing is known about live use: show paths, but no commands.
+  if (!live) return { files: [], folders: [], live: [], commands: "" };
+  const split = splitLivePaths(list.flatMap(item => [item.keyPath, item.csrPath].filter((path): path is string => !!path)), live);
+  const folders = [...new Set(list.flatMap(remotePeriodFolders))].filter(folder => !live || !holdsLivePath(folder, live));
+  return {
+    files: split.free, folders, live: split.live,
+    commands: [...split.free.map(path => `rm -- ${shellQuote(path)}`), ...folders.map(folder => `rmdir -- ${shellQuote(folder)}`)].join("\n"),
+  };
+}
+
+export function discardShellCommands(remote: RenewalRemotePaths, live: ReadonlySet<string> | null = null): string {
+  return discardPlan(remote, live).commands;
 }
 
 export interface DiscardResult { archivedTo: string }

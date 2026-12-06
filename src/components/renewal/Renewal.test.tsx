@@ -5,13 +5,13 @@ import de from "../../i18n/de.json";
 import en from "../../i18n/en.json";
 import { setLanguage } from "../../i18n";
 import { emptyOrg } from "../../lib/certs";
-import { orgOptions, serverPrepareBlock } from "../../lib/renewal";
+import { livePaths, orgOptions, serverPrepareBlock, snapshotLivePaths } from "../../lib/renewal";
 import { certificate, entry, importResult, plan, renewalRecord, scan, server, vhost } from "../../lib/renewal.fixtures";
 import { EntryCard } from "../CertificateOverview";
 import { ServerSectionView } from "../ServerSection";
 import { RenewalRowActions } from "./RenewalActions";
 import { PreparedSummary } from "./RenewalDialog";
-import { RenewalDiscardDialog } from "./RenewalDiscardDialog";
+import { RenewalDiscardDialog, ServerOnlyDiscardDialog } from "./RenewalDiscardDialog";
 import { ImportPreview } from "./RenewalImportDialog";
 import { RenewalPlanView, type PlanViewProps } from "./RenewalPlanView";
 
@@ -202,9 +202,9 @@ describe("import preview", () => {
 
 describe("discard dialog", () => {
   const remote = { keyPath: "/etc/ssl.key/example.test/12.2026-06.2027/it's.key", csrPath: "/etc/ssl.csr/example.test/12.2026-06.2027/a.csr" };
-  const dialog = (patch: { entry?: ReturnType<typeof entry>; remote?: typeof remote | null } = {}) => render(
-    <RenewalDiscardDialog entry={patch.entry ?? entry()} remote={patch.remote === undefined ? remote : patch.remote} baseDir="/certs"
-      onCopy={async () => true} onChanged={noop} onClose={noop} />);
+  const dialog = (patch: { entry?: ReturnType<typeof entry>; remote?: typeof remote | null; live?: ReadonlySet<string> | null } = {}) => render(
+    <RenewalDiscardDialog entry={patch.entry ?? entry()} remote={patch.remote === undefined ? remote : patch.remote}
+      live={patch.live === undefined ? new Set() : patch.live} baseDir="/certs" onCopy={async () => true} onChanged={noop} onClose={noop} />);
 
   it("shows server name, exact paths, quoted commands and the no-delete note in server mode", () => {
     const html = dialog();
@@ -231,14 +231,91 @@ describe("discard dialog", () => {
     expect(local).not.toContain(de["renewal.discard.note"]);
     expect(local).toContain("example.test-2026-12-06");
   });
+  it("shows a live key with a warning and keeps it and its folder out of the commands", () => {
+    const html = dialog({ live: livePaths(scan([vhost(certificate(90), { tls: { ...vhost(certificate(90)).tls, certificateKeyFiles: [remote.keyPath] } })])) });
+    expect(html).toContain(de["renewal.discard.live"].replace("{path}", "/etc/ssl.key/example.test/12.2026-06.2027/it&#x27;s.key"));
+    expect(html).toMatch(/class="cert-notice cert-notice-warn">Wird von Apache verwendet/);
+    expect(html).not.toContain("rm -- &#x27;/etc/ssl.key/");
+    expect(html).not.toContain("rmdir -- &#x27;/etc/ssl.key/");
+    expect(html).toContain("rm -- &#x27;/etc/ssl.csr/example.test/12.2026-06.2027/a.csr&#x27;");
+    expect(html).not.toContain(de["renewal.discard.unchecked"]);
+  });
+  it("shows no commands at all when every path is live", () => {
+    const html = dialog({ live: new Set([remote.keyPath, remote.csrPath]) });
+    expect(html).not.toContain("rm -- ");
+    expect(html).not.toContain("rmdir -- ");
+    expect(html).not.toContain(de["renewal.discard.copyCommands"]);
+    expect(html).not.toContain(de["renewal.discard.noPaths"]);
+    expect(count(html, "Wird von Apache verwendet")).toBe(2);
+  });
+  it("notes an unchecked server and shows no commands (overview without a snapshot)", () => {
+    const live = snapshotLivePaths(undefined, "key");
+    const html = dialog({ live });
+    expect(live).toBeNull();
+    expect(html).toContain(de["renewal.discard.unchecked"]);
+    expect(html).not.toContain("rm -- ");
+    setLanguage("en");
+    expect(dialog({ live: null })).toContain(en["renewal.discard.unchecked"]);
+  });
   it("has texts in both languages and no leftovers of the server discard", () => {
     for (const catalog of [de, en] as Record<string, string>[]) {
-      for (const key of ["note", "commands", "rmdirNote", "noPaths", "copyCommands", "server", "local", "run", "busy", "done", "archived"]) {
+      for (const key of ["live", "unchecked", "note", "commands", "rmdirNote", "noPaths", "copyCommands", "server", "local", "run", "busy", "done", "archived"]) {
         expect(catalog).toHaveProperty([`renewal.discard.${key}`]);
       }
       expect(catalog).not.toHaveProperty(["error.SERVER_CERTS_RENEWAL_DISCARD_INCOMPLETE"]);
       expect(catalog).not.toHaveProperty(["renewal.discard.kept"]);
     }
+  });
+});
+
+describe("server-only discard", () => {
+  const periods = [
+    { period: "12.2026-06.2027", keyPath: "/etc/ssl.key/example.test/12.2026-06.2027/a.key", csrPath: "/etc/ssl.csr/example.test/12.2026-06.2027/a.csr" },
+    { period: "06.2027-12.2027", keyPath: "/etc/ssl.key/example.test/06.2027-12.2027/a.key", csrPath: null },
+  ];
+  const html = render(<ServerOnlyDiscardDialog info={{ serverName: server.name, name: "example.test", periods }} live={new Set()} onCopy={async () => true} onClose={noop} />);
+
+  it("enables discard but not import for a row with scanned periods and no local entry", () => {
+    const row = render(<RenewalRowActions cert={certificate(90, { preparedPeriods: periods })} connection={server} name="example.test" entries={[]} folderReady onAction={noop} />);
+    expect(button(row, de["renewal.discard.open"])?.disabled).toBe(false);
+    expect(button(row, de["renewal.import.open"])?.disabled).toBe(true);
+  });
+
+  it("shows server, periods, paths, quoted commands and the note, without archive step", () => {
+    for (const value of [
+      server.name, "12.2026-06.2027, 06.2027-12.2027", "rm -- &#x27;/etc/ssl.key/example.test/12.2026-06.2027/a.key&#x27;",
+      "rm -- &#x27;/etc/ssl.csr/example.test/12.2026-06.2027/a.csr&#x27;", "rmdir -- &#x27;/etc/ssl.key/example.test/06.2027-12.2027&#x27;",
+      de["renewal.discard.note"], de["renewal.discard.copyCommands"],
+    ]) expect(html).toContain(value);
+    expect(html).not.toContain(de["renewal.discard.run"]);
+    expect(html).not.toContain(de["renewal.discard.local"].slice(0, 12));
+    expect(count(html, "cert-primary")).toBe(1);
+    expect(button(html, de["common.close"])).toBeDefined();
+  });
+
+  it("keeps a live key of a prepared period and its folder out of the commands", () => {
+    const live = livePaths(scan([vhost(certificate(90), { tls: { ...vhost(certificate(90)).tls, certificateKeyFiles: ["/etc/ssl.key//example.test/06.2027-12.2027/a.key"] } })]));
+    const shown = render(<ServerOnlyDiscardDialog info={{ serverName: server.name, name: "example.test", periods }} live={live} onCopy={async () => true} onClose={noop} />);
+    expect(shown).toContain(de["renewal.discard.live"].replace("{path}", "/etc/ssl.key/example.test/06.2027-12.2027/a.key"));
+    expect(shown).not.toContain("rm -- &#x27;/etc/ssl.key/example.test/06.2027-12.2027/a.key&#x27;");
+    expect(shown).not.toContain("rmdir -- &#x27;/etc/ssl.key/example.test/06.2027-12.2027&#x27;");
+    expect(shown).toContain("rmdir -- &#x27;/etc/ssl.key/example.test/12.2026-06.2027&#x27;");
+  });
+});
+
+describe("plan block for an already prepared period", () => {
+  const exists = plan({ warnings: ["SERVER_CERTS_RENEWAL_PERIOD_EXISTS"] });
+  it("shows the specific text when the period is prepared on the server, the generic one otherwise", () => {
+    const specific = planView({ plan: exists, preparedPeriods: ["12.2026-06.2027"], blockReason: serverPrepareBlock(exists, ["12.2026-06.2027"]) });
+    expect(specific).toContain(de["renewal.block.prepared"]);
+    expect(specific).not.toContain(de["error.SERVER_CERTS_RENEWAL_PERIOD_EXISTS"]);
+    expect(serverPrepareBlock(exists, ["12.2026-06.2027"])).toBe(de["renewal.block.prepared"]);
+    const other = planView({ plan: exists, preparedPeriods: ["01.2027-06.2027"], blockReason: serverPrepareBlock(exists, ["01.2027-06.2027"]) });
+    expect(other).toContain(de["error.SERVER_CERTS_RENEWAL_PERIOD_EXISTS"]);
+    expect(other).not.toContain(de["renewal.block.prepared"]);
+    expect(planView({ plan: exists })).toContain(de["error.SERVER_CERTS_RENEWAL_PERIOD_EXISTS"]);
+    setLanguage("en");
+    expect(planView({ plan: exists, preparedPeriods: ["12.2026-06.2027"] })).toContain(en["renewal.block.prepared"]);
   });
 });
 
@@ -278,7 +355,7 @@ describe("renewal actions of a certificate", () => {
     const html = row(90, { prepared: true });
     expect(html).toContain("Erneuerung vorbereitet (12.2026-06.2027)");
     expect(button(html, de["renewal.import.open"])?.disabled).toBe(true);
-    expect(button(html, de["renewal.discard.open"])?.disabled).toBe(true);
+    expect(button(html, de["renewal.discard.open"])?.disabled).toBe(false);
     expect(html).toContain(de["renewal.status.noLocal"]);
   });
 

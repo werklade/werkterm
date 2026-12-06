@@ -366,6 +366,11 @@ fn collect_directive(content: &str, server_root: Option<&str>, tls: &mut VhostTl
             }
             return;
         }
+        // Included files are not followed: directives in them (e.g. a key file) stay unknown.
+        "include" | "includeoptional" => {
+            tls.unresolved |= !rest.trim().is_empty();
+            return;
+        }
         "servername" | "serveralias" | "sslengine" => {
             let values = arguments(rest);
             tls.unresolved |= values.iter().any(|value| value.contains("${"));
@@ -679,6 +684,16 @@ VirtualHost configuration:
         assert_eq!(tls.ca_certificate_files, [r"/opt/httpd/ssl/a\b.pem"]);
         assert!(tls.conditional);
         assert!(!tls.unresolved);
+    }
+
+    #[test]
+    fn includes_inside_a_vhost_mark_it_unresolved() {
+        for directive in ["Include", "IncludeOptional", "include"] {
+            let config = format!(
+                "<VirtualHost *:443>\nSSLCertificateFile /c/a.crt\n{directive} /etc/apache2/ssl-a.conf\n</VirtualHost>"
+            );
+            assert!(parse_vhost_block(&config, 1, Some("")).unwrap().unresolved);
+        }
     }
 
     #[test]

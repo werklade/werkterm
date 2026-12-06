@@ -38,7 +38,7 @@ export const certificate = (daysLeft: number, patch: Partial<CertificateSummary>
 export const vhost = (cert: CertificateSummary, patch: Partial<ScannedVhost> = {}): ScannedVhost => ({
   address: "*", port: 443, serverName: "example.test", aliases: [], file: "/etc/apache2/sites-enabled/secure.conf", line: 12, isDefault: false,
   tls: {
-    serverName: null, aliases: [], sslEngine: "on", certificateFiles: [cert.path], certificateKeyFiles: [], certificateChainFiles: [],
+    serverName: null, aliases: [], sslEngine: "on", certificateFiles: [cert.path], certificateKeyFiles: [cert.path.replace(/\.crt$/, ".key")], certificateChainFiles: [],
     caCertificateFiles: [], macroUses: [], conditional: false, unresolved: false,
   },
   certificates: [cert], certificateError: null, chain: { status: "present", count: 2 }, key: { status: "match" }, keys: [{ status: "match" }],
