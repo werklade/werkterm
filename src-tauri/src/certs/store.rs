@@ -44,9 +44,16 @@ struct StoreEntry {
 #[serde(rename_all = "camelCase")]
 struct StoreRenewal {
     mode: Mode,
+    /// Stable id of the server connection; the name is only for display.
+    server_id: String,
     server_name: String,
+    /// Server path of the certificate the renewal replaces.
+    certificate_path: String,
     period: Option<String>,
     key_on_server: bool,
+    /// Server paths of the prepared key and CSR, shown so the user can remove them by hand.
+    key_path: Option<String>,
+    csr_path: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -344,9 +351,13 @@ fn inspect_folder(path: &Path, project: Option<&str>, now: i64) -> StoreEntry {
         Ok(Some(record)) => {
             entry.renewal = Some(StoreRenewal {
                 mode: record.mode,
+                server_id: record.details.server_id,
                 server_name: record.details.server_name,
+                certificate_path: record.details.certificate_path,
                 period: record.details.period.map(|period| period.name),
                 key_on_server: record.mode == Mode::Server,
+                key_path: record.details.remote.key_path,
+                csr_path: record.details.remote.csr_path,
             });
         }
         Ok(None) => {}

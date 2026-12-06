@@ -541,8 +541,11 @@ mod tests {
         assert_eq!(
             entry["renewal"],
             json!({
-                "mode": "server", "serverName": "server.example.test",
-                "period": "2026.12-2027.12", "keyOnServer": true
+                "mode": "server", "serverId": "server.example.test",
+                "serverName": "server.example.test",
+                "certificatePath": "/etc/ssl/a.example.test.crt",
+                "period": "2026.12-2027.12", "keyOnServer": true,
+                "keyPath": "/etc/ssl/a.example.test.key", "csrPath": "/etc/ssl/a.example.test.csr"
             })
         );
         assert!(entry["key"].is_null());

@@ -2,13 +2,28 @@ import { useEffect, useId, useRef, useState } from "react";
 import { currentLocale, tp, useT } from "../i18n";
 import { formatDate, formatDateTime } from "../lib/certs";
 import type { NpmPromptChannel } from "../lib/npm";
+import type { StoreEntry } from "../lib/certs";
+import type { CertOrgProfile } from "../lib/settings";
 import {
   SERVER_SORT_MODES, defaultServerSort, expiryStateText, filterServerVhosts, hiddenNonTlsCount, serverDisconnect, serverErrorText,
   serverScan, sortServerVhosts, sudoStatusText, uncoveredNames, vhostAliases, vhostChainProblem, vhostExpiry, vhostHasProblem, vhostKeyProblem, vhostName,
+  vhostWarningCodes,
   type ChainStatus, type KeyStatus, type ScannedVhost, type SchemeDomainEntry, type SchemeMonth, type SchemePeriodEntry,
   type ServerConnection, type ServerScan, type ServerSortMode,
 } from "../lib/servers";
 import { Badge } from "./CertificateCard";
+import { RenewalRowActions, type RenewalAction } from "./renewal/RenewalActions";
+import { RenewalHost } from "./renewal/RenewalHost";
+
+/** Renewal wiring of the section; without it the section only lists. */
+export interface ServerRenewalView {
+  folderReady: boolean;
+  entries: readonly StoreEntry[];
+  onAction(action: RenewalAction): void;
+  /** Certificate path whose actions get the focus once (after a prepare dialog closed). */
+  focusPath?: string | null;
+  onFocused?(): void;
+}
 
 type ServerLoadState =
   | { kind: "idle" | "loading" }
@@ -26,7 +41,9 @@ function ScanWarnings({ warnings }: { warnings: string[] }) {
 
 const fieldClass = (problem: boolean) => problem ? "cert-field cert-field-bad" : "cert-field";
 
-function VhostCard({ vhost }: { vhost: ScannedVhost }) {
+function VhostCard({ vhost, connection, scanWarnings, renewal }: {
+  vhost: ScannedVhost; connection: ServerConnection; scanWarnings: readonly string[]; renewal?: ServerRenewalView;
+}) {
   const t = useT();
   const expiry = vhostExpiry(vhost);
   const uncovered = uncoveredNames(vhost);
@@ -71,12 +88,17 @@ function VhostCard({ vhost }: { vhost: ScannedVhost }) {
           <div className="cert-field"><dt>{t("cert.field.issuer")}</dt><dd>{cert.issuer || "–"}</dd></div>
           <div className="cert-field"><dt>{t("cert.overview.validUntil")}</dt>
             <dd>{t("npm.expiry", { date: formatDate(cert.notAfter), remaining })}</dd></div>
+          {renewal && <div className="cert-field cert-field-wide"><dt>{t("renewal.heading")}</dt><dd>
+            <RenewalRowActions cert={cert} connection={connection} name={vhostName(vhost)} entries={renewal.entries}
+              folderReady={renewal.folderReady} onAction={renewal.onAction}
+              focus={!!renewal.focusPath && renewal.focusPath === cert.path} onFocused={renewal.onFocused} />
+          </dd></div>}
         </dl>;
       })}
       {vhost.certificateError && <p className="cert-notice cert-notice-bad">{serverErrorText(vhost.certificateError)}</p>}
       {vhost.tls.conditional && <small className="cert-muted">{t("server.conditional")}</small>}
       {vhost.tls.unresolved && <small className="cert-muted">{t("server.unresolved")}</small>}
-      <ScanWarnings warnings={vhost.warnings.filter(code => code !== vhost.certificateError)} />
+      <ScanWarnings warnings={vhostWarningCodes(vhost, scanWarnings)} />
     </div>
   </article>;
 }
@@ -131,12 +153,13 @@ function NestedStore({ domains, query, onlyProblems, readLimitReached }: {
   </section>;
 }
 
-export function ServerSectionView({ connection, state, query, onlyProblems, paused, onRefresh, onEdit }: {
+export function ServerSectionView({ connection, state, query, onlyProblems, paused, renewal, onRefresh, onEdit }: {
   connection: ServerConnection;
   state: ServerLoadState;
   query: string;
   onlyProblems: boolean;
   paused?: boolean;
+  renewal?: ServerRenewalView;
   onRefresh(): void;
   onEdit(): void;
 }) {
@@ -175,7 +198,7 @@ export function ServerSectionView({ connection, state, query, onlyProblems, paus
         {state.kind === "error" && <p className="cert-notice cert-notice-bad" role="alert">{serverErrorText(state.error)}</p>}
         {scan?.status === "ok" && visible?.length === 0 && <p className="cert-muted">{t("server.vhosts.empty")}</p>}
         {visible && visible.length > 0 && <div className="cert-cards">{visible.map((vhost, index) =>
-          <VhostCard key={index} vhost={vhost} />)}</div>}
+          <VhostCard key={index} vhost={vhost} connection={connection} scanWarnings={scan?.warnings ?? []} renewal={renewal} />)}</div>}
         {hidden > 0 && <p className="cert-muted">{tp("server.nonTls", hidden)}</p>}
         {scan && connection.layout === "nested" && <NestedStore domains={scan.domains} query={query} onlyProblems={onlyProblems}
           readLimitReached={scan.warnings.includes("SERVER_CERTS_READ_LIMIT")} />}
@@ -196,7 +219,7 @@ export function ServerSectionView({ connection, state, query, onlyProblems, paus
   </section>;
 }
 
-export function ServerSection({ connection, scanKey, active, paused, promptChannel, query, onlyProblems, onSnapshot, onEdit }: {
+export function ServerSection({ connection, scanKey, active, paused, promptChannel, query, onlyProblems, onSnapshot, onEdit, store }: {
   connection: ServerConnection;
   scanKey: string;
   active: boolean;
@@ -206,8 +229,21 @@ export function ServerSection({ connection, scanKey, active, paused, promptChann
   onlyProblems: boolean;
   onSnapshot(scan: ServerScan | null): void;
   onEdit(): void;
+  /** Local store for the renewal actions; without it the section offers none. */
+  store?: {
+    folder: string;
+    entries: readonly StoreEntry[];
+    profiles: readonly CertOrgProfile[];
+    onCopy(value: string): Promise<boolean>;
+    /** Local request folders changed (created, imported into, archived). */
+    onLocalChange(): void;
+  };
 }) {
   const [result, setResult] = useState<{ key: string; state: ServerLoadState } | null>(null);
+  const [action, setAction] = useState<RenewalAction | null>(null);
+  const [focusPath, setFocusPath] = useState<string | null>(null);
+  // Certificate of a successful preparation; its actions get the focus when the dialog closes.
+  const prepared = useRef<string | null>(null);
   const mounted = useRef(false);
   const requested = useRef<string | null>(null);
   const pending = useRef<symbol | null>(null);
@@ -269,6 +305,32 @@ export function ServerSection({ connection, scanKey, active, paused, promptChann
     return () => { cancelled = true; };
   }, [active, paused, scanKey]);
 
-  return <ServerSectionView connection={connection} state={result?.key === scanKey ? result.state : { kind: "idle" }}
-    query={query} onlyProblems={onlyProblems} paused={paused} onRefresh={() => void load()} onEdit={onEdit} />;
+  // A new main folder makes an open renewal dialog meaningless (its record folder lives in the old one).
+  const storeFolder = store?.folder;
+  useEffect(() => {
+    setAction(null); setFocusPath(null);
+    prepared.current = null;
+  }, [storeFolder]);
+
+  const openAction = (next: RenewalAction) => { setFocusPath(null); prepared.current = null; setAction(next); };
+  const closeAction = () => { setFocusPath(prepared.current); prepared.current = null; setAction(null); };
+  const renewal: ServerRenewalView | undefined = store && {
+    folderReady: !!store.folder, entries: store.entries, onAction: openAction, focusPath, onFocused: () => setFocusPath(null),
+  };
+  const view = <ServerSectionView connection={connection} state={result?.key === scanKey ? result.state : { kind: "idle" }}
+    query={query} onlyProblems={onlyProblems} paused={paused} renewal={renewal} onRefresh={() => void load()} onEdit={onEdit} />;
+  if (!store) return view;
+  return <>
+    {view}
+    {<RenewalHost action={action} onClose={closeAction} context={{
+      folder: store.folder, profiles: store.profiles, promptChannel, onCopy: store.onCopy,
+      onChanged: scope => {
+        // After a server preparation the rescan replaces the opener, so the focus needs a new home on close.
+        if (scope === "server" && action?.kind === "prepare") prepared.current = action.cert.path;
+        store.onLocalChange();
+        // Only a server preparation changed the server; import and discard stay local.
+        if (scope === "server") void loadCurrent.current();
+      },
+    }} />}
+  </>;
 }

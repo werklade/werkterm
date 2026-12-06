@@ -283,7 +283,7 @@ describe("overview toolbar, summary and sections", () => {
       ["en", "Key on server Gateway", "Period", "key file missing", "unencrypted"],
     ] as const)("shows server renewal details in %s", (language, server, periodLabel, missing, plain) => {
       setLanguage(language);
-      const renewal = { mode: "server", serverName: "Gateway", period: "2026.12-2027.12", keyOnServer: true } as const;
+      const renewal = { mode: "server", serverId: "gateway-1", serverName: "Gateway", certificatePath: "/etc/ssl/gateway.crt", period: "2026.12-2027.12", keyOnServer: true, keyPath: null, csrPath: null } as const;
       const entry = { ...entries[2], key: null, renewal };
       const card = (value: StoreEntry) =>
         render(<EntryCard entry={value} now={NOW} onView={noop} onReveal={noop} onExport={noop} />);

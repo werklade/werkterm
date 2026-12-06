@@ -260,7 +260,16 @@ export interface StoreCertificate {
   selfSigned: SelfSigned; matchesRequest: boolean | null; sha256?: string; subjectOrg?: SubjectOrg;
 }
 export interface StoreEntry {
-  renewal?: { mode: "server" | "local"; serverName: string; period: string | null; keyOnServer: boolean };
+  renewal?: {
+    mode: "server" | "local";
+    /** Stable id of the server connection; the name is only for display. */
+    serverId: string; serverName: string;
+    /** Server path of the certificate the renewal replaces. */
+    certificatePath: string;
+    period: string | null; keyOnServer: boolean;
+    /** Server paths of the prepared key and CSR from the renewal record. */
+    keyPath: string | null; csrPath: string | null;
+  };
   folderName: string; path: string; domain: string; created: string | null;
   /** Project folder the entry lies in; null directly in the main folder. */
   project: string | null;
@@ -283,6 +292,54 @@ export const listStoreArchive = (baseDir: string) => invoke<StoreArchiveList>("c
 export const restoreStoreFolder = (baseDir: string, path: string) => invoke<string>("cert_store_restore", { baseDir, path });
 export const deleteArchivedStoreFolder = (baseDir: string, path: string) => invoke<void>("cert_store_delete_archived", { baseDir, path });
 export const storeRemoveInfo = (baseDir: string, path: string) => invoke<StoreRemoveInfo>("cert_store_remove_info", { baseDir, path });
+
+// ---- Certificate renewal (record folder, import) ----
+
+export interface RenewalRecordPeriod { name: string; from: [number, number]; to: [number, number] }
+/** Details of `werkterm-renewal.json`; the backend rejects unknown fields and paths outside the recognised layout. */
+export interface RenewalRecordDetails {
+  serverId: string;
+  serverName: string;
+  certificatePath: string;
+  previousFingerprintSha256: string;
+  layout: "nested" | "flat" | "none";
+  domainFolder: string | null;
+  period: RenewalRecordPeriod | null;
+  remote: {
+    keyPath: string | null; csrPath: string | null; certFolder: string | null;
+    previousFiles: { certificate: string | null; key: string | null; chain: string | null };
+  };
+  names: string[];
+  orderOptions: string[];
+}
+export interface LocalRenewalRequest {
+  baseDir: string;
+  project: string | null;
+  names: string[];
+  organization: Partial<OrgForm> | null;
+  key: { kind: KeyKind; bits: 2048 | 3072 | 4096 | null };
+  /** Held in memory for the one call only; never stored or logged. */
+  passphrase: string | null;
+  renewal: RenewalRecordDetails;
+}
+export interface LocalRenewalResult extends RequestResult { recordFile: string }
+export const createLocalRenewal = (request: LocalRenewalRequest) =>
+  invoke<LocalRenewalResult>("cert_renewal_create_local", { request });
+
+export type ImportWarning = "chain_incomplete" | "chain_expired" | "leaf_not_current" | "names_missing" | "older_leaf_ignored";
+export interface ImportInput { folder: string; sources: string[]; expectedNames?: string[]; write: boolean; overwrite: boolean }
+export interface ImportCertificate { subject: string; issuer: string; sha256: string }
+export interface RenewalImportResult {
+  leaf: ImportCertificate & { sans: string[]; notBefore: number; notAfter: number };
+  chain: ImportCertificate[];
+  excludedRoots: { subject: string; sha256: string }[];
+  duplicates: number;
+  ignored: { name: string; reason: string }[];
+  ignoredMore: number;
+  written: string | null;
+  warnings: ImportWarning[];
+}
+export const importRenewalCertificate = (input: ImportInput) => invoke<RenewalImportResult>("cert_renewal_import", { input });
 
 export function archiveErrorText(reason: unknown): string {
   const error = parseBackendError(reason);

@@ -263,6 +263,13 @@ export const prepareServerRenewal = (
   options: RenewalPrepareOptions,
 ) => invoke<PreparedRenewal>("server_certs_renewal_prepare", { ...options, server, onPrompt });
 
+/** Per-vhost warnings; the per-vhost "prepared renewal unreadable" repeats the global key folder warning and is hidden then. */
+export function vhostWarningCodes(vhost: ScannedVhost, scanWarnings: readonly string[]): string[] {
+  const hideUnreadable = scanWarnings.includes("SERVER_CERTS_KEY_FOLDER_UNREADABLE");
+  return vhost.warnings.filter(code => code !== vhost.certificateError
+    && !(hideUnreadable && code === "SERVER_CERTS_PREPARED_UNREADABLE"));
+}
+
 export const detectServerStore = (
   server: Required<Pick<ServerConnection, "id" | "name" | "sessionId" | "sudo" | "warnDays">>,
   onPrompt: Channel<SshPrompt>,
