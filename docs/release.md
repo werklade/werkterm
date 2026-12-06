@@ -19,8 +19,8 @@ Den GitHub-Release legt der Veröffentlichende per `gh` an (Abschnitt 4).
     Build ab, weil keine `.sig` entstehen.
   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: Passwort dazu (leer lassen, wenn der Schlüssel keines hat).
   - Der öffentliche Schlüssel steht in `src-tauri/tauri.conf.json` unter `plugins.updater.pubkey`.
-- Veröffentlichungsrechner: Node.js 22 oder neuer, OpenSSH-Client (`ssh`), GitHub CLI (`gh`, angemeldet mit Lesezugriff auf
-  `werklade/werkterm`), Repo-Klon mit `npm ci`.
+- Veröffentlichungsrechner: Node.js 22 oder neuer, OpenSSH-Client (`ssh`), GitHub CLI (`gh`, angemeldet),
+  Repo-Klon mit `npm ci`.
 - SSH-Alias in `~/.ssh/config` (Windows: `%USERPROFILE%\.ssh\config`). Host, Adresse und Schlüssel stehen nur
   dort, nie im Repo. Beispiel mit Platzhaltern:
 
@@ -84,9 +84,8 @@ Der Tag `v<version>` startet den Workflow. Ohne Tag: Actions > `Release build` >
 dann aus den drei Dateien. Jobs:
 
 - `check`: Versionsgleichheit (bei Tag-Lauf auch mit dem Tag), `npm run build` (tsc und Vite), `npm test`,
-  `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, `appstreamcli validate` für die Metainfo (die
-  Warnung `url-homepage-missing` ist auf Info herabgestuft, weil es keine öffentliche Seite gibt; jede andere
-  Warnung bricht ab). `npm run check-design` läuft nicht, weil es das private Nachbar-Repo `../design` braucht;
+  `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, `appstreamcli validate --no-net --explain` für die Metainfo
+  (jede Warnung und jeder Fehler bricht ab). `npm run check-design` läuft nicht, weil es das private Nachbar-Repo `../design` braucht;
   vor dem Tag lokal ausführen.
 - `linux` und `windows`: `npm run tauri build` mit Updater-Signaturen, `npm run check-paths`, Prüfung der
   Dateinamen; `linux` prüft zusätzlich per `dpkg-deb -c`, dass das .deb die Metainfo enthält.
@@ -202,7 +201,7 @@ Ablauf des Skripts (Abbruch beim ersten Fehler, der Exit-Code des Servers wird d
    `test` das Feld `apt_test` (Feldname als `APT_TEST_FIELD` in `scripts/publish-release.mjs`).
 
 Der Kanal `test` braucht auf dem Server den Befehl `deb-test` (Rollout nach dem internen Betriebshandbuch,
-privates Repo `werklade/packages`, docs/betrieb.md, Abschnitt 7a). `test` und `stable` teilen sich den APT-Pool:
+privates Repo `werklade/packages`). `test` und `stable` teilen sich den APT-Pool:
 Dieselbe Version muss in beiden Kanälen aus demselben Build stammen (derselbe `--run`), sonst scheitert `deb`
 (includedeb nach `stable`) mit einem Prüfsummenkonflikt.
 
@@ -226,9 +225,8 @@ Vor jeder stabilen Version (x.y.0) das Handbuch in `docs/manual/de/` und `docs/m
 geänderten Funktionen des Meilensteins anpassen (CHANGELOG-Abschnitt als Liste) und die Versionsangabe auf den
 Startseiten erhöhen. Beide Sprachen gleich halten. Die App bündelt das Handbuch beim Build (Hilfe > Handbuch,
 Kurzanleitung, #74), es zeigt also immer den Stand der installierten Version. Die AppStream-Metainfo hat keine `<url type="help">`,
-solange das Repo privat ist: Softwarecenter zeigen den Link jedem, das Handbuch steckt aber in der App. Links im
-Handbuch auf Dateien außerhalb von `docs/manual` (README, CHANGELOG, `docs/elevate.md`) öffnen auf Klick die
-GitHub-Fassung auf `main`; bis das Repo öffentlich ist, sehen sie nur Org-Mitglieder.
+weil das Handbuch in der App steckt (Hilfe > Handbuch). Links im Handbuch auf Dateien außerhalb von
+`docs/manual` (README, CHANGELOG, `docs/elevate.md`) öffnen auf Klick die GitHub-Fassung auf `main`.
 
 ## AppStream-Daten und Screenshots
 
@@ -241,7 +239,7 @@ Der Server ergänzt bei Medien-Uploads die vorhandenen Dateien. Alte Screenshots
 Server, bis sie von Hand entfernt werden.
 
 Der Paketserver benötigt die neuen SSH-Kommandos `media werkterm` und
-`appstream werkterm <stable|test>` aus dem Repo `werklade/packages`.
+`appstream werkterm <stable|test>` (internes Betriebshandbuch, privates Repo `werklade/packages`).
 
 ## Hinweis für Tests unter Windows
 

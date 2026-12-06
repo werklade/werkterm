@@ -8,9 +8,9 @@ describe("parentPath", () => {
     expect(childPath("C:/", "Users")).toBe("C:/Users");
   });
   it("handles native canonical Windows paths and UNC share roots", () => {
-    expect(parentPath("\\\\?\\C:\\Users\\Marc")).toBe("C:/Users");
+    expect(parentPath("\\\\?\\C:\\Users\\Alice")).toBe("C:/Users");
     expect(parentPath("\\\\?\\C:\\")).toBe("C:/");
-    expect(childPath("\\\\?\\C:\\Users", "Marc")).toBe("C:/Users/Marc");
+    expect(childPath("\\\\?\\C:\\Users", "Alice")).toBe("C:/Users/Alice");
     expect(parentPath("\\\\?\\UNC\\server\\share\\folder")).toBe("//server/share");
     expect(parentPath("\\\\server\\share")).toBe("//server/share");
   });

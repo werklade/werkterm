@@ -17,8 +17,8 @@ it("joins remote paths without rewriting backslashes", () => {
   expect(remoteChild("/home/user///", "a\\b")).toBe("/home/user/a\\b");
 });
 it("extracts local names on both supported platforms", () => {
-  expect(localFileName("C:\\Users\\Marc\\file.txt")).toBe("file.txt");
-  expect(localFileName("/home/marc/file.txt")).toBe("file.txt");
+  expect(localFileName("C:\\Users\\Alice\\file.txt")).toBe("file.txt");
+  expect(localFileName("/home/alice/file.txt")).toBe("file.txt");
 });
 it("formats known, unknown and empty transfer sizes", () => {
   expect(transferText("↓", "datei", { transferId: 1, done: 12_300_000, total: 27_000_000 })).toBe("↓ datei 45 % (12,3 MB / 27,0 MB)");

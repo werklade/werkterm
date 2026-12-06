@@ -9,15 +9,15 @@ import { parseQuickConnect } from "./quickConnect";
 import { normalizeSettings, defaultSettings } from "./settings";
 import { shortcutList } from "./menu";
 import type { SavedSession } from "./sessions";
-const session: SavedSession = { id: "a", kind: "ssh", name: "Production", host: "server.example", user: "marc", port: 22, folder: "Work/Servers", auth: { type: "ask" }, source: null };
+const session: SavedSession = { id: "a", kind: "ssh", name: "Production", host: "server.example", user: "alice", port: 22, folder: "Work/Servers", auth: { type: "ask" }, source: null };
 const noop = () => {};
 const definitions = (isLinux = false) => createMenus({ savedSessions: [session], settings: defaultSettings, hasWsl: false, activeId: 0, multiExec: true, isLinux });
 describe("Home search", () => {
   it("filters case-insensitively by name, host and user", () => {
-    for (const query of ["PROD", "example", "Marc", "  server  "]) expect(searchSessions([session], query)).toEqual([session]);
+    for (const query of ["PROD", "example", "Alice", "  server  "]) expect(searchSessions([session], query)).toEqual([session]);
     expect(searchSessions([session], "missing")).toEqual([]);
     expect(searchSessions([session], " ")).toEqual([]);
-    expect(searchSessions([{ ...session, user: null }], "marc")).toEqual([]);
+    expect(searchSessions([{ ...session, user: null }], "alice")).toEqual([]);
   });
   it("recognizes targets with optional user and port and rejects credentials", () => {
     for (const target of ["host", "user@host:2222", "[::1]:22"]) expect(parseQuickConnect(target)).not.toBeNull();

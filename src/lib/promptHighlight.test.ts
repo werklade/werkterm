@@ -4,7 +4,7 @@ import { matchPrompt, promptAt } from "./promptHighlight";
 describe("matchPrompt", () => {
   it.each([
     ["root@hungry-williamson:~# ls", 0, 4, 22, 24],
-    ["marc@web1.example.test:/var/www$ ", 0, 4, 22, 31],
+    ["alice@web1.example.test:/var/www$ ", 0, 5, 23, 32],
     ["user@10.0.0.5:~/a b$ ", 0, 4, 13, 19],
     ["[root@db1 ~]# ", 1, 5, 9, 11],
     ["[user@db1 /etc/nginx]$ ", 1, 5, 9, 20],
