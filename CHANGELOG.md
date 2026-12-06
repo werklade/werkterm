@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.8.0] – 2026-12-06
+
 ### Added
 
 - Help > "Kurzanleitung" (Quick guide) and "Handbuch" (User manual) open the manual of the installed version in a tab, offline and in the UI language (English as fallback); links between pages, anchors and images work inside the app, links to other files and web pages open in the system browser on click only. Markdown is shown without executing HTML from the pages (issue #74).
