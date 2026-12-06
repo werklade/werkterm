@@ -340,6 +340,10 @@ export interface RenewalImportResult {
   warnings: ImportWarning[];
 }
 export const importRenewalCertificate = (input: ImportInput) => invoke<RenewalImportResult>("cert_renewal_import", { input });
+/** Imported certificate (leaf) and intermediate chain of a server-mode renewal record folder, as canonical PEM. */
+export const loadRenewalInstallMaterial = (entry: Pick<StoreEntry, "path">) =>
+  invoke<{ certificatePem: string; chainPem: string | null; certificateFile: string }>("cert_renewal_install_material", { folder: entry.path })
+    .then(({ certificatePem, chainPem }) => ({ certificatePem, chainPem }));
 
 export function archiveErrorText(reason: unknown): string {
   const error = parseBackendError(reason);

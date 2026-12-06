@@ -24,3 +24,18 @@
 .renewal-menu[open] > summary { background: var(--bg-hover); }
 .renewal-menu-list { display: flex; flex-direction: column; gap: 6px; margin-block-start: 6px; padding: 8px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg-toolbar); }
 .renewal-status { margin: 0; }
+
+/* Install dialog: config diff, check list, served-certificate rows, command output. */
+.renewal-dialog h3 { margin-block: 0; font-size: 1em; }
+.renewal-sr-only { position: absolute; inline-size: 1px; block-size: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.renewal-diff { display: flex; flex-direction: column; gap: 2px; margin-block-start: 6px; }
+.renewal-diff-line { display: flex; gap: 8px; padding: 2px 8px; border-inline-start: 4px solid transparent; border-radius: var(--radius); color: var(--fg-primary); background: var(--bg-input); }
+.renewal-diff-line code { white-space: pre-wrap; }
+.renewal-diff-old { border-inline-start-color: var(--danger); background: var(--error-bg); }
+.renewal-diff-new { border-inline-start-color: var(--success); background: color-mix(in srgb, var(--success) 18%, transparent); }
+.renewal-diff-removed { border-inline-start-color: var(--danger); font-style: italic; }
+.renewal-dialog .renewal-checks, .renewal-dialog .renewal-served { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.renewal-check { display: flex; align-items: baseline; gap: 8px; }
+.renewal-served-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.renewal-served-result { flex: 1 1 200px; }
+.renewal-dialog pre.renewal-output { max-block-size: 14em; }

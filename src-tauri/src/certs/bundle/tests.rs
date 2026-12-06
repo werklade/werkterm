@@ -913,3 +913,146 @@ fn zip_rejects_reused_local_header_mismatches_and_zip64_locator() {
         );
     }
 }
+
+fn record_folder(fixture: &Fixture, mode: &str) -> PathBuf {
+    let folder = fixture.dir.path().join("renewal");
+    fs::create_dir(&folder).unwrap();
+    let csr = format!("{STEM}.csr");
+    fs::rename(fixture.dir.path().join(&csr), folder.join(csr)).unwrap();
+    let record = serde_json::json!({
+        "version": 1,
+        "mode": mode,
+        "createdAt": 0,
+        "serverId": "server",
+        "serverName": "Server",
+        "certificatePath": "/etc/ssl/example.crt",
+        "previousFingerprintSha256": "ab".repeat(32),
+        "layout": "none",
+        "remote": { "previousFiles": {} },
+        "names": [STEM]
+    });
+    fs::write(
+        folder.join(super::super::renewal_record::FILE_NAME),
+        record.to_string(),
+    )
+    .unwrap();
+    folder
+}
+
+#[test]
+fn install_material_splits_imported_leaf_and_intermediates() {
+    let fixture = Fixture::new();
+    let folder = record_folder(&fixture, "server");
+    let mut input = fixture.input(
+        fixture
+            .delivery()
+            .map(|(name, pem)| fixture.source(name, pem))
+            .to_vec(),
+    );
+    input.folder = folder.to_str().unwrap().into();
+    input.write = true;
+    import(input).unwrap();
+
+    let material = install_material(fixture.dir.path().to_str().unwrap(), &folder).unwrap();
+    let canonical = |cert: &Certificate| certificate_pem(cert.der().as_ref()).unwrap();
+    assert_eq!(
+        serde_json::to_value(material).unwrap(),
+        serde_json::json!({
+            "certificatePem": canonical(&fixture.leaf),
+            "chainPem": canonical(&fixture.dv) + &canonical(&fixture.cross),
+            "certificateFile": format!("{STEM}.crt"),
+        })
+    );
+}
+
+#[test]
+fn install_material_leaf_only_has_no_chain() {
+    let fixture = Fixture::new();
+    let folder = record_folder(&fixture, "server");
+    fs::write(folder.join(format!("{STEM}.crt")), fixture.leaf.pem()).unwrap();
+    let material = install_material(fixture.dir.path().to_str().unwrap(), &folder).unwrap();
+    assert_eq!(
+        material.certificate_pem,
+        certificate_pem(fixture.leaf.der().as_ref()).unwrap()
+    );
+    assert_eq!(material.chain_pem, None);
+}
+
+#[test]
+fn install_material_uses_the_key_filename_without_reading_the_key() {
+    let fixture = Fixture::new();
+    let folder = record_folder(&fixture, "server");
+    fs::remove_file(folder.join(format!("{STEM}.csr"))).unwrap();
+    fs::write(folder.join("request.v2.KEY"), "unreadable as a key").unwrap();
+    fs::write(folder.join("request.v2.crt"), fixture.leaf.pem()).unwrap();
+    let material = install_material(fixture.dir.path().to_str().unwrap(), &folder).unwrap();
+    assert_eq!(material.certificate_file, "request.v2.crt");
+}
+
+#[test]
+fn install_material_refuses_local_records() {
+    let fixture = Fixture::new();
+    let folder = record_folder(&fixture, "local");
+    fs::write(folder.join(format!("{STEM}.crt")), fixture.leaf.pem()).unwrap();
+    assert_eq!(
+        install_material(fixture.dir.path().to_str().unwrap(), &folder).unwrap_err(),
+        MATERIAL_NOT_SERVER
+    );
+}
+
+#[test]
+fn install_material_refuses_private_key_blocks() {
+    let fixture = Fixture::new();
+    let folder = record_folder(&fixture, "server");
+    fs::write(
+        folder.join(format!("{STEM}.crt")),
+        fixture.leaf.pem() + &fixture.key.serialize_pem(),
+    )
+    .unwrap();
+    assert_eq!(
+        install_material(fixture.dir.path().to_str().unwrap(), &folder).unwrap_err(),
+        MATERIAL_INVALID
+    );
+}
+
+#[test]
+fn install_material_requires_the_import_filename_and_an_unambiguous_request() {
+    let fixture = Fixture::new();
+    let folder = record_folder(&fixture, "server");
+    let base = fixture.dir.path().to_str().unwrap();
+    fs::write(folder.join("unrelated.crt"), fixture.leaf.pem()).unwrap();
+    assert_eq!(
+        install_material(base, &folder).unwrap_err(),
+        MATERIAL_MISSING
+    );
+
+    fs::write(folder.join(format!("{STEM}.crt")), fixture.leaf.pem()).unwrap();
+    fs::write(folder.join("other.CSR"), "").unwrap();
+    assert_eq!(
+        install_material(base, &folder).unwrap_err(),
+        MATERIAL_MISSING
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn install_material_refuses_symlinked_certificates() {
+    let fixture = Fixture::new();
+    let folder = record_folder(&fixture, "server");
+    let leaf = fixture.source("leaf.pem", fixture.leaf.pem());
+    std::os::unix::fs::symlink(leaf, folder.join(format!("{STEM}.crt"))).unwrap();
+    assert_eq!(
+        install_material(fixture.dir.path().to_str().unwrap(), &folder).unwrap_err(),
+        MATERIAL_INVALID
+    );
+}
+
+#[test]
+fn install_material_refuses_folders_outside_the_store() {
+    let fixture = Fixture::new();
+    let folder = record_folder(&fixture, "server");
+    fs::write(folder.join(format!("{STEM}.crt")), fixture.leaf.pem()).unwrap();
+    let base = tempfile::tempdir().unwrap();
+    let error = install_material(base.path().to_str().unwrap(), &folder).unwrap_err();
+    assert_eq!(error, String::from(invalid("folder")));
+}

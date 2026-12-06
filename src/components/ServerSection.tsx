@@ -4,6 +4,7 @@ import { formatDate, formatDateTime } from "../lib/certs";
 import type { NpmPromptChannel } from "../lib/npm";
 import type { StoreEntry } from "../lib/certs";
 import { livePaths } from "../lib/renewal";
+import type { InstallMaterialLoader } from "../lib/renewalInstall";
 import type { CertOrgProfile } from "../lib/settings";
 import {
   SERVER_SORT_MODES, defaultServerSort, expiryStateText, filterServerVhosts, hiddenNonTlsCount, serverDisconnect, serverErrorText,
@@ -21,6 +22,8 @@ export interface ServerRenewalView {
   folderReady: boolean;
   entries: readonly StoreEntry[];
   onAction(action: RenewalAction): void;
+  /** The imported certificate can be read, so "Auf Server installieren" is offered. */
+  installAvailable?: boolean;
   /** Certificate path whose actions get the focus once (after a prepare dialog closed). */
   focusPath?: string | null;
   onFocused?(): void;
@@ -93,7 +96,7 @@ function VhostCard({ vhost, connection, scanWarnings, live, renewal }: {
             <dd>{t("npm.expiry", { date: formatDate(cert.notAfter), remaining })}</dd></div>
           {renewal && <div className="cert-field cert-field-wide"><dt>{t("renewal.heading")}</dt><dd>
             <RenewalRowActions cert={cert} connection={connection} name={vhostName(vhost)} entries={renewal.entries}
-              folderReady={renewal.folderReady} live={live} onAction={renewal.onAction}
+              folderReady={renewal.folderReady} live={live} installAvailable={renewal.installAvailable} onAction={renewal.onAction}
               focus={!!renewal.focusPath && renewal.focusPath === cert.path} onFocused={renewal.onFocused} />
           </dd></div>}
         </dl>;
@@ -240,6 +243,8 @@ export function ServerSection({ connection, scanKey, active, paused, promptChann
     entries: readonly StoreEntry[];
     profiles: readonly CertOrgProfile[];
     onCopy(value: string): Promise<boolean>;
+    /** Reads the imported certificate and chain of a record; without it the install action stays hidden. */
+    loadInstallMaterial?: InstallMaterialLoader;
     /** Local request folders changed (created, imported into, archived). */
     onLocalChange(): void;
   };
@@ -321,6 +326,7 @@ export function ServerSection({ connection, scanKey, active, paused, promptChann
   const closeAction = () => { setFocusPath(prepared.current); prepared.current = null; setAction(null); };
   const renewal: ServerRenewalView | undefined = store && {
     folderReady: !!store.folder, entries: store.entries, onAction: openAction, focusPath, onFocused: () => setFocusPath(null),
+    installAvailable: !!store.loadInstallMaterial,
   };
   const view = <ServerSectionView connection={connection} state={result?.key === scanKey ? result.state : { kind: "idle" }}
     query={query} onlyProblems={onlyProblems} paused={paused} renewal={renewal} onRefresh={() => void load()} onEdit={onEdit} />;
@@ -328,10 +334,10 @@ export function ServerSection({ connection, scanKey, active, paused, promptChann
   return <>
     {view}
     {<RenewalHost action={action} onClose={closeAction} context={{
-      folder: store.folder, profiles: store.profiles, promptChannel, onCopy: store.onCopy,
+      folder: store.folder, profiles: store.profiles, promptChannel, onCopy: store.onCopy, loadInstallMaterial: store.loadInstallMaterial,
       onChanged: scope => {
         // After a server preparation the rescan replaces the opener, so the focus needs a new home on close.
-        if (scope === "server" && action?.kind === "prepare") prepared.current = action.cert.path;
+        if (scope === "server" && (action?.kind === "prepare" || action?.kind === "install")) prepared.current = action.cert.path;
         store.onLocalChange();
         // Only a server preparation changed the server; import and discard stay local.
         if (scope === "server") void loadCurrent.current();

@@ -8,7 +8,7 @@ import { errorText } from "../lib/backendError";
 import {
   archiveErrorText, archiveStoreFolder, deleteArchivedStoreFolder, listStoreArchive, restoreStoreFolder, storeRemoveInfo,
   buildOverview, createLatestGuard, entryAssignmentKey, entryState, entrySubjectOrg, entryViewSource, assignmentKey, profileAssignment, type ProfileAssignments, expiryListText, finishAttempt, exportErrorText, exportExtension, exportFileName, exportPassphraseProblem, EXPORT_FORMATS, exportWithOverwrite, formatDate, joinPath, pathSeparator,
-  listStore, STORE_CHANGED_EVENT, summarize, summaryText, unwatchStore, watchStore, type CertSource, type EntryGroup, type ExportFormat, type StoreArchiveList, type StoreEntry, type StoreList, type StoreRemoveInfo,
+  listStore, loadRenewalInstallMaterial, STORE_CHANGED_EVENT, summarize, summaryText, unwatchStore, watchStore, type CertSource, type EntryGroup, type ExportFormat, type StoreArchiveList, type StoreEntry, type StoreList, type StoreRemoveInfo,
 } from "../lib/certs";
 import { GROUP_MODES, SORT_KEYS, type CertOverviewView, type GroupMode, type SortKey } from "../lib/certProject";
 import { tp, useT, type TextKey } from "../i18n";
@@ -796,7 +796,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       onSnapshot={scan => updateServerSnapshot(connection.id, scan ? {
         key, scan,
       } : null)} onEdit={() => setServerDialog({ id: connection.id })}
-      store={{ folder, entries, profiles, onCopy, onLocalChange: () => void loadRef.current() }} />)}
+      store={{ folder, entries, profiles, onCopy, loadInstallMaterial: loadRenewalInstallMaterial, onLocalChange: () => void loadRef.current() }} />)}
     {serverDialog && <ServerConnections connections={serverConnections} sessions={sessions} initialId={serverDialog.id} promptChannel={npmPromptChannel}
       onUpsert={connection => onServerChange(current => current.some(item => item.id === connection.id)
         ? current.map(item => item.id === connection.id ? connection : item) : [...current, connection])}

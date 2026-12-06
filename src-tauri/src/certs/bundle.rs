@@ -1,12 +1,16 @@
 use super::{
-    FAILED, absolute_path, base_directory,
+    FAILED, absolute_path,
+    archive::checked_store_folder,
+    base_directory,
     export::{SIGNED_DATA, certificate_pem, request_files},
     file_error, invalid, keys,
+    renewal_record::{Mode, read_record},
     store::{extension, pem_labels, read_file, read_file_with_limit, same_public_key},
     view::{
         CertInfo, MAX_CERTS, TOO_MANY, UNRECOGNISED, escape_ui, inspect_chain, now_unix,
         parse_certificate, pem_blocks, view_store_bytes, view_store_with_der,
     },
+    watch::CertState,
     write_atomic_inner,
 };
 use crate::ui_error::{code_of, ui_code};
@@ -15,7 +19,15 @@ use cms::{cert::CertificateChoices, content_info::ContentInfo, signed_data::Sign
 use der::{Decode, Encode};
 use pkcs8::{EncryptedPrivateKeyInfoRef, der::pem};
 use serde::{Deserialize, Serialize};
-use std::{cmp::Reverse, collections::HashSet, ffi::OsString, fs, net::IpAddr, path::Path};
+use std::{
+    cmp::Reverse,
+    collections::HashSet,
+    ffi::OsString,
+    fs,
+    io::ErrorKind,
+    net::IpAddr,
+    path::{Path, PathBuf},
+};
 
 mod zip;
 
@@ -236,34 +248,41 @@ fn append_cms(der: &[u8], ders: &mut Vec<Vec<u8>>, limit: usize) -> Result<(), S
     Ok(())
 }
 
-fn request_public_key(folder: &Path, now: i64) -> Result<(OsString, Vec<u8>), String> {
-    let files = request_files(folder)?;
+fn request_source(files: &[PathBuf]) -> Result<&Path, ()> {
     for ext in ["csr", "key"] {
         let mut candidates = files.iter().filter(|file| extension(file) == ext);
-        let Some(path) = candidates.next() else {
-            continue;
-        };
-        if candidates.next().is_some() {
-            return Err(invalid("folder").into());
+        if let Some(path) = candidates.next() {
+            return if candidates.next().is_none() {
+                Ok(path)
+            } else {
+                Err(())
+            };
         }
-        let stem = path
-            .file_stem()
-            .ok_or_else(|| invalid("folder"))?
-            .to_owned();
-        let data = read_file(path)?;
-        if ext == "csr" {
-            let csr = view_store_bytes(&data, now)?.csr.ok_or(UNRECOGNISED)?;
-            return Ok((stem, csr.spki));
-        }
-        if pem_labels(&data).encrypted || EncryptedPrivateKeyInfoRef::from_der(&data).is_ok() {
-            return Err(ENCRYPTED.into());
-        }
-        let (_, description) = keys::decode(&data, None)?;
-        let (_, spki) =
-            pem::decode_vec(description.public_key_pem.as_bytes()).map_err(|_| FAILED)?;
-        return Ok((stem, spki));
     }
-    Err(invalid("folder").into())
+    Err(())
+}
+
+fn imported_filename(request: &Path) -> Option<OsString> {
+    let mut filename = request.file_stem()?.to_owned();
+    filename.push(".crt");
+    Some(filename)
+}
+
+fn request_public_key(folder: &Path, now: i64) -> Result<(OsString, Vec<u8>), String> {
+    let files = request_files(folder)?;
+    let path = request_source(&files).map_err(|()| invalid("folder"))?;
+    let filename = imported_filename(path).ok_or_else(|| invalid("folder"))?;
+    let data = read_file(path)?;
+    if extension(path) == "csr" {
+        let csr = view_store_bytes(&data, now)?.csr.ok_or(UNRECOGNISED)?;
+        return Ok((filename, csr.spki));
+    }
+    if pem_labels(&data).encrypted || EncryptedPrivateKeyInfoRef::from_der(&data).is_ok() {
+        return Err(ENCRYPTED.into());
+    }
+    let (_, description) = keys::decode(&data, None)?;
+    let (_, spki) = pem::decode_vec(description.public_key_pem.as_bytes()).map_err(|_| FAILED)?;
+    Ok((filename, spki))
 }
 
 fn chain_from(leaf: usize, certificates: &[Certificate], now: i64) -> (Vec<usize>, bool) {
@@ -439,7 +458,7 @@ fn import(input: ImportInput) -> Result<ImportResult, String> {
     let folder = base_directory(&input.folder)?
         .canonicalize()
         .map_err(file_error)?;
-    let (stem, spki) = request_public_key(&folder, now)?;
+    let (filename, spki) = request_public_key(&folder, now)?;
     let mut bundle = Bundle {
         now,
         certificates: Vec::new(),
@@ -511,8 +530,6 @@ fn import(input: ImportInput) -> Result<ImportResult, String> {
     }
 
     let written = if input.write {
-        let mut filename = stem;
-        filename.push(".crt");
         let target = folder.join(&filename);
         let mut pem = String::new();
         for index in std::iter::once(&leaf_index).chain(&chain) {
@@ -570,6 +587,82 @@ fn import(input: ImportInput) -> Result<ImportResult, String> {
 #[tauri::command]
 pub async fn cert_renewal_import(input: ImportInput) -> Result<ImportResult, String> {
     tauri::async_runtime::spawn_blocking(move || import(input))
+        .await
+        .map_err(|_| FAILED)?
+}
+
+const MATERIAL_NOT_SERVER: &str = ui_code("CERT_INSTALL_MATERIAL_NOT_SERVER");
+const MATERIAL_MISSING: &str = ui_code("CERT_INSTALL_MATERIAL_MISSING");
+const MATERIAL_INVALID: &str = ui_code("CERT_INSTALL_MATERIAL_INVALID");
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallMaterial {
+    certificate_pem: String,
+    chain_pem: Option<String>,
+    certificate_file: String,
+}
+
+fn install_material(base: &str, folder: &Path) -> Result<InstallMaterial, String> {
+    let folder = checked_store_folder(base, folder)?;
+    if !read_record(&folder)?.is_some_and(|record| record.mode == Mode::Server) {
+        return Err(MATERIAL_NOT_SERVER.into());
+    }
+    let files = request_files(&folder)?;
+    // Import prefers the CSR name and falls back to the key name. Neither file needs to be opened here.
+    let request = request_source(&files).map_err(|()| MATERIAL_MISSING)?;
+    let filename = imported_filename(request).ok_or(MATERIAL_MISSING)?;
+    let path = folder.join(&filename);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(MATERIAL_INVALID.into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Err(MATERIAL_MISSING.into()),
+        Err(error) => return Err(file_error(error)),
+    }
+    let data = read_file(&path)?;
+    let data = data.trim_ascii();
+    if !data.starts_with(b"-----BEGIN CERTIFICATE-----") {
+        return Err(MATERIAL_INVALID.into());
+    }
+    let mut certificates = pem_blocks(data).map(|block| {
+        if !block.starts_with(b"-----BEGIN CERTIFICATE-----") {
+            return Err(MATERIAL_INVALID.into());
+        }
+        let mut decoder =
+            pem::Decoder::new_detect_wrap(block.trim_ascii_end()).map_err(|_| MATERIAL_INVALID)?;
+        let mut der = Vec::new();
+        decoder
+            .decode_to_end(&mut der)
+            .map_err(|_| MATERIAL_INVALID)?;
+        if parse_certificate(&der).is_none() {
+            return Err(MATERIAL_INVALID.into());
+        }
+        certificate_pem(&der)
+    });
+    let certificate_pem = certificates.next().ok_or(MATERIAL_INVALID)??;
+    let mut chain = String::new();
+    // Same bound as the import: the leaf plus at most MAX_CERTS - 1 chain certificates.
+    for (index, certificate) in certificates.enumerate() {
+        if index + 1 >= MAX_CERTS {
+            return Err(MATERIAL_INVALID.into());
+        }
+        chain.push_str(&certificate?);
+    }
+    Ok(InstallMaterial {
+        certificate_pem,
+        chain_pem: (!chain.is_empty()).then_some(chain),
+        certificate_file: filename.to_string_lossy().into_owned(),
+    })
+}
+
+#[tauri::command]
+pub async fn cert_renewal_install_material(
+    folder: String,
+    state: tauri::State<'_, CertState>,
+    window: tauri::WebviewWindow,
+) -> Result<InstallMaterial, String> {
+    let base = state.store_base(&window)?;
+    tauri::async_runtime::spawn_blocking(move || install_material(&base, Path::new(&folder)))
         .await
         .map_err(|_| FAILED)?
 }

@@ -201,6 +201,13 @@ fn move_to_parent(path: &Path, parent: &Path, created_parent: bool) -> Result<St
     result
 }
 
+pub(super) fn checked_store_folder(base_dir: &str, path: &Path) -> Result<PathBuf, String> {
+    let base = checked_base(base_dir)?;
+    let path = rebase_path(base_dir, &base, path)?;
+    relative_folder(&base, &path)?;
+    Ok(path)
+}
+
 fn archive(base_dir: &str, path: &Path) -> Result<String, String> {
     let base = checked_base(base_dir)?;
     let path = rebase_path(base_dir, &base, path)?;

@@ -1,4 +1,4 @@
-use super::{FAILED, base_directory, store};
+use super::{FAILED, base_directory, invalid, store};
 use crate::ui_error::ui_err;
 use notify::{
     EventKind, RecommendedWatcher, RecursiveMode, Watcher,
@@ -35,6 +35,14 @@ impl CertState {
         }
         let mut slot = self.window.lock().map_err(|_| FAILED)?;
         Ok(Arc::clone(slot.get_or_insert_with(Default::default)))
+    }
+
+    pub(super) fn store_base(&self, window: &WebviewWindow) -> Result<String, String> {
+        let watcher = self.watcher(window)?;
+        let slot = watcher.slot.lock().map_err(|_| FAILED)?;
+        slot.as_ref()
+            .map(|watcher| watcher.base_dir.clone())
+            .ok_or_else(|| invalid("base_dir").into())
     }
 
     pub(crate) fn close_tool_window(&self) {
@@ -431,14 +439,15 @@ impl StoreWatch {
 }
 
 struct StoreWatcher {
+    base_dir: String,
     wake: Arc<Wake>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl StoreWatcher {
-    fn start(app: AppHandle, path: PathBuf, label: String) -> Result<Self, String> {
+    fn start(app: AppHandle, base_dir: String, label: String) -> Result<Self, String> {
         let wake = Arc::new(Wake::default());
-        let mut watch = StoreWatch::start(path, Arc::clone(&wake))?;
+        let mut watch = StoreWatch::start(base_directory(&base_dir)?, Arc::clone(&wake))?;
         let worker_wake = Arc::clone(&wake);
         // The worker owns the watcher; stopping the worker drops all watches.
         let worker = thread::Builder::new()
@@ -451,6 +460,7 @@ impl StoreWatcher {
             })
             .map_err(super::file_error)?;
         Ok(Self {
+            base_dir,
             wake,
             worker: Some(worker),
         })
@@ -483,8 +493,7 @@ pub async fn cert_store_watch(
     let generation = state.begin();
     let label = window.label().to_owned();
     spawn_blocking(move || {
-        let started =
-            base_directory(&base_dir).and_then(|path| StoreWatcher::start(app, path, label));
+        let started = StoreWatcher::start(app, base_dir, label);
         let (watcher, result) = match started {
             Ok(watcher) => (Some(watcher), Ok(())),
             // A failed newest request still ends the previous watch.
