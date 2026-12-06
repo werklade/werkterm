@@ -22,6 +22,7 @@ import { createSessionEnd, endedText } from "../lib/sessionEnd";
 import { accumulateZoomWheel, effectiveFontSize, initialZoomWheel, nextZoomOffset, offsetAfterResetToken } from "../lib/fontZoom";
 import { registerPinchTarget } from "../lib/pinchZoom";
 import { guardSelectionDrag } from "../lib/selectionDrag";
+import { createLineMarks } from "../lib/terminalLineMarks.controller";
 
 import { selectedTheme, type Settings } from "../lib/settings";
 import { ensureFontLoaded, fontsChangedEvent } from "../lib/fonts";
@@ -103,6 +104,8 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
     return () => document.removeEventListener("pointerdown", dismiss);
   }, [pasteMenu, exportMenu]);
   const container = useRef<HTMLDivElement>(null);
+  const gutter = useRef<HTMLDivElement>(null);
+  const lineMarks = useRef<ReturnType<typeof createLineMarks> | null>(null);
   const runtime = useRef<Runtime | null>(null);
   const wireSession = useRef<number | undefined>(undefined);
   const preferencesRef = useRef(preferences); preferencesRef.current = preferences;
@@ -148,12 +151,14 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
       const element = container.current;
       if (cancelled || !element) return;
       const initial = preferencesRef.current;
-      const terminal = new Terminal({ fontFamily: initial.fontFamily + emojiFallback, fontSize: effectiveFontSize(initial.fontSize, zoomRef.current), lineHeight: initial.lineHeight, cursorStyle: initial.cursorStyle, cursorBlink: initial.cursorBlink, scrollback: initial.scrollback, theme: selectedTheme(initial) });
+      // allowProposedApi: registerDecoration (prompt colours) is proposed API in xterm 6.
+      const terminal = new Terminal({ allowProposedApi: true, fontFamily: initial.fontFamily + emojiFallback, fontSize: effectiveFontSize(initial.fontSize, zoomRef.current), lineHeight: initial.lineHeight, cursorStyle: initial.cursorStyle, cursorBlink: initial.cursorBlink, scrollback: initial.scrollback, theme: selectedTheme(initial) });
       const fit = new FitAddon();
       terminal.loadAddon(fit);
       terminal.open(element);
       const cleanupSelectionDrag = guardSelectionDrag(element);
       runtime.current = { terminal, fit };
+      if (gutter.current) lineMarks.current = createLineMarks(terminal, gutter.current, { highlight: initial.promptHighlight, timestamps: initial.lineTimestamps, theme: selectedTheme(initial) });
       setTuxTerminal(terminal);
       const permissionShell = kind === "local" && serialFixCommands.has(id);
       let shellReady = false;
@@ -416,6 +421,7 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
         onPromptChannel.onmessage = rejectPrompt;
         if (sessionId !== undefined) void close(sessionId).catch(() => undefined);
         runtime.current = null; wireSession.current = undefined;
+        lineMarks.current?.dispose(); lineMarks.current = null;
         cleanupSelectionDrag();
         terminal.dispose();
       };
@@ -427,6 +433,7 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
     const current = runtime.current;
     if (!current) return;
     Object.assign(current.terminal.options, { fontFamily: preferences.fontFamily + emojiFallback, fontSize: effectiveFontSize(preferences.fontSize, zoomRef.current), lineHeight: preferences.lineHeight, cursorStyle: preferences.cursorStyle, cursorBlink: preferences.cursorBlink, scrollback: preferences.scrollback, theme: selectedTheme(preferences) });
+    lineMarks.current?.update({ highlight: preferences.promptHighlight, timestamps: preferences.lineTimestamps, theme: selectedTheme(preferences) });
     if (shownRef.current) current.fit.fit();
     // The face may have been registered just now: measure again once it is loaded. A failed load keeps the fallback.
     let stale = false;
@@ -479,7 +486,7 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
     if (preferencesRef.current.rightClick === "paste" && !event.shiftKey) { terminalPasteRequests.get(id)?.(); return; }
     setExportMenu(false); setPasteMenu({ x: event.clientX, y: event.clientY });
   }} id={`terminal-${id}`} role="tabpanel" aria-labelledby={`tab-${id}`} className={`terminal-panel ${active ? "is-active" : ""} ${processExited ? "is-exited" : ""}`} hidden={!(visible ?? active)}>
-    <div style={{ position: "relative", flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden" }}><div className="terminal-container" ref={container} style={{ height: "100%" }} /><TuxOverlay terminal={tuxTerminal} enabled={preferences.tuxEnabled} minutes={preferences.tuxIdleMinutes} count={preferences.tuxCount} visible={visible ?? active} active={active} design={preferences.design} /></div>{monitoringSource !== undefined && <MonitorBar source={monitoringSource} />}{gridFooter}
+    <div style={{ position: "relative", flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden" }}><div style={{ display: "flex", height: "100%" }}><div className="line-time-gutter" ref={gutter} aria-hidden="true" style={{ display: "none" }} /><div className="terminal-container" ref={container} style={{ height: "100%", width: "auto", flex: "1 1 0", minWidth: 0 }} /></div><TuxOverlay terminal={tuxTerminal} enabled={preferences.tuxEnabled} minutes={preferences.tuxIdleMinutes} count={preferences.tuxCount} visible={visible ?? active} active={active} design={preferences.design} /></div>{monitoringSource !== undefined && <MonitorBar source={monitoringSource} />}{gridFooter}
     {pasteMenu && <div ref={pasteMenuRef} role="menu" aria-label={t("terminal.actions")} className="session-context" style={{ left: pasteMenu.x, top: pasteMenu.y, maxHeight: "100vh", maxWidth: "100vw", overflowY: "auto" }} onKeyDown={event => {
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeMenu(); }
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {

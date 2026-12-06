@@ -1643,6 +1643,8 @@
   "settings.rightClick.menu": "Kontextmenü",
   "settings.rightClick.paste": "Direkt einfügen (wie PuTTY)",
   "settings.cursorBlink": "Cursor blinkt",
+  "settings.promptHighlight": "Prompt hervorheben (Benutzer, Server, Pfad)",
+  "settings.lineTimestamps": "Zeitstempel je Zeile anzeigen",
   "settings.scrollback": "Verlaufszeilen",
   "settings.colorScheme": "Farbschema",
   "settings.colorScheme.design": "Aus Design",
