@@ -48,7 +48,7 @@ export function ServerDiscardInfo({ serverName, period, remote, live, onCopy, pr
       <pre className="cert-mono" tabIndex={0} aria-label={t("renewal.discard.commands")}>{commands}</pre>
       {folders.length > 0 && <p className="cert-muted">{t("renewal.discard.rmdirNote")}</p>}
       <div><button type="button" className={primary ? "cert-primary" : undefined} onClick={() => void copy()}>{copied ? t("cert.req.copied") : t("renewal.discard.copyCommands")}</button></div>
-    </> : !inUse.length && <p className="cert-muted">{t("renewal.discard.noPaths")}</p>}
+    </> : !inUse.length && !knownPaths.length && <p className="cert-muted">{t("renewal.discard.noPaths")}</p>}
     <p className="cert-notice cert-notice-warn">{t("renewal.discard.note")}</p>
   </div>;
 }

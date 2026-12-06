@@ -417,6 +417,11 @@ describe("inherited keys", () => {
 describe("inherited certificates", () => {
   it("knows no live paths when a vhost configures neither certificate nor key itself", () => {
     const bare = vhost(certificate(10), { tls: { ...vhost(certificate(10)).tls, certificateFiles: [], certificateKeyFiles: [] } });
-    expect(livePaths(scan([vhost(certificate(10)), bare]))).toBeNull();
+    const bareTls = { ...bare, tls: { ...bare.tls, sslEngine: "on" } };
+    expect(livePaths(scan([vhost(certificate(10)), bareTls]))).toBeNull();
+    // An unparsable block looks like plain HTTP but may hide certificate files.
+    expect(livePaths(scan([vhost(certificate(10)), { ...bare, tls: { ...bare.tls, sslEngine: null }, warnings: ["SERVER_CERTS_INVALID_CONFIG"] }]))).toBeNull();
+    // A plain HTTP vhost (no SSLEngine, no certificate) uses no certificate files.
+    expect(livePaths(scan([vhost(certificate(10)), { ...bare, tls: { ...bare.tls, sslEngine: null } }]))?.has(certificate(10).path)).toBe(true);
   });
 });

@@ -7,7 +7,7 @@ import {
 } from "./certs";
 import type { CertOrgProfile } from "./settings";
 import {
-  defaultServerWarnDays, prepareServerRenewal, serverErrorText,
+  defaultServerWarnDays, isTlsVhost, prepareServerRenewal, serverErrorText,
   type CertificateSummary, type PreparedRenewal, type RenewalExpect, type RenewalKey, type RenewalMonths, type RenewalPlan,
   type RenewalTarget, type SchemeMonth, type ServerConnection, type ServerScan,
 } from "./servers";
@@ -308,10 +308,12 @@ export function livePaths(scan: Pick<ServerScan, "vhosts"> & Partial<Pick<Server
   const live = new Set<string>();
   for (const vhost of scan.vhosts) {
     const tls = vhost.tls;
-    // Without its own certificate or key directive (or unread) a vhost may use files from the main
-    // configuration, which the scan does not list.
-    const inherited = tls.certificateFiles.length === 0 || tls.certificateKeyFiles.length === 0;
-    if (tls.unresolved || inherited) return null;
+    // Without its own certificate or key directive (or unread) a TLS vhost may use files from the main
+    // configuration, which the scan does not list. Plain HTTP vhosts use no certificate files.
+    const inherited = isTlsVhost(vhost) && (tls.certificateFiles.length === 0 || tls.certificateKeyFiles.length === 0);
+    // An unread or unparsable block has empty TLS fields and would otherwise pass as plain HTTP.
+    const unread = tls.certificateFiles.length === 0 && (!!vhost.certificateError || vhost.warnings.length > 0);
+    if (tls.unresolved || inherited || unread) return null;
   }
   for (const vhost of scan.vhosts) {
     const tls = vhost.tls;
