@@ -270,31 +270,24 @@ pub(crate) fn parse_vhost_block(
     line: usize,
     server_root: Option<&str>,
 ) -> Result<VhostTls, ParseError> {
+    parse_vhost_directives(config, line, server_root, |_, _, _, _| {})
+}
+
+pub(super) fn parse_vhost_directives(
+    config: &str,
+    line: usize,
+    server_root: Option<&str>,
+    mut visit: impl FnMut(usize, usize, bool, &str),
+) -> Result<VhostTls, ParseError> {
     check_size(config)?;
-    let mut lines = config.lines().enumerate();
     let mut sections = Vec::new();
     let mut vhost = None;
     let mut tls = VhostTls::default();
-    let mut logical = String::new();
 
-    while let Some((index, physical)) = lines.next() {
-        let start = index + 1;
+    for logical in logical_lines(config) {
+        let (start, end, logical) = logical?;
         if vhost.is_none() && start > line {
             break;
-        }
-        let mut end = start;
-        let mut part = physical.trim_start();
-        logical.clear();
-        if !part.starts_with('#') {
-            while let Some(prefix) = part.strip_suffix('\\') {
-                logical.push_str(prefix);
-                let Some((index, next)) = lines.next() else {
-                    return Err(ParseError::Unterminated);
-                };
-                end = index + 1;
-                part = next;
-            }
-            logical.push_str(part);
         }
         if vhost.is_some_and(|(_, opening)| end - opening >= MAX_BLOCK_LINES) {
             return Err(ParseError::Unterminated);
@@ -314,21 +307,73 @@ pub(crate) fn parse_vhost_block(
                 }
             } else {
                 sections.push(section.to_owned());
+                if vhost.is_some() && section.eq_ignore_ascii_case("Macro") {
+                    tls.unresolved = true;
+                }
                 if (start..=end).contains(&line) && section.eq_ignore_ascii_case("VirtualHost") {
                     if end - start >= MAX_BLOCK_LINES {
                         return Err(ParseError::Unterminated);
                     }
                     vhost = Some((sections.len(), start));
                     tls.conditional = sections.iter().any(|open| is_conditional(open));
+                    tls.unresolved = sections
+                        .iter()
+                        .any(|open| open.eq_ignore_ascii_case("Macro"));
                 } else if vhost.is_some() && is_conditional(section) {
                     tls.conditional = true;
                 }
             }
-        } else if vhost.is_some() {
+        } else if let Some((depth, _)) = vhost {
+            visit(start, end, sections.len() == depth, content);
             collect_directive(content, server_root, &mut tls);
         }
     }
     Err(ParseError::Unterminated)
+}
+
+fn logical_lines(config: &str) -> impl Iterator<Item = Result<(usize, usize, String), ParseError>> {
+    let mut lines = config.lines().enumerate();
+    std::iter::from_fn(move || {
+        let (index, physical) = lines.next()?;
+        let start = index + 1;
+        let mut end = start;
+        let mut part = physical.trim_start();
+        let comment = part.starts_with('#');
+        let mut logical = String::new();
+        while let Some(prefix) = part.strip_suffix('\\') {
+            if !comment {
+                logical.push_str(prefix);
+            }
+            let Some((index, next)) = lines.next() else {
+                return Some(Err(ParseError::Unterminated));
+            };
+            end = index + 1;
+            part = next;
+        }
+        if !comment {
+            logical.push_str(part);
+        }
+        Some(Ok((start, end, logical)))
+    })
+}
+
+pub(super) fn global_directives(
+    config: &str,
+    mut visit: impl FnMut(&str),
+) -> Result<(), ParseError> {
+    let mut in_vhost = false;
+    for logical in logical_lines(config) {
+        let (_, _, logical) = logical?;
+        let content = logical.trim();
+        if let Some((closing, section)) = section_tag(content) {
+            if section.eq_ignore_ascii_case("VirtualHost") {
+                in_vhost = !closing;
+            }
+        } else if !in_vhost {
+            visit(content);
+        }
+    }
+    Ok(())
 }
 
 fn section_tag(content: &str) -> Option<(bool, &str)> {
@@ -364,6 +409,10 @@ fn collect_directive(content: &str, server_root: Option<&str>, tls: &mut VhostTl
                 tls.unresolved = true;
                 tls.macro_uses.push(invocation.to_owned());
             }
+            return;
+        }
+        "define" | "undefine" => {
+            tls.unresolved |= arguments(rest).iter().any(|value| value.contains("${"));
             return;
         }
         // Included files are not followed: directives in them (e.g. a key file) stay unknown.
@@ -415,28 +464,34 @@ fn arguments(mut input: &str) -> Vec<String> {
     let mut values = Vec::new();
     loop {
         input = input.trim_start();
-        if input.is_empty() {
+        if input.is_empty() || input.starts_with('#') {
             return values;
         }
-        if let Some(quoted) = input.strip_prefix('"') {
-            let mut chars = quoted.chars();
-            let mut value = String::new();
-            while let Some(ch) = chars.next() {
-                match ch {
-                    '"' => break,
-                    '\\' if chars.as_str().starts_with(['"', '\\']) => {
-                        value.extend(chars.next());
-                    }
-                    _ => value.push(ch),
-                }
+        let (value, end, _) = directive_argument(input);
+        values.push(value);
+        input = &input[end..];
+    }
+}
+
+/// Parses an Apache argument and returns its byte extent and opening quote.
+pub(super) fn directive_argument(input: &str) -> (String, usize, Option<char>) {
+    if let Some(quote @ ('"' | '\'')) = input.chars().next() {
+        let mut chars = input[1..].chars();
+        let mut value = String::new();
+        while let Some(ch) = chars.next() {
+            if ch == quote {
+                break;
             }
-            values.push(value);
-            input = chars.as_str();
-        } else {
-            let end = input.find(char::is_whitespace).unwrap_or(input.len());
-            values.push(input[..end].to_owned());
-            input = &input[end..];
+            if ch == '\\' && chars.as_str().starts_with([quote, '\\']) {
+                value.extend(chars.next());
+            } else {
+                value.push(ch);
+            }
         }
+        (value, input.len() - chars.as_str().len(), Some(quote))
+    } else {
+        let end = input.find(char::is_whitespace).unwrap_or(input.len());
+        (input[..end].to_owned(), end, None)
     }
 }
 
@@ -724,6 +779,35 @@ VirtualHost configuration:
     }
 
     #[test]
+    fn define_without_interpolation_preserves_resolution_and_comment_boundaries() {
+        let config = r#"<VirtualHost *:443>
+Define SITENAME "alpha # beta" # ${ignored}
+UnDefine OTHER
+ServerAlias "a # b" 'c \' d' # ${ignored}
+SSLCertificateFile "/ssl/a#b.pem"
+</VirtualHost>"#;
+        let result = parse_vhost_block(config, 1, None).unwrap();
+        assert!(!result.unresolved);
+        assert_eq!(result.aliases, ["a # b", "c ' d"]);
+        assert_eq!(result.certificate_files, ["/ssl/a#b.pem"]);
+        let config = config.replace("UnDefine OTHER", "Define OTHER ${VALUE}");
+        assert!(parse_vhost_block(&config, 1, None).unwrap().unresolved);
+    }
+
+    #[test]
+    fn continued_comments_consume_all_continuation_lines() {
+        let config = r#"<VirtualHost *:443>
+    # a continued comment \
+    Include unexpected.conf \
+    SSLCertificateFile /ignored.crt
+    SSLCertificateFile /actual.crt
+</VirtualHost>"#;
+        let result = parse_vhost_block(config, 1, None).unwrap();
+        assert_eq!(result.certificate_files, ["/actual.crt"]);
+        assert!(!result.unresolved);
+    }
+
+    #[test]
     fn line_selects_second_vhost_including_continued_opening_tag() {
         let config = r#"<VirtualHost *:443>
     ServerName alpha.example.test
@@ -754,7 +838,7 @@ VirtualHost configuration:
             parse_vhost_block("<VirtualHost *:443>\n# </VirtualHost>", 1, Some("")),
             Err(ParseError::Unterminated)
         );
-        let comments = "# comment with trailing \\\n".repeat(MAX_BLOCK_LINES - 2);
+        let comments = "# comment\n".repeat(MAX_BLOCK_LINES - 2);
         let config = format!("<VirtualHost *:443>\n{comments}</VirtualHost>\n");
         assert!(parse_vhost_block(&config, 1, Some("")).is_ok());
         let config = format!("<VirtualHost *:443>\n{comments}\n</VirtualHost>\n");

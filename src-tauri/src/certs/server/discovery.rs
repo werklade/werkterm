@@ -896,7 +896,7 @@ fn used_period(path: &str, prefix: &str) -> Option<String> {
     Some(format!("{domain}/{period}"))
 }
 
-fn normalize_absolute_path(path: &str) -> String {
+pub(super) fn normalize_absolute_path(path: &str) -> String {
     let mut parts = Vec::new();
     for part in path.split('/') {
         match part {
@@ -974,7 +974,7 @@ fn apache_hostname(name: &str) -> &str {
     name
 }
 
-fn san_covers(san: &str, name: &str) -> bool {
+pub(super) fn san_covers(san: &str, name: &str) -> bool {
     let name = apache_hostname(name);
     if let Ok(ip) = name.parse::<IpAddr>() {
         return san.strip_prefix("IP:").and_then(|san| san.parse().ok()) == Some(ip);
@@ -1051,6 +1051,63 @@ impl<'a, R: Remote> Discovery<'a, R> {
             Default::default()
         };
         Ok((status, dump, warnings))
+    }
+
+    pub(super) fn into_connection(self) -> (&'a mut R, &'a mut SudoStatus) {
+        (self.remote, self.sudo_status)
+    }
+
+    pub(super) async fn install_vhosts(&mut self) -> Result<VhostDump, String> {
+        let (status, dump, warnings) = self.apache_dump().await?;
+        if !matches!(status, ScanStatus::Ok) || !warnings.is_empty() || dump.skipped != 0 {
+            return Err(error("SERVER_CERTS_INSTALL_DUMP_UNAVAILABLE"));
+        }
+        Ok(dump)
+    }
+
+    pub(super) async fn install_includes(&mut self) -> Result<Vec<String>, String> {
+        let action = DUMP.replace("-S 2>&1", "-t -D DUMP_INCLUDES 2>&1");
+        let unavailable = || error("SERVER_CERTS_INSTALL_DUMP_UNAVAILABLE");
+        let output = if self.sudo_status.blocks_elevation() {
+            if *self.sudo_status != SudoStatus::Off {
+                return Err(error(self.sudo_status.error_code()));
+            }
+            self.remote.exec(&action).await?
+        } else {
+            match self.remote.elevated_dump(&action, self.get_password).await {
+                Ok((status, output)) => {
+                    self.record_sudo(status);
+                    output
+                }
+                Err(status) => {
+                    self.record_sudo(status);
+                    return Err(error(status.error_code()));
+                }
+            }
+        };
+        if output.exit != Some(0) {
+            return Err(unavailable());
+        }
+        let text = std::str::from_utf8(&output.stdout).map_err(|_| unavailable())?;
+        let (_, lines) = text
+            .split_once("Included configuration files:\n")
+            .ok_or_else(unavailable)?;
+        let mut files = Vec::new();
+        for line in lines.lines().filter(|line| *line != "Syntax OK") {
+            let (location, path) = line.trim_start().split_once(") ").ok_or_else(unavailable)?;
+            let location = location.strip_prefix('(').ok_or_else(unavailable)?;
+            if location != "*" && location.parse::<usize>().is_err() {
+                return Err(unavailable());
+            }
+            files.push(validate_remote_path(path).map_err(|_| unavailable())?);
+            if files.len() > MAX_ENTRIES {
+                return Err(unavailable());
+            }
+        }
+        if files.is_empty() {
+            return Err(unavailable());
+        }
+        Ok(files)
     }
 
     pub(super) async fn renewal_vhosts(&mut self) -> Result<Vec<VhostTls>, String> {

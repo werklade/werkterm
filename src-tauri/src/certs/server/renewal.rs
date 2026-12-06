@@ -1,3 +1,4 @@
+pub(super) mod install;
 pub(super) mod prepare;
 pub(super) mod prepared;
 
@@ -308,12 +309,13 @@ fn describe_key(public_key: String, warnings: &mut Vec<&'static str>) -> (String
     }
 }
 
+const OPENSSL_PATHS: [&str; 3] = ["/usr/bin/openssl", "/bin/openssl", "/usr/local/bin/openssl"];
+
 async fn openssl(remote: &mut impl RemoteWrite) -> Openssl {
-    const PATHS: [&str; 3] = ["/usr/bin/openssl", "/bin/openssl", "/usr/local/bin/openssl"];
     if let Ok(output) = remote.exec("command -v openssl").await
         && output.exit == Some(0)
         && let Ok(stdout) = std::str::from_utf8(&output.stdout)
-        && let Some(path) = PATHS
+        && let Some(path) = OPENSSL_PATHS
             .into_iter()
             .find(|path| *path == stdout.trim_end_matches(['\r', '\n']))
         && let Ok(output) = remote.exec(&format!("{path} version")).await

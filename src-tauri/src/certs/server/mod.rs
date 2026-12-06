@@ -448,6 +448,96 @@ pub async fn server_certs_renewal_prepare(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn server_certs_install_plan(
+    state: State<'_, ServerCertsManager>,
+    window: WebviewWindow,
+    on_prompt: Channel<SshPrompt>,
+    server: ServerConfig,
+    target: renewal::RenewalTarget,
+    period: renewal::RenewalMonths,
+    key_path: String,
+    csr_path: String,
+    certificate_pem: String,
+    chain_pem: Option<String>,
+    bundle: bool,
+) -> Result<renewal::install::InstallPlan, String> {
+    let options = renewal::install::Options {
+        target,
+        period,
+        key_path,
+        csr_path,
+        certificate_pem,
+        chain_pem,
+        bundle,
+    };
+    with_server_connection(
+        state,
+        window,
+        on_prompt,
+        server,
+        ConnectionOperation::Scan,
+        move |remote, config, password, status| {
+            Box::pin(renewal::install::plan(
+                remote,
+                config,
+                password,
+                status,
+                options,
+                time::OffsetDateTime::now_utc(),
+            ))
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn server_certs_install(
+    state: State<'_, ServerCertsManager>,
+    window: WebviewWindow,
+    on_prompt: Channel<SshPrompt>,
+    server: ServerConfig,
+    target: renewal::RenewalTarget,
+    period: renewal::RenewalMonths,
+    key_path: String,
+    csr_path: String,
+    certificate_pem: String,
+    chain_pem: Option<String>,
+    bundle: bool,
+    expect: renewal::install::InstallPlan,
+) -> Result<renewal::install::InstallResult, String> {
+    let options = renewal::install::Options {
+        target,
+        period,
+        key_path,
+        csr_path,
+        certificate_pem,
+        chain_pem,
+        bundle,
+    };
+    with_server_connection(
+        state,
+        window,
+        on_prompt,
+        server,
+        ConnectionOperation::Write,
+        move |remote, config, password, status| {
+            Box::pin(renewal::install::install(
+                remote,
+                config,
+                password,
+                status,
+                options,
+                expect,
+                time::OffsetDateTime::now_utc(),
+            ))
+        },
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn server_certs_detect_store(
     state: State<'_, ServerCertsManager>,
     window: WebviewWindow,
