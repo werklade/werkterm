@@ -131,10 +131,38 @@ For each server, the overview shows a section **Server: <name>** and, for each v
 - If a scheme folder is set, Werkterm shows each entry as **Used** or **Not used by any vhost**.
 - If the sudo password is missing or sudo rejects it, **Set sudo password** appears.
 
+### Prepare a renewal
+
+For a server certificate, Werkterm creates a key and a CSR for the next period. A main folder must be set. In this version the issued certificate stays local; uploading and activating it on the server are not part of it.
+
+1. On the certificate's card, choose **Prepare renewal**. The action is in the **More actions** menu; during the expiry warning or for an expired certificate it sits directly on the card.
+2. Check the names, **Period** and **Key type**. Werkterm proposes the next period according to the server's scheme, takes over the names of the current certificate and picks a key of the same type: EC keeps its curve, RSA becomes at least 3072 bits, Ed25519 or an unknown type becomes RSA 3072 with a warning. Period and key type can be changed.
+3. Read the notes on the names. Werkterm does not put the `www.` name of the main domain (CN) into the request; it appears as an option for ordering, and many CAs add it themselves.
+4. Click **Prepare renewal**.
+5. Submit the CSR to the CA. Take over the issued certificate (PEM, CRT, CER, CA bundle, P7B or the CA's ZIP) with **Import certificate**, either on the card or, for the prepared renewal, in the overview.
+
+Where key and CSR are created depends on the server:
+
+- **With a scheme folder:** Werkterm creates key and CSR with `openssl` on the server, in a new period folder next to the current one (owner root, key 0600, CSR 0644). Werkterm never reads the private key; it only checks the returned CSR (signature, names). sudo works as for the query. If a step fails, Werkterm removes what it created.
+- **Without a scheme folder**, or for a certificate outside the scheme (for example a `-current` folder that is a symlink): key and CSR are created locally in a request folder in the main folder. Optionally a passphrase protects the key.
+
+Prepared renewals appear in the overview as a local entry; the server query shows the prepared periods per certificate (**Renewal prepared**).
+
+#### Discard a renewal
+
+Warning: Werkterm deletes nothing on the server. You run the commands yourself and first check that no configuration uses the files.
+
+1. For the prepared renewal, choose **Discard**.
+2. After **Refresh**, check the commands for the server and take them over with **Copy commands**. The `rm` and `rmdir` commands cover the prepared key, the CSR and their folders.
+3. **Move to archive** archives the local folder. It can be restored from the archive.
+
+Commands appear only after a complete, current server check. Werkterm shows none for files a virtual host uses. If Werkterm could not read the configuration completely (`Include`, `Define`, a macro inside a vhost, a TLS vhost without its own `SSLCertificateFile`/`SSLCertificateKeyFile`, an unreadable vhost), it shows the paths only, without commands. Werkterm does not detect symlinks and variables that point at the prepared files; check before running. If the local folder is gone, **Discard** still shows the server commands.
+
 ## Verification
 
 - Request: a new folder `<domain>-<date>` with CSR and key is in the main folder; the overview shows **Request pending**.
 - Certificate in the folder: the overview shows **Valid** with the expiry date.
+- Renewal: the card shows **Renewal prepared** with the period; key and CSR are on the server in the new period folder.
 
 ## Troubleshooting
 
