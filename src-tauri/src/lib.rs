@@ -246,6 +246,7 @@ pub fn run() {
             certs::export::cert_store_export,
             certs::bundle::cert_renewal_import,
             certs::bundle::cert_renewal_install_material,
+            certs::renewal_record::cert_renewal_mark_installed,
             certs::watch::cert_store_watch,
             certs::watch::cert_store_unwatch,
             certs::view::cert_view_file,

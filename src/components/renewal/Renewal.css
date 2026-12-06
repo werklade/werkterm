@@ -38,4 +38,4 @@
 .renewal-check { display: flex; align-items: baseline; gap: 8px; }
 .renewal-served-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .renewal-served-result { flex: 1 1 200px; }
-.renewal-dialog pre.renewal-output { max-block-size: 14em; }
+.renewal-dialog pre.renewal-output { max-block-size: 14em; white-space: pre-wrap; overflow: auto; }

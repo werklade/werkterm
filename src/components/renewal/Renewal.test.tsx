@@ -7,7 +7,7 @@ import { setLanguage } from "../../i18n";
 import { emptyOrg } from "../../lib/certs";
 import { livePaths, orgOptions, serverPrepareBlock, snapshotLivePaths } from "../../lib/renewal";
 import {
-  certificate, entry, importedEntry, importResult, installPlan, installResult, plan, reloadResult, renewalRecord, scan, server, verifyResult, vhost,
+  certificate, certificatePath, entry, importedEntry, importResult, installPlan, installResult, plan, reloadResult, renewalRecord, scan, server, verifyResult, vhost,
 } from "../../lib/renewal.fixtures";
 import { classifyInstallError, classifyReloadError } from "../../lib/renewalInstall";
 import { EntryCard } from "../CertificateOverview";
@@ -444,7 +444,52 @@ describe("install action of a certificate", () => {
     expect(installButton(row({ entries: [importedEntry({ renewal: renewalRecord({ serverId: "apache-2", keyPath: "/k", csrPath: "/c" }) })] }))).toBeUndefined();
     expect(installButton(row({ entries: [] }))).toBeUndefined();
     expect(installButton(row({ installAvailable: false }))).toBeUndefined();
-    expect(row({ installAvailable: false })).toContain("renewal-prominent");
+    expect(row({ installAvailable: false })).not.toContain("renewal-prominent");
+  });
+
+  it("keeps importing possible after an import and shows one status line, not a prepared and a missing-folder state at once", () => {
+    const html = row();
+    expect(button(html, de["renewal.import.open"])?.disabled).toBe(false);
+    // A record with an imported certificate is never discarded (its server key may be in use).
+    expect(button(html, de["renewal.discard.open"])?.disabled).toBe(true);
+    expect(html).not.toContain("Erneuerung vorbereitet");
+    expect(html).not.toContain(de["renewal.status.noLocal"]);
+    expect(count(html, "renewal-status")).toBe(1);
+  });
+
+  it("matches the server period to the imported folder of the later server preparation (live test scenario)", () => {
+    const prepared = certificate(5, { preparedPeriods: [{ period: "12.2026-06.2027", keyPath: "/k", csrPath: "/c" }] });
+    const second = importedEntry({ folderName: "lambda.werkterm.test-2026-12-06-2", path: "/certs/lambda.werkterm.test-2026-12-06-2" });
+    const html = render(<RenewalRowActions cert={prepared} connection={server} name="lambda" entries={[second]} folderReady installAvailable onAction={noop} />);
+    expect(html).toContain("Zertifikat importiert, bereit zur Installation (12.2026-06.2027)");
+    expect(html).not.toContain("Erneuerung vorbereitet");
+    expect(html).not.toContain(de["renewal.status.noLocal"]);
+    expect(button(html, de["renewal.import.open"])?.disabled).toBe(false);
+    expect(installButton(html)?.disabled).toBe(false);
+    expect(count(html, "renewal-prominent")).toBe(1);
+  });
+
+  it("offers no import, discard or install for a record marked installed", () => {
+    const installed = importedEntry({ renewal: renewalRecord({
+      keyPath: "/k", csrPath: "/c", installed: { at: 1_800_000_000, serverId: server.id, certificatePath, backupDir: "/var/backups/werkterm/20261206-101500" },
+    }) });
+    const html = row({ entries: [installed] });
+    expect(installButton(html)).toBeUndefined();
+    expect(button(html, de["renewal.import.open"])).toBeUndefined();
+    expect(button(html, de["renewal.discard.open"])).toBeUndefined();
+    expect(html).toContain("renewal-prominent");
+  });
+
+  it("shows when and where a record was installed on its card, and no import button", () => {
+    const installed = importedEntry({ renewal: renewalRecord({
+      keyPath: "/k", csrPath: "/c", installed: { at: 1_800_000_000, serverId: server.id, certificatePath, backupDir: "/var/backups/werkterm/20261206-101500" },
+    }) });
+    const html = render(<EntryCard entry={installed} now={1_800_000_000} onView={noop} onReveal={noop} onExport={noop} />);
+    expect(html).toContain(`Installiert am ${new Date(1_800_000_000 * 1000).toLocaleDateString("de-DE")} auf ${server.name}`);
+    expect(html).not.toContain(`>${de["cert.state.pending"]}</span>`);
+    expect(html).not.toContain(`>${de["renewal.import.open"]}</button>`);
+    setLanguage("en");
+    expect(render(<EntryCard entry={installed} now={1_800_000_000} onView={noop} onReveal={noop} onExport={noop} />)).toContain(" on apache.example.test");
   });
 });
 
@@ -563,7 +608,7 @@ describe("install failures", () => {
     expect(html).toContain(de["renewal.install.failure.rolledBack"]);
     expect(html).toMatch(/<pre class="cert-mono renewal-output" tabindex="0"[^>]*>AH00526: &lt;script&gt;alert\(1\)&lt;\/script&gt;<\/pre>/);
     expect(html).not.toContain("<script>");
-    expect(html).not.toContain(de["renewal.install.reloadPlan"]);
+    expect(button(html, de["renewal.install.reloadPlan"])?.disabled).toBe(false);
   });
 
   it("shows an incomplete rollback in the error colour with the remaining paths and the backup folder", () => {

@@ -720,7 +720,7 @@ fn step_error(output: &ExecOutput, path: &str) -> String {
 
 pub(super) fn command_output(output: &ExecOutput) -> String {
     let output = [&output.stdout[..], &output.stderr[..]].concat();
-    crate::certs::view::escape_ui(String::from_utf8_lossy(&output).trim())
+    crate::certs::view::escape_ui_multiline(String::from_utf8_lossy(&output).trim())
         .chars()
         .take(8192)
         .collect()

@@ -1,5 +1,6 @@
 use super::{
     FAILED,
+    archive::checked_store_folder,
     csr::OrgInput,
     file_error, invalid,
     request::{
@@ -9,7 +10,8 @@ use super::{
     server::parse::validate_remote_path,
     store::read_file_with_limit,
     view::{escape_ui, verified_csr_dns_names},
-    write_atomic,
+    watch::CertState,
+    write_atomic, write_atomic_inner,
 };
 use crate::ui_error::ui_code;
 use serde::{Deserialize, Serialize};
@@ -70,6 +72,23 @@ pub struct Remote {
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Installed {
+    pub at: i64,
+    pub server_id: String,
+    pub certificate_path: String,
+    pub backup_dir: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MarkInstalled {
+    server_id: String,
+    certificate_path: String,
+    backup_dir: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecordDetails {
     pub server_id: String,
     pub server_name: String,
@@ -84,6 +103,8 @@ pub struct RecordDetails {
     pub order_options: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_on_server: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed: Option<Installed>,
 }
 
 /// Record paths are not an authorization source. Later server steps must build a
@@ -105,6 +126,13 @@ fn valid_text(value: &str) -> bool {
         && value.len() <= 4096
         && !value.contains('\u{061c}')
         && escape_ui(value) == value
+}
+
+fn valid_path(path: &str) -> bool {
+    valid_text(path)
+        && validate_remote_path(path).is_ok()
+        && !path.contains("//")
+        && !path.split('/').any(|segment| matches!(segment, "." | ".."))
 }
 
 fn valid_fingerprint(value: &str) -> bool {
@@ -139,11 +167,13 @@ impl Record {
             || !valid_text(&details.server_id)
             || !valid_text(&details.server_name)
             || !valid_fingerprint(&details.previous_fingerprint_sha256)
-            || paths.into_iter().flatten().any(|path| {
-                !valid_text(path)
-                    || validate_remote_path(path).is_err()
-                    || path.contains("//")
-                    || path.split('/').any(|segment| matches!(segment, "." | ".."))
+            || !paths.into_iter().flatten().all(valid_path)
+            || details.installed.as_ref().is_some_and(|installed| {
+                self.mode != Mode::Server
+                    || installed.server_id != details.server_id
+                    || !(0..=now + 86_400).contains(&installed.at)
+                    || !valid_path(&installed.certificate_path)
+                    || !valid_path(&installed.backup_dir)
             })
             || details.period.as_ref().is_some_and(|period| {
                 !valid_text(&period.name)
@@ -174,6 +204,10 @@ fn serialize_record(record: &Record) -> Result<Vec<u8>, String> {
 }
 
 pub fn read_record(folder: &Path) -> Result<Option<Record>, String> {
+    Ok(read_record_with_path(folder)?.map(|(record, _)| record))
+}
+
+fn read_record_with_path(folder: &Path) -> Result<Option<(Record, PathBuf)>, String> {
     let files = match fs::read_dir(folder) {
         Ok(files) => files,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -199,7 +233,33 @@ pub fn read_record(folder: &Path) -> Result<Option<Record>, String> {
     let bytes = read_file_with_limit(&path, MAX_BYTES, "64 KiB")?;
     let record: Record = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
     record.validate()?;
-    Ok(Some(record))
+    Ok(Some((record, path)))
+}
+
+fn mark_installed(base: &str, folder: &Path, installed: MarkInstalled) -> Result<(), String> {
+    let folder = checked_store_folder(base, folder)?;
+    let (mut record, path) = read_record_with_path(&folder)?.ok_or(INVALID)?;
+    record.details.installed = Some(Installed {
+        at: OffsetDateTime::now_utc().unix_timestamp(),
+        server_id: installed.server_id,
+        certificate_path: installed.certificate_path,
+        backup_dir: installed.backup_dir,
+    });
+    let bytes = serialize_record(&record)?;
+    write_atomic_inner(&path, &bytes, false, true, Some(&folder))
+}
+
+#[tauri::command]
+pub async fn cert_renewal_mark_installed(
+    folder: String,
+    installed: MarkInstalled,
+    state: tauri::State<'_, CertState>,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    let base = state.store_base(&window)?;
+    spawn_blocking(move || mark_installed(&base, Path::new(&folder), installed))
+        .await
+        .map_err(|_| FAILED)?
 }
 
 pub fn create_server_record_folder(
@@ -358,6 +418,41 @@ mod tests {
         })
     }
 
+    fn installed_input() -> MarkInstalled {
+        serde_json::from_value(json!({
+            "serverId": "server.example.test",
+            "certificatePath": "/etc/ssl/new.crt",
+            "backupDir": "/var/backups/werkterm/test"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn mark_installed_rejects_wrong_server_and_local_records() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().to_str().unwrap();
+        let folder = temp.path().join("request");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join(FILE_NAME);
+        let mut record = server_record();
+        let mut input = installed_input();
+        input.server_id = "other-server".into();
+        let bytes = serialize_record(&record).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(mark_installed(base, &folder, input).unwrap_err(), INVALID);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+
+        record.mode = Mode::Local;
+        record.details.remote.key_path = None;
+        let bytes = serialize_record(&record).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            mark_installed(base, &folder, installed_input()).unwrap_err(),
+            INVALID
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
     #[test]
     fn record_round_trip() {
         let temp = tempfile::tempdir().unwrap();
@@ -379,7 +474,17 @@ mod tests {
     fn rejects_unknown_fields_at_each_level() {
         let temp = tempfile::tempdir().unwrap();
         let mut record = serde_json::to_value(server_record()).unwrap();
-        for pointer in ["", "/period", "/remote", "/remote/previousFiles"] {
+        record["installed"] = json!({
+            "at": 0, "serverId": "server.example.test",
+            "certificatePath": "/etc/ssl/new.crt", "backupDir": "/var/backups/werkterm/test"
+        });
+        for pointer in [
+            "",
+            "/period",
+            "/remote",
+            "/remote/previousFiles",
+            "/installed",
+        ] {
             record.pointer_mut(pointer).unwrap()["unknown"] = json!(true);
             fs::write(
                 temp.path().join(FILE_NAME),
@@ -550,6 +655,23 @@ mod tests {
         );
         assert!(entry["key"].is_null());
         assert_eq!(entry["errors"], json!([]));
+
+        let before = OffsetDateTime::now_utc().unix_timestamp();
+        mark_installed(temp.path().to_str().unwrap(), &folder, installed_input()).unwrap();
+        let installed = read_record(&folder)
+            .unwrap()
+            .unwrap()
+            .details
+            .installed
+            .unwrap();
+        assert!((before..=OffsetDateTime::now_utc().unix_timestamp()).contains(&installed.at));
+        assert_eq!(
+            list()["entries"][0]["renewal"]["installed"],
+            json!({
+                "at": installed.at, "serverId": "server.example.test",
+                "certificatePath": "/etc/ssl/new.crt", "backupDir": "/var/backups/werkterm/test"
+            })
+        );
 
         fs::write(folder.join("local.key"), b"key").unwrap();
         let listed = list();

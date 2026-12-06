@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef } from "react";
 import { useT } from "../../i18n";
 import type { StoreEntry } from "../../lib/certs";
-import { inWarnPeriod, preparedPaths, renewalStatus, type RenewalRemotePaths } from "../../lib/renewal";
+import { canDiscardRenewal, inWarnPeriod, preparedPaths, renewalStatus, type RenewalRemotePaths } from "../../lib/renewal";
 import { installSource, type InstallSource } from "../../lib/renewalInstall";
 import type { CertificateSummary, PreparedPeriod, ServerConnection } from "../../lib/servers";
 import "./Renewal.css";
@@ -43,7 +43,7 @@ export function RenewalRowActions({ cert, connection, name, entries, folderReady
   const hintId = useId();
   const box = useRef<HTMLDivElement>(null);
   const status = renewalStatus(cert, connection, entries);
-  // A record with an imported certificate is no open renewal any more (it adds nothing to `status`); it can be installed instead.
+  // The record shown in `status` is the one install works on (same assignment); a record with an imported certificate can be installed.
   const install = installAvailable ? installSource(cert, connection, entries) : null;
   const prominent = !status && !install && inWarnPeriod(cert, connection.warnDays);
   const entry = status?.entry ?? null;
@@ -63,20 +63,19 @@ export function RenewalRowActions({ cert, connection, name, entries, folderReady
     aria-label={label("renewal.prepare")} aria-describedby={folderReady ? undefined : hintId} onClick={prepare}>{t("renewal.prepare")}</button>;
   return <div ref={box} className="renewal-actions">
     {status && <>
-      <p className="renewal-status" tabIndex={-1}>{t("renewal.status.prepared", { period: status.periods.join(", ") || "–" })}</p>
+      <p className="renewal-status" tabIndex={-1}>{entry?.certificate
+        ? t("renewal.status.imported", { period: entry.renewal?.period ?? (status.periods.join(", ") || "–") })
+        : t("renewal.status.prepared", { period: status.periods.join(", ") || "–" })}</p>
       <button type="button" disabled={!entry} aria-label={label("renewal.import.open")} aria-describedby={entry ? undefined : hintId}
         onClick={() => entry && onAction({ kind: "import", entry })}>{t("renewal.import.open")}</button>
-      <button type="button" disabled={!entry && !serverOnly} aria-label={label("renewal.discard.open")} aria-describedby={entry ? undefined : hintId}
+      <button type="button" disabled={entry ? !canDiscardRenewal(entry) : !serverOnly} aria-label={label("renewal.discard.open")} aria-describedby={entry ? undefined : hintId}
         onClick={() => {
-          if (entry) onAction({ kind: "discard", entry, remote: preparedPaths(cert, entry), live });
+          if (entry) { if (canDiscardRenewal(entry)) onAction({ kind: "discard", entry, remote: preparedPaths(cert, entry), live }); }
           else if (serverOnly) onAction({ kind: "discard", entry: null, remote: null, live, serverOnly: { serverName: connection.name, name, periods: cert.preparedPeriods } });
         }}>{t("renewal.discard.open")}</button>
     </>}
-    {install && <>
-      <p className="renewal-status" tabIndex={-1}>{t("renewal.status.imported", { period: install.entry.renewal?.period ?? "–" })}</p>
-      <button type="button" className="renewal-prominent" aria-label={label("renewal.install.open")}
-        onClick={() => onAction({ kind: "install", server: connection, cert, name, source: install })}>{t("renewal.install.open")}</button>
-    </>}
+    {install && <button type="button" className="renewal-prominent" aria-label={label("renewal.install.open")}
+      onClick={() => onAction({ kind: "install", server: connection, cert, name, source: install })}>{t("renewal.install.open")}</button>}
     {prominent && prepareButton("renewal-prominent")}
     {(status || !prominent) && <details className="renewal-menu">
       <summary aria-label={label("renewal.menu")}>{t("renewal.menu")}</summary>

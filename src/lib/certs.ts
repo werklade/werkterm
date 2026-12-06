@@ -269,6 +269,8 @@ export interface StoreEntry {
     period: string | null; keyOnServer: boolean;
     /** Server paths of the prepared key and CSR from the renewal record. */
     keyPath: string | null; csrPath: string | null;
+    /** Set once the certificate was installed on the server: the record is no open renewal any more. `at` is Unix seconds. */
+    installed?: { at: number; serverId: string; certificatePath: string; backupDir: string };
   };
   folderName: string; path: string; domain: string; created: string | null;
   /** Project folder the entry lies in; null directly in the main folder. */
@@ -344,6 +346,11 @@ export const importRenewalCertificate = (input: ImportInput) => invoke<RenewalIm
 export const loadRenewalInstallMaterial = (entry: Pick<StoreEntry, "path">) =>
   invoke<{ certificatePem: string; chainPem: string | null; certificateFile: string }>("cert_renewal_install_material", { folder: entry.path })
     .then(({ certificatePem, chainPem }) => ({ certificatePem, chainPem }));
+
+export interface RenewalInstalledMark { serverId: string; certificatePath: string; backupDir: string }
+/** Marks the local record folder as installed on the server (the backend adds the time). */
+export const markRenewalInstalled = (folder: string, installed: RenewalInstalledMark) =>
+  invoke<void>("cert_renewal_mark_installed", { folder, installed });
 
 export function archiveErrorText(reason: unknown): string {
   const error = parseBackendError(reason);

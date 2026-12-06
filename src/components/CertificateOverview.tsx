@@ -179,6 +179,7 @@ export function EntryCard({ entry, now, onView, onReveal, onExport, onMove, onAr
   const renewalText = [
     renewal?.keyOnServer && t("cert.overview.key.onServer", { server: renewal.serverName }),
     renewal?.period && t("cert.overview.renewalPeriod", { period: renewal.period }),
+    renewal?.installed && t("cert.overview.installedOn", { date: formatDate(renewal.installed.at), server: renewal.serverName }),
   ].filter(Boolean).join(" · ");
   const days = state.daysLeft;
   const remaining = certificate && days !== null ? (days < 0 ? tp("cert.overview.daysAgo", Math.max(1, -days)) : days === 0 ? t("cert.overview.expiresToday") : tp("cert.overview.daysLeft", days)) : "";
@@ -683,7 +684,7 @@ export function CertificateOverview({ folder, active, onChooseFolder, onView, vi
       profile={inArchive ? { profiles, onProfilesChange, readOnly: true } : { profiles, onProfilesChange, assignment: profileAssignment(assignments, key), onAssign: value => onAssign(key, value) }}
       onUpload={!inArchive && entry.certificate && entry.key && npmTargets.length ? () => openNpmAction({ kind: "upload", entry }) : undefined}
       npmWriting={!!npmWriting}
-      onImport={!inArchive && entry.renewal ? () => setRenewalAction({ kind: "import", entry }) : undefined}
+      onImport={!inArchive && entry.renewal && !entry.renewal.installed ?() => setRenewalAction({ kind: "import", entry }) : undefined}
       onDiscard={!inArchive && canDiscardRenewal(entry) ? () => setRenewalAction({ kind: "discard", entry, remote: recordPaths(entry), live: serverLive(entry) }) : undefined}
       onMove={inArchive ? undefined : () => setMoving(entry)}
       onArchive={inArchive ? undefined : () => void prepareRemoval("archive", target)}

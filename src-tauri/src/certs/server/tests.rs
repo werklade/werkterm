@@ -604,6 +604,41 @@ async fn scan(remote: &mut FakeRemote, config: &ServerConfig, password: Option<&
 }
 
 #[tokio::test]
+async fn unavailable_apache_dump_exposes_bounded_diagnostics() {
+    // Apache stderr is merged into stdout by the command.
+    let mut remote = FakeRemote {
+        dump: format!(
+            "Syntax error\n\tbad directive \x1b\u{202e}{}",
+            "x".repeat(9000)
+        ),
+        ..FakeRemote::default()
+    };
+    let config = config();
+    let scanned = scan(&mut remote, &config, None).await;
+    assert_eq!(scanned["status"], "dumpUnavailable");
+    assert_eq!(
+        scanned["warnings"],
+        json!(["SERVER_CERTS_DUMP_UNAVAILABLE"])
+    );
+    let detail = scanned["dumpDetail"].as_str().unwrap();
+    assert_eq!(detail.chars().count(), 8192);
+    assert!(detail.starts_with("Syntax error\n\tbad directive \\u{001B}\\u{202E}"));
+
+    let password: &PasswordSource<'_> = &|| Box::pin(async { Ok(None) });
+    let mut status = SudoStatus::Off;
+    let mut discovery = discovery::Discovery::new(&mut remote, password, &mut status);
+    for failure in [
+        discovery.install_vhosts().await.err().unwrap(),
+        discovery.install_includes().await.unwrap_err(),
+    ] {
+        let (code, payload) = failure.split_once(": ").unwrap();
+        assert_eq!(code, "SERVER_CERTS_INSTALL_DUMP_UNAVAILABLE");
+        let payload: Value = serde_json::from_str(payload).unwrap();
+        assert_eq!(payload["detail"], detail);
+    }
+}
+
+#[tokio::test]
 async fn discovers_vhosts_and_scheme_folders_with_and_without_sudo() {
     let mut remote = FakeRemote::test_bed();
     let mut config = config();

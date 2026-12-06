@@ -3,13 +3,14 @@ import type { Channel } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import de from "../i18n/de.json";
 import { setLanguage } from "../i18n";
+import { canDiscardRenewal, openRenewalEntries, renewalRecords, renewalStatus } from "./renewal";
 import {
-  InstallFlow, INSTALL_PLAN_DEBOUNCE_MS, OUTPUT_LIMIT, canInstall, classifyInstallError, classifyReloadError, clipOutput, fingerprintShort, formatMode,
+  InstallFlow, INSTALL_PLAN_DEBOUNCE_MS, bundleForced, OUTPUT_LIMIT, canInstall, classifyInstallError, classifyReloadError, clipOutput, fingerprintShort, formatMode,
   initialInstallState, installBlockers, installNotices, installSource, parsePeriodName, serverInstallApi, servedState,
   type InstallApi, type InstallFlowState, type InstallMaterial,
 } from "./renewalInstall";
 import {
-  certificate, certificatePath, importedEntry, installPlan, installResult, reloadResult, renewalRecord, server, verifyResult,
+  certificate, certificatePath, entry, importedEntry, installPlan, installResult, reloadResult, renewalRecord, server, verifyResult,
 } from "./renewal.fixtures";
 import type { InstallPlan } from "./servers";
 import type { SshPrompt } from "./ssh";
@@ -37,7 +38,46 @@ describe("period names", () => {
 
 describe("installable record", () => {
   const source = (entries = [importedEntry()], path = certificatePath, fingerprintSha256 = cert.fingerprintSha256) =>
-    installSource({ path, fingerprintSha256 }, server, entries);
+    installSource(certificate(10, { path, fingerprintSha256 }), server, entries);
+
+  it("offers nothing for a record that is marked installed", () => {
+    const installed = importedEntry({ renewal: renewalRecord({
+      keyPath: "/k", csrPath: "/c", installed: { at: 1_800_000_000, serverId: server.id, certificatePath, backupDir: "/var/backups/werkterm/20261206-101500" },
+    }) });
+    expect(source([installed])).toBeNull();
+    expect(openRenewalEntries(cert, server, [entry({ renewal: installed.renewal })])).toHaveLength(0);
+    expect(canDiscardRenewal(installed)).toBe(false);
+  });
+
+  it("assigns the imported folder of a later server preparation to the server period, like the row status does", () => {
+    // First prepared locally and discarded (archived folders are not in the list), then prepared on the server: folder "...-2".
+    const withPeriod = certificate(10, { preparedPeriods: [{ period: "12.2026-06.2027", keyPath: "/k", csrPath: "/c" }] });
+    const older = importedEntry({ folderName: "lambda.werkterm.test-2026-12-06", path: "/certs/lambda.werkterm.test-2026-12-06",
+      renewal: renewalRecord({ period: "06.2026-12.2026", keyPath: "/k0", csrPath: "/c0" }) });
+    const second = importedEntry({ folderName: "lambda.werkterm.test-2026-12-06-2", path: "/certs/lambda.werkterm.test-2026-12-06-2" });
+    for (const entries of [[older, second], [second, older]]) {
+      expect(renewalRecords(withPeriod, server, entries)[0]).toBe(second);
+      expect(renewalStatus(withPeriod, server, entries)?.entry).toBe(second);
+      expect(installSource(withPeriod, server, entries)?.entry).toBe(second);
+    }
+    expect(renewalStatus(withPeriod, server, [second])).toEqual({ periods: ["12.2026-06.2027"], entry: second });
+  });
+
+  it("uses exactly the record of the status and does not fall back to another one (A open, B imported)", () => {
+    const open = entry({ folderName: "a", path: "/certs/a", renewal: renewalRecord({ period: "12.2026-06.2027", keyPath: "/k", csrPath: "/c" }) });
+    const imported = importedEntry({ folderName: "b", path: "/certs/b", renewal: renewalRecord({ period: "06.2026-12.2026", keyPath: "/k0", csrPath: "/c0" }) });
+    const withPeriod = certificate(10, { preparedPeriods: [{ period: "12.2026-06.2027", keyPath: "/k", csrPath: "/c" }] });
+    for (const entries of [[open, imported], [imported, open]]) {
+      expect(renewalStatus(withPeriod, server, entries)?.entry).toBe(open);
+      expect(installSource(withPeriod, server, entries)).toBeNull();
+    }
+    // Without a period on the server both are candidates; whichever the status shows is the one install checks.
+    const plain = certificate(10);
+    for (const entries of [[open, imported], [imported, open]]) {
+      const shown = renewalStatus(plain, server, entries)?.entry;
+      expect(installSource(plain, server, entries)?.entry ?? null).toBe(shown?.certificate ? shown : null);
+    }
+  });
 
   it("offers nothing once the imported certificate is the one Apache already serves", () => {
     const imported = importedEntry();
@@ -166,7 +206,7 @@ function setup(patch: Partial<InstallApi> = {}, sudo = true) {
     plan: vi.fn(async () => installPlan()), install: vi.fn(async () => installResult()), reload: vi.fn(async () => reloadResult()),
     verify: vi.fn(async () => verifyResult()), ...patch,
   };
-  const source = installSource({ path: certificatePath, fingerprintSha256: cert.fingerprintSha256 }, server, [importedEntry()])!;
+  const source = installSource(cert, server, [importedEntry()])!;
   const onInstalled = vi.fn();
   const loadMaterial = vi.fn(async () => material);
   const flow = new InstallFlow({ api, source, cert, sudo, loadMaterial, onInstalled });
@@ -197,6 +237,32 @@ describe("install flow: preview", () => {
     expect(state().plan).toBeNull();
     expect(state().planError).toBe(de["error.SERVER_CERTS_INSTALL_NO_VHOST"]);
     expect(canInstall(state(), true)).toBe(false);
+  });
+
+  it("keeps the output of a failed Apache query apart from the plan error", async () => {
+    const { flow, state } = setup({ plan: vi.fn(async () => { throw wire("SERVER_CERTS_INSTALL_DUMP_UNAVAILABLE", {}, "AH00526: Syntax error"); }) });
+    flow.start();
+    await flush();
+    expect(state().planError).toBe("Apache-Konfiguration lässt sich nicht lesen (apache2ctl -S fehlgeschlagen). Konfiguration auf dem Server prüfen.");
+    expect(state().planOutput).toBe("AH00526: Syntax error");
+  });
+
+  it("plans again with bundle on when the client CA file stays, and keeps the option fixed", async () => {
+    const forced = installPlan({ chain: null, warnings: ["CLIENT_CA_KEPT"] });
+    const { api, flow, state } = setup({ plan: vi.fn(async () => forced) });
+    flow.start();
+    await flush();
+    expect(api.plan).toHaveBeenCalledTimes(2);
+    expect(api.plan).toHaveBeenNthCalledWith(1, expect.objectContaining({ bundle: false }));
+    expect(api.plan).toHaveBeenNthCalledWith(2, expect.objectContaining({ bundle: true }));
+    expect(state().bundle).toBe(true);
+    expect(bundleForced(state().plan)).toBe(true);
+    expect(state().planLoading).toBe(false);
+    flow.setBundle(false);
+    await vi.advanceTimersByTimeAsync(INSTALL_PLAN_DEBOUNCE_MS * 2);
+    expect(state().bundle).toBe(true);
+    expect(api.plan).toHaveBeenCalledTimes(2);
+    expect(bundleForced(installPlan())).toBe(false);
   });
 
   it("reloads the plan with bundle after a pause and drops the answer of the older request", async () => {
@@ -307,12 +373,57 @@ describe("install flow: install", () => {
     expect(canInstall(state(), true)).toBe(true);
   });
 
-  it("shows a rolled back install with the server output and allows another try", async () => {
+  it.each([
+    wire("SERVER_CERTS_INSTALL_CONFIGTEST_FAILED", {}, "Syntax error on line 12"),
+    wire("SERVER_CERTS_INSTALL_KEY_MISMATCH"),
+    wire("SERVER_CERTS_INSTALL_WRITE_FAILED", { path: "/etc/x" }),
+    wire("SERVER_CERTS_INSTALL_TIMEOUT"),
+  ])("uses up the plan after the failure %s: no second install with it, a reloaded preview unlocks it", async error => {
+    const { api, flow, state } = await ready({ install: vi.fn(async () => { throw error; }) });
+    await flow.install();
+    expect(state().failure).not.toBeNull();
+    expect(state().result).toBeNull();
+    expect(canInstall(state(), true)).toBe(false);
+    await flow.install();
+    expect(api.install).toHaveBeenCalledTimes(1);
+    await flow.loadPlan();
+    expect(state().failure).toBeNull();
+    expect(canInstall(state(), true)).toBe(true);
+  });
+
+  it("shows a rolled back install with the server output", async () => {
     const { flow, state } = await ready({ install: vi.fn(async () => { throw wire("SERVER_CERTS_INSTALL_CONFIGTEST_FAILED", {}, "Syntax error on line 12"); }) });
     await flow.install();
     expect(state().failure).toEqual({ kind: "rolledBack", message: de["error.SERVER_CERTS_INSTALL_CONFIGTEST_FAILED"], output: "Syntax error on line 12" });
-    expect(state().result).toBeNull();
-    expect(canInstall(state(), true)).toBe(true);
+  });
+
+  it("explains an existing backup folder instead of asking for a free path", () => {
+    const failure = classifyInstallError(wire("SERVER_CERTS_WRITE_EXISTS", { path: "/var/backups/werkterm/20261206-101500" }));
+    expect(failure).toMatchObject({ kind: "error", message: de["renewal.install.exists"] });
+    expect(failure.message).toBe("Sicherungsordner existiert bereits. Vorschau neu laden.");
+  });
+
+  it("marks the record installed after the install, then reports the change; a failing mark is only a hint", async () => {
+    const markInstalled = vi.fn(async () => undefined);
+    const order: string[] = [];
+    const withMark = (mark: () => Promise<void>) => {
+      const s = setup();
+      const flow = new InstallFlow({
+        api: s.api, source: installSource(cert, server, [importedEntry()])!, cert, sudo: true, loadMaterial: async () => material,
+        markInstalled: async result => { order.push(`mark:${result.backupDir}`); await mark(); }, onInstalled: () => { order.push("installed"); },
+      });
+      return flow;
+    };
+    const ok = withMark(markInstalled);
+    ok.start(); await flush(); await ok.install();
+    expect(order).toEqual(["mark:/var/backups/werkterm/20261206-101500", "installed"]);
+    expect(ok.getState().result).not.toBeNull();
+    expect(ok.getState().markError).toBe("");
+    const bad = withMark(async () => { throw wire("CERT_RECORD_UNREADABLE"); });
+    bad.start(); await flush(); await bad.install();
+    expect(bad.getState().result).not.toBeNull();
+    expect(bad.getState().markError).not.toBe("");
+    expect(bad.getState().failure).toBeNull();
   });
 
   it("blocks a further install after an incomplete rollback until the preview is reloaded", async () => {

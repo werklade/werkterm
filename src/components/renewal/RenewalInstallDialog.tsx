@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type Ref } from "react";
 import { useT } from "../../i18n";
+import { markRenewalInstalled } from "../../lib/certs";
 import {
-  InstallFlow, fingerprintShort, formatMode, formatOwner, installBlockerText, installBlockers, installNotices, installWarningText, canInstall,
+  InstallFlow, bundleForced, fingerprintShort, formatMode, formatOwner, installBlockerText, installBlockers, installNotices, installWarningText, canInstall,
   serverInstallApi, trimConfigLine, verifyKey,
   type InstallApi, type InstallFailure, type InstallMaterialLoader, type InstallSource, type ReloadFailure, type VerifyEntry,
 } from "../../lib/renewalInstall";
@@ -112,19 +113,21 @@ export function InstallFailureView({ failure, busy, onReloadPlan, boxRef }: {
       </>}
     </div>
     {failure.kind !== "changed" && <Output text={failure.output} label={t("renewal.install.failure.output")} />}
-    {(failure.kind === "changed" || failure.kind === "incomplete") && <div className="cert-row"><button type="button" disabled={busy} onClick={onReloadPlan}>{t("renewal.install.reloadPlan")}</button></div>}
+    {/* After any failure the shown plan is used up (its backup folder may exist, the server may have changed). */}
+    {<div className="cert-row"><button type="button" disabled={busy} onClick={onReloadPlan}>{t("renewal.install.reloadPlan")}</button></div>}
   </div>;
 }
 
 /** Result of a finished install: checks, changed files and links, backup, the revert commands and the hint that Apache still runs the old configuration. */
-export function InstallResultView({ result, reloaded, copied, copyFailed = false, onCopy, boxRef, headingId }: {
-  result: InstallResult; reloaded: boolean; copied: boolean; copyFailed?: boolean; onCopy(): void; boxRef?: Ref<HTMLElement>; headingId: string;
+export function InstallResultView({ result, reloaded, copied, copyFailed = false, markError = "", onCopy, boxRef, headingId }: {
+  result: InstallResult; reloaded: boolean; copied: boolean; copyFailed?: boolean; markError?: string; onCopy(): void; boxRef?: Ref<HTMLElement>; headingId: string;
 }) {
   const t = useT();
   const commands = result.revertCommands.join("\n");
   return <section ref={boxRef} tabIndex={-1} className="cert-section" aria-labelledby={headingId}>
     <h3 id={headingId}>{t("renewal.install.result.heading")}</h3>
     {!reloaded && <p className="cert-notice cert-notice-warn">{t("renewal.install.result.notLoaded")}</p>}
+    {markError && <p className="cert-notice cert-notice-warn">{t("renewal.install.result.markFailed", { message: markError })}</p>}
     <ul className="renewal-checks">
       <li className="renewal-check"><Badge tone={result.configtest.syntaxOk ? "ok" : "bad"}>{t(result.configtest.syntaxOk ? "renewal.install.state.ok" : "renewal.install.state.bad")}</Badge>
         <span>{t("renewal.install.result.configtest")}</span></li>
@@ -236,6 +239,7 @@ export function RenewalInstallDialog({ server, cert, name, source, loadMaterial,
   const resultId = useId();
   const reloadId = useId();
   const verifyId = useId();
+  const forcedId = useId();
   const mounted = useRef(true);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const failureBox = useRef<HTMLDivElement>(null);
@@ -251,6 +255,7 @@ export function RenewalInstallDialog({ server, cert, name, source, loadMaterial,
     flowRef.current = new InstallFlow({
       api: api ?? serverInstallApi(server, promptChannel), source, cert, sudo: server.sudo,
       loadMaterial: () => loadMaterial(source.entry), onInstalled: () => changed.current(),
+      markInstalled: result => markRenewalInstalled(source.entry.path, { serverId: server.id, certificatePath: result.certificatePath, backupDir: result.backupDir }),
     });
   }
   const flow = flowRef.current;
@@ -277,6 +282,7 @@ export function RenewalInstallDialog({ server, cert, name, source, loadMaterial,
     wasConfirming.current = confirming;
   }, [confirming]);
 
+  const forced = bundleForced(state.plan);
   const busy = state.installing || state.reloading;
   const allowed = canInstall(state, server.sudo);
   const blocked = !!state.plan && installBlockers(state.plan, server.sudo).length > 0;
@@ -309,17 +315,20 @@ export function RenewalInstallDialog({ server, cert, name, source, loadMaterial,
         {state.planLoading || busy ? <span className="renewal-spinner" aria-hidden="true" /> : null}{status}
       </p>
       {!state.result && <div className="cert-section">
-        <label className="cert-check"><input type="checkbox" checked={state.bundle} disabled={busy || state.failure?.kind === "incomplete" || (state.planLoading && !state.plan && !state.planError)}
+        <label className="cert-check"><input type="checkbox" checked={state.bundle || forced}
+          disabled={busy || forced || state.failure?.kind === "incomplete" || (state.planLoading && !state.plan && !state.planError)}
+          aria-describedby={forced ? forcedId : undefined}
           onChange={event => flow.setBundle(event.target.checked)} />{t("renewal.install.bundle")}</label>
-        <small className="cert-muted">{t("renewal.install.bundle.hint")}</small>
+        <small id={forcedId} className="cert-muted">{t(forced ? "renewal.install.bundle.forced" : "renewal.install.bundle.hint")}</small>
       </div>}
       {state.planError && <div className="cert-section">
         <p className="cert-notice cert-notice-bad" role="alert">{state.planError}</p>
+        <Output text={state.planOutput} label={t("renewal.install.failure.output")} />
         <div className="cert-row"><button type="button" disabled={state.planLoading} onClick={() => void flow.loadPlan()}>{t("renewal.retry")}</button></div>
       </div>}
       {!state.result && state.plan && <InstallPlanView plan={state.plan} sudo={server.sudo} blockId={blockId} />}
       {state.failure && <InstallFailureView failure={state.failure} busy={busy || state.planLoading} onReloadPlan={() => void flow.loadPlan()} boxRef={failureBox} />}
-      {state.result && <InstallResultView result={state.result} reloaded={!!state.reloaded} copied={copied} copyFailed={copyFailed} onCopy={() => void copyCommands()}
+      {state.result && <InstallResultView result={state.result} reloaded={!!state.reloaded} copied={copied} copyFailed={copyFailed} markError={state.markError} onCopy={() => void copyCommands()}
         boxRef={resultBox} headingId={resultId} />}
       {state.reloadError && <ReloadErrorView failure={state.reloadError} boxRef={reloadErrorBox} />}
       {confirming && <div className="cert-notice cert-notice-info">

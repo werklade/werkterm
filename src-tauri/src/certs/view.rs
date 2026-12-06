@@ -386,9 +386,20 @@ pub(super) fn san_ip(bytes: &[u8]) -> Option<IpAddr> {
 const MAX_SANS: usize = 1000;
 
 pub(crate) fn escape_ui(value: &str) -> String {
+    escape_ui_text(value, false)
+}
+
+pub(crate) fn escape_ui_multiline(value: &str) -> String {
+    escape_ui_text(value, true)
+}
+
+fn escape_ui_text(value: &str, multiline: bool) -> String {
     let mut escaped = String::new();
     for ch in value.chars() {
-        if ch.is_control()
+        if multiline && matches!(ch, '\n' | '\t') {
+            escaped.push(ch);
+        } else if ch.is_control()
+            || (multiline && ch == '\u{061c}')
             || matches!(ch, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
         {
             let _ = write!(escaped, "\\u{{{:04X}}}", u32::from(ch));
@@ -397,6 +408,16 @@ pub(crate) fn escape_ui(value: &str) -> String {
         }
     }
     escaped
+}
+
+#[test]
+fn multiline_command_output_preserves_line_breaks_and_tabs() {
+    let output = "Syntax OK\n\tAH99999 \x1b[31m\u{202e}\u{061c}\r";
+    assert_eq!(
+        escape_ui_multiline(output),
+        "Syntax OK\n\tAH99999 \\u{001B}[31m\\u{202E}\\u{061C}\\u{000D}"
+    );
+    assert_eq!(escape_ui("\n\t"), r"\u{000A}\u{0009}");
 }
 
 fn subject_org(name: &x509_parser::x509::X509Name) -> SubjectOrg {

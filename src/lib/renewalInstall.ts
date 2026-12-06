@@ -1,7 +1,7 @@
 import { hasText, t, type TextKey } from "../i18n";
 import { errorText, parseBackendError } from "./backendError";
 import type { StoreEntry } from "./certs";
-import { certTarget } from "./renewal";
+import { certTarget, renewalRecords } from "./renewal";
 import {
   installServerCertificate, installServerPlan, reloadServerApache, verifyServedCertificate,
   type CertificateSummary, type InstallCheckTarget, type InstallEdit, type InstallEntry, type InstallOptions, type InstallPlan,
@@ -41,17 +41,17 @@ export interface InstallSource {
  * The local record that can be installed on this certificate: server mode of this connection, key on the server,
  * certificate already imported, and the record replaces exactly this certificate. null otherwise.
  */
-export function installSource(cert: Pick<CertificateSummary, "path" | "fingerprintSha256">, connection: Pick<ServerConnection, "id">, entries: readonly StoreEntry[]): InstallSource | null {
-  for (const entry of entries) {
-    const renewal = entry.renewal;
-    if (renewal?.mode !== "server" || renewal.serverId !== connection.id || !renewal.keyOnServer || !entry.certificate) continue;
-    // The imported certificate is already the one Apache serves: nothing left to install.
-    if (entry.certificate.sha256 && normalizeFingerprint(entry.certificate.sha256) === normalizeFingerprint(cert.fingerprintSha256)) continue;
-    if (renewal.certificatePath !== cert.path || !renewal.period || !renewal.keyPath || !renewal.csrPath) continue;
-    const period = parsePeriodName(renewal.period);
-    if (period) return { entry, period, keyPath: renewal.keyPath, csrPath: renewal.csrPath };
-  }
-  return null;
+export function installSource(cert: CertificateSummary, connection: Pick<ServerConnection, "id">, entries: readonly StoreEntry[]): InstallSource | null {
+  // Same assignment as the row status (renewalRecords): installed records are left out, a record whose period the server shows comes first.
+  // Exactly the record the status, import and discard use (first of renewalRecords); no fallback to other records.
+  const entry = renewalRecords(cert, connection, entries)[0];
+  const renewal = entry?.renewal;
+  if (!entry || !renewal || !renewal.keyOnServer || !entry.certificate) return null;
+  // The imported certificate is already the one Apache serves: nothing left to install.
+  if (entry.certificate.sha256 && normalizeFingerprint(entry.certificate.sha256) === normalizeFingerprint(cert.fingerprintSha256)) return null;
+  if (renewal.certificatePath !== cert.path || !renewal.period || !renewal.keyPath || !renewal.csrPath) return null;
+  const period = parsePeriodName(renewal.period);
+  return period ? { entry, period, keyPath: renewal.keyPath, csrPath: renewal.csrPath } : null;
 }
 
 /** Public PEM texts of the imported certificate: the leaf alone and the intermediates (null without any). Never a private key. */
@@ -144,6 +144,7 @@ export type InstallFailure =
 
 const CODE = {
   changed: "SERVER_CERTS_INSTALL_CHANGED",
+  exists: "SERVER_CERTS_WRITE_EXISTS",
   incomplete: "SERVER_CERTS_INSTALL_ROLLBACK_INCOMPLETE",
   rolledBack: ["SERVER_CERTS_INSTALL_CONFIGTEST_FAILED", "SERVER_CERTS_INSTALL_KEY_MISMATCH", "SERVER_CERTS_INSTALL_WRITE_FAILED"],
 } as const;
@@ -151,6 +152,8 @@ const CODE = {
 export function classifyInstallError(reason: unknown): InstallFailure {
   const { code, message, detail } = errorParts(reason);
   if (code === CODE.changed) return { kind: "changed", message };
+  // The backup folder of the plan is already taken (an earlier attempt touched the server): only a new preview gets a new folder.
+  if (code === CODE.exists) return { kind: "error", message: t("renewal.install.exists"), output: detail };
   if (code === CODE.incomplete) {
     const args = parseBackendError(reason)?.args ?? {};
     return { kind: "incomplete", message, paths: (args.paths ?? "").split(", ").filter(Boolean), backupDir: args.backupDir ?? "", output: detail };
@@ -209,9 +212,13 @@ export interface InstallFlowState {
   /** A plan is requested or about to be (debounce): the shown plan may be outdated and must not be installed. */
   planLoading: boolean;
   planError: string;
+  /** Command output belonging to the plan error (e.g. the failed Apache query); empty without. */
+  planOutput: string;
   installing: boolean;
   failure: InstallFailure | null;
   result: InstallResult | null;
+  /** The installed mark could not be written to the local record (the install itself succeeded); empty otherwise. */
+  markError: string;
   reloading: boolean;
   reloadError: ReloadFailure | null;
   reloaded: ReloadResult | null;
@@ -227,20 +234,27 @@ export interface InstallFlowDeps {
   cert: Pick<CertificateSummary, "path" | "fingerprintSha256">;
   sudo: boolean;
   loadMaterial(): Promise<InstallMaterial>;
-  /** The server changed (install succeeded); called even when the dialog is gone. */
+  /** Writes the "installed" mark into the local record; a failure only becomes a hint. */
+  markInstalled?(result: InstallResult): Promise<void>;
+  /** The server changed (install succeeded, or ended open); called even when the dialog is gone. */
   onInstalled?(): void;
   debounceMs?: number;
 }
 
 export const initialInstallState: InstallFlowState = {
-  bundle: false, plan: null, planLoading: true, planError: "", installing: false, failure: null, result: null,
+  bundle: false, plan: null, planLoading: true, planError: "", planOutput: "", installing: false, failure: null, result: null, markError: "",
   reloading: false, reloadError: null, reloaded: null, verify: {},
 };
 
-/** Install is possible: a current plan without blockers, nothing running, nothing installed yet, no stale or half-done state. */
+/** The plan makes the chain go into the certificate whatever the option says (the client CA file stays): the option is fixed on. */
+export const bundleForced = (plan: InstallPlan | null): boolean => !!plan?.warnings.includes("CLIENT_CA_KEPT");
+
+/**
+ * Install is possible: a current plan without blockers, nothing running, nothing installed yet and no failed attempt.
+ * After any failure the plan is used up (its backup folder may exist, the server may have changed): only a reloaded preview unlocks it.
+ */
 export function canInstall(state: InstallFlowState, sudo: boolean): boolean {
-  return !!state.plan && !state.planLoading && !state.installing && !state.result
-    && state.failure?.kind !== "changed" && state.failure?.kind !== "incomplete"
+  return !!state.plan && !state.planLoading && !state.installing && !state.result && !state.failure
     && installBlockers(state.plan, sudo).length === 0;
 }
 
@@ -289,24 +303,32 @@ export class InstallFlow {
   async loadPlan(): Promise<void> {
     clearTimeout(this.timer);
     const run = ++this.run;
-    this.patch({ planLoading: true, planError: "", failure: null });
+    this.patch({ planLoading: true, planError: "", planOutput: "", failure: null });
     try {
       this.material ??= await this.deps.loadMaterial();
       if (!this.current(run)) return;
       const plan = await this.deps.api.plan(installOptions(this.deps.source, this.deps.cert, this.material, this.state.bundle));
       if (!this.current(run)) return;
+      if (bundleForced(plan) && !this.state.bundle) {
+        // The client CA file stays, so the chain ends up in the certificate anyway: plan again with the option the install will really use.
+        this.patch({ bundle: true });
+        return this.loadPlan();
+      }
       this.patch({ plan, planLoading: false });
     } catch (reason) {
-      if (this.current(run)) this.patch({ plan: null, planLoading: false, planError: errorText(reason) });
+      if (!this.current(run)) return;
+      const { message, detail } = errorParts(reason);
+      this.patch({ plan: null, planLoading: false, planError: message, planOutput: detail });
     }
   }
 
   setBundle(bundle: boolean) {
     // After an incomplete rollback the failure stays visible until the user reloads the preview on purpose.
     if (this.busy || this.state.result || this.state.failure?.kind === "incomplete" || bundle === this.state.bundle) return;
+    if (!bundle && bundleForced(this.state.plan)) return;
     clearTimeout(this.timer);
     this.run++;
-    this.patch({ bundle, planLoading: true, planError: "", failure: null });
+    this.patch({ bundle, planLoading: true, planError: "", planOutput: "", failure: null });
     this.timer = setTimeout(() => void this.loadPlan(), this.deps.debounceMs ?? INSTALL_PLAN_DEBOUNCE_MS);
   }
 
@@ -318,8 +340,11 @@ export class InstallFlow {
     this.patch({ installing: true, failure: null });
     try {
       const result = await this.deps.api.install(installOptions(this.deps.source, this.deps.cert, material, this.state.bundle), plan);
+      // The install is done whatever the mark does: a failed mark is only a hint.
+      let markError = "";
+      try { await this.deps.markInstalled?.(result); } catch (reason) { markError = errorText(reason); }
       this.deps.onInstalled?.();
-      this.patch({ result, installing: false });
+      this.patch({ result, markError, installing: false });
     } catch (reason) {
       const failure = classifyInstallError(reason);
       // The server may be left half-changed (open outcome): the host rescans.

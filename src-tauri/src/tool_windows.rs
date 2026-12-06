@@ -252,6 +252,7 @@ fn allows_command(label: &str, command: &str) -> bool {
                 | "cert_store_export"
                 | "cert_renewal_import"
                 | "cert_renewal_install_material"
+                | "cert_renewal_mark_installed"
                 | "cert_store_archive"
                 | "cert_store_archive_list"
                 | "cert_store_restore"
