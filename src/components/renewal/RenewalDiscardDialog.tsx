@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { archiveErrorText, type StoreEntry } from "../../lib/certs";
-import { discardPlan, remotePeriodFolders, runDiscard, type DiscardResult, type RenewalRemotePaths } from "../../lib/renewal";
+import { canDiscardRenewal, discardPlan, remotePeriodFolders, runDiscard, type DiscardResult, type RenewalRemotePaths } from "../../lib/renewal";
 import { useModal } from "../useModal";
 import type { ServerOnlyDiscard } from "./RenewalActions";
 import "./Renewal.css";
@@ -100,7 +100,8 @@ export function RenewalDiscardDialog({ entry, remote, live, baseDir, onCopy, onC
   useEffect(() => { if (result) closeButton.current?.focus(); }, [result]);
 
   const confirm = async () => {
-    if (busy || inFlight.current) return;
+    // Second guard: a record with an imported or installed certificate is never archived here (its server key may be in use).
+    if (busy || inFlight.current || !canDiscardRenewal(entry)) return;
     inFlight.current = true;
     setBusy(true); setError("");
     try {
@@ -129,7 +130,7 @@ export function RenewalDiscardDialog({ entry, remote, live, baseDir, onCopy, onC
       {error && <p className="cert-notice cert-notice-bad" role="alert">{error}</p>}
       <div className="dialog-actions">
         <button ref={closeButton} type="button" data-autofocus="" disabled={busy} onClick={close}>{result ? t("common.close") : t("common.cancel")}</button>
-        {!result && <button type="button" className="cert-primary" disabled={busy} aria-busy={busy} onClick={() => void confirm()}>{t("renewal.discard.run")}</button>}
+        {!result && <button type="button" className="cert-primary" disabled={busy || !canDiscardRenewal(entry)} aria-busy={busy} onClick={() => void confirm()}>{t("renewal.discard.run")}</button>}
       </div>
     </div>
   </dialog>;

@@ -1,7 +1,7 @@
 import { invoke, type Channel } from "@tauri-apps/api/core";
 import { t } from "../i18n";
 import { errorText } from "./backendError";
-import { expiryListCell, formatDate, type SubjectOrg } from "./certs";
+import { expiryListCell, formatDate, type HostMatch, type SubjectOrg } from "./certs";
 import type { SavedSession } from "./sessions";
 import type { SshPrompt } from "./ssh";
 
@@ -262,6 +262,75 @@ export const prepareServerRenewal = (
   onPrompt: Channel<SshPrompt>,
   options: RenewalPrepareOptions,
 ) => invoke<PreparedRenewal>("server_certs_renewal_prepare", { ...options, server, onPrompt });
+
+// ---- Install an imported renewal (server/renewal/install.rs, install/reload.rs, verify.rs) ----
+
+/** New file or folder: path, permission bits and owner as the plan will create them. */
+export interface InstallEntry { path: string; mode: number; uid: number; gid: number }
+/** One changed config line; `after` null removes the line. */
+export interface InstallEdit { line: number; vhost: string; directive: string; before: string; after: string | null }
+export interface InstallConfigChange { file: string; sha256: string; edits: InstallEdit[] }
+export interface InstallSymlinkChange { link: string; currentTarget: string; newTarget: string }
+export interface InstallChecks { keyMatchesCertificate: boolean; namesMissing: string[]; notYetValid: boolean; expired: boolean }
+/** vhost name and port the served certificate can be checked at. */
+export interface InstallCheckTarget { serverName: string; port: number }
+
+export interface InstallPlan {
+  certificate: InstallEntry;
+  chain: InstallEntry | null;
+  createFolders: InstallEntry[];
+  configChanges: InstallConfigChange[];
+  symlinkChanges: InstallSymlinkChange[];
+  backupDir: string;
+  checks: InstallChecks;
+  checkTargets: InstallCheckTarget[];
+  /** Codes: the four SERVER_CERTS_INSTALL_* check results plus CLIENT_CA_KEPT, OLD_PERIOD_STILL_REFERENCED, LINK_SHARED_OUTSIDE_APACHE. */
+  warnings: string[];
+  sha256: string;
+}
+
+export interface InstallConfigtest { syntaxOk: boolean; output: string; warning?: string }
+export interface InstallResult {
+  backupDir: string;
+  certificatePath: string;
+  chainPath: string | null;
+  changedFiles: string[];
+  changedLinks: string[];
+  configtest: InstallConfigtest;
+  keyCheck: { ok: boolean };
+  revertCommands: string[];
+}
+export interface ReloadResult { method: "systemctl" | "graceful"; configtest: InstallConfigtest; active: boolean }
+export interface VerifyServed {
+  served: boolean;
+  expectedSha256: string;
+  servedSha256: string | null;
+  servedSerial: string | null;
+  expectedSerial: string;
+  hostMatch: HostMatch;
+  handshakeError: string | null;
+}
+
+/** Arguments the install commands share; `certificatePem` is the leaf alone, `chainPem` the intermediates. */
+export interface InstallOptions {
+  target: RenewalTarget;
+  period: RenewalMonths;
+  keyPath: string;
+  csrPath: string;
+  certificatePem: string;
+  chainPem: string | null;
+  bundle: boolean;
+}
+
+export const installServerPlan = (server: ServerConnection, onPrompt: Channel<SshPrompt>, options: InstallOptions) =>
+  invoke<InstallPlan>("server_certs_install_plan", { ...options, server, onPrompt });
+export const installServerCertificate = (server: ServerConnection, onPrompt: Channel<SshPrompt>, options: InstallOptions, expect: InstallPlan) =>
+  invoke<InstallResult>("server_certs_install", { ...options, expect, server, onPrompt });
+export const reloadServerApache = (server: ServerConnection, onPrompt: Channel<SshPrompt>, backupDir: string) =>
+  invoke<ReloadResult>("server_certs_reload", { server, onPrompt, backupDir });
+/** TLS handshake from this machine to the saved SSH session's host; only on an explicit click. */
+export const verifyServedCertificate = (sessionId: string, serverName: string, port: number, certificatePem: string) =>
+  invoke<VerifyServed>("server_certs_verify_served", { sessionId, serverName, port, certificatePem });
 
 /** Per-vhost warnings; the per-vhost "prepared renewal unreadable" repeats the global key folder warning and is hidden then. */
 export function vhostWarningCodes(vhost: ScannedVhost, scanWarnings: readonly string[]): string[] {

@@ -155,20 +155,80 @@ Die Übersicht zeigt je Server einen Abschnitt **Server: <Name>** und je virtuel
 
 ### Erneuerung vorbereiten
 
-Werkterm erzeugt für ein Server-Zertifikat Schlüssel und CSR für den nächsten Zeitraum. Voraussetzung ist ein festgelegter Hauptordner. Das ausgestellte Zertifikat bleibt in dieser Version lokal; Hochladen und Aktivieren auf dem Server gehören nicht dazu.
+Werkterm erzeugt für ein Server-Zertifikat Schlüssel und CSR für den nächsten Zeitraum. Voraussetzung ist ein festgelegter Hauptordner. Das ausgestellte Zertifikat importiert man lokal und installiert es danach mit **Auf Server installieren** (siehe unten).
 
 1. Auf der Karte des Zertifikats **Erneuerung vorbereiten** wählen. Im Menü **Weitere Aktionen** liegt die Aktion, bei Ablaufwarnung oder abgelaufenem Zertifikat steht sie direkt auf der Karte.
 2. Namen, **Zeitraum** und **Schlüsseltyp** prüfen. Werkterm schlägt den nächsten Zeitraum nach dem Schema des Servers vor, übernimmt die Namen des bisherigen Zertifikats und wählt einen Schlüssel gleichen Typs: EC behält die Kurve, RSA wird mindestens 3072 Bit, bei Ed25519 oder unbekanntem Typ entsteht RSA 3072 mit Warnhinweis. Zeitraum und Schlüsseltyp lassen sich ändern.
 3. Hinweise zu den Namen lesen. Den Namen mit `www.` vor der Hauptdomain (CN) nimmt Werkterm nicht in die Anforderung auf; er erscheint als Option für die Bestellung, viele CAs ergänzen ihn selbst.
 4. **Erneuerung vorbereiten** klicken.
-5. Den CSR bei der CA einreichen. Das ausgestellte Zertifikat (PEM, CRT, CER, CA-Bundle, P7B oder ZIP der CA) mit **Zertifikat importieren** übernehmen, entweder auf der Karte oder bei der vorbereiteten Erneuerung in der Übersicht.
+5. Den CSR bei der CA einreichen. Das ausgestellte Zertifikat (PEM, CRT, CER, CA-Bundle, P7B oder ZIP der CA) mit **Zertifikat importieren** übernehmen, entweder auf der Karte oder bei der vorbereiteten Erneuerung in der Übersicht. Danach zeigt die Erneuerung **Zertifikat importiert, bereit zur Installation (…)**.
+6. Das Zertifikat auf dem Server installieren (siehe [Auf dem Server installieren](#auf-dem-server-installieren)).
 
 Wo Schlüssel und CSR entstehen, hängt vom Server ab:
 
 - **Mit Schema-Ordner:** Werkterm erzeugt Schlüssel und CSR mit `openssl` auf dem Server, in einem neuen Zeitraum-Ordner neben dem bisherigen (Eigentümer root, Schlüssel 0600, CSR 0644). Werkterm liest den privaten Schlüssel nie, sondern prüft nur den zurückgegebenen CSR (Signatur, Namen). sudo funktioniert wie bei der Abfrage. Scheitert ein Schritt, entfernt Werkterm, was es angelegt hat.
 - **Ohne Schema-Ordner** oder bei einem Zertifikat außerhalb des Schemas (z. B. Ordner `-current` als Symlink): Schlüssel und CSR entstehen lokal in einem Antragsordner im Hauptordner. Optional schützt eine Passphrase den Schlüssel.
 
-Vorbereitete Erneuerungen erscheinen in der Übersicht als lokaler Eintrag; die Abfrage des Servers zeigt die vorbereiteten Zeiträume je Zertifikat (**Erneuerung vorbereitet**).
+Erneuerungen im Servermodus erscheinen nur im Abschnitt ihres Servers, nicht in der lokalen Liste:
+
+- In der Zeile des vhosts steht der Status (**Erneuerung vorbereitet** bzw. **Zertifikat importiert, bereit zur Installation**) mit den Aktionen. **Ordner anzeigen** öffnet darunter die vollständige Karte des lokalen Ordners.
+- Erneuerungen, die keine Zeile zeigt, stehen in der eingeklappten Gruppe **Weitere Erneuerungen (n)** am Ende des Abschnitts. Das sind installierte und nicht zuordenbare Erneuerungen sowie alle, solange die Abfrage des Servers nicht geladen ist.
+- Die Kopfzeile des Abschnitts nennt die Zahl der Erneuerungen (z. B. **2 Erneuerungen**).
+- Bei der Gruppierung nach Projekt nennt der Projektabschnitt, wie viele seiner Erneuerungen bei ihren Servern stehen (**1 Erneuerung steht bei ihrem Server.**). Stehen alle Ordner bei ihren Servern, meldet die lokale Liste **Alle Ordner stehen bei ihren Servern.**
+- Erneuerungen, deren Servereintrag gelöscht ist, bleiben in der lokalen Liste.
+
+Die Abfrage des Servers zeigt die vorbereiteten Zeiträume je Zertifikat (**Erneuerung vorbereitet**).
+
+#### Auf dem Server installieren
+
+Werkterm legt das importierte Zertifikat im Zeitraum-Ordner ab, passt die Apache-Konfiguration an und sichert vorher die Originale. Zielplattform ist der per SSH angebundene Apache-Server (die Befehle laufen als root über sudo und setzen unter anderem `flock`, `sha256sum` und GNU `stat` voraus). Apache lädt Werkterm nicht von selbst neu; das geschieht in einem eigenen Schritt.
+
+Voraussetzungen:
+
+- Die Erneuerung ist im Servermodus vorbereitet (Schlüssel und CSR liegen auf dem Server) und gehört zu genau diesem Zertifikat.
+- Das ausgestellte Zertifikat ist importiert. Ist es schon das ausgelieferte, bietet Werkterm die Installation nicht an.
+- Der Server ist abgefragt, die Karte des vhosts ist sichtbar.
+- sudo ist für den Server aktiviert (**Schlüssel und geschützte Konfiguration mit sudo lesen**): entweder `NOPASSWD` oder ein im Schlüsselbund gespeichertes **sudo-Passwort**. Ohne sudo ist die Installation gesperrt.
+- Das Neuladen erwartet den Dienst `apache2` wie unter Debian/Ubuntu (systemd-Unit `apache2` bzw. PID-Datei `/var/run/apache2/apache2.pid` oder `/run/apache2/apache2.pid`).
+
+Warnung: Die Installation ändert Dateien auf dem Server (neue Dateien und Ordner, Zeilen der Apache-Konfiguration, ggf. Symlinks). Vorher die Vorschau lesen. Nicht gegen einen produktiven Server ausführen, dessen Rückweg man nicht geprüft hat.
+
+1. Bei der Erneuerung **Auf Server installieren** wählen. Werkterm lädt die Vorschau vom Server.
+2. Die Vorschau prüfen:
+   - **Neue Dateien** (Zertifikat, bei getrennter Kette auch **Kette**) und **Neue Ordner** mit Modus und Besitzer.
+   - **Änderungen an der Apache-Konfiguration**: je Zeile **Bisher:** und **Neu:**, oder **Zeile wird entfernt**. Zeigt eine Direktive über einen Symlink auf das Zertifikat, hängt Werkterm den Symlink um (**Symlinks**: zeigt bisher auf …, künftig auf …) statt die Zeile zu ändern. Ändert sich keine Zeile, steht dort **Keine Zeile der Konfiguration ändert sich.**
+   - **Sicherung der Originale:** ein Ordner `/var/backups/werkterm/<Zeitstempel>` (UTC, `JJJJMMTT-HHMMSS`).
+   - **Prüfungen**: Schlüssel passt zum Zertifikat, alle bisherigen Namen stehen im neuen Zertifikat, Zertifikat zeitlich gültig (**Bestanden**, **Hinweis**, **Fehler**). Passt der Schlüssel nicht oder fehlen Namen, bleibt die Installation gesperrt. Ein noch nicht gültiges oder abgelaufenes Zertifikat zeigt einen **Hinweis** und sperrt nicht.
+   - Hinweise, u. a.: Eine Client-CA-Datei (`SSLCACertificateFile`) bleibt unverändert; Apache liest weiterhin eine Datei aus dem alten Zeitraumordner (den alten Ordner nicht löschen); ein umgehängter Symlink kann auch von Programmen außerhalb von Apache verwendet werden.
+3. Optional **Kette ins Zertifikat bündeln** aktivieren. Die Zwischenzertifikate stehen dann in der Zertifikatsdatei, eine eigene Kettendatei entfällt (eine vorhandene `SSLCertificateChainFile`-Zeile entfällt, die Vorschau zeigt **Zeile wird entfernt**). Bleibt eine Client-CA-Datei bestehen, ist die Option fest eingeschaltet: **Die Client-CA-Datei bleibt, deshalb steht die Kette im Zertifikat.** Eine Änderung der Option lädt die Vorschau neu.
+4. **Auf Server installieren** klicken. Werkterm führt genau den Plan aus, den die Vorschau zeigt. Hat sich die Serverkonfiguration seitdem geändert, installiert es nichts und meldet das; dann **Vorschau neu laden** wählen.
+   Ablauf auf dem Server: Sicherung der Originale samt `revert.sh` anlegen, Ordner und Zertifikatsdatei anlegen, Schlüsselprüfung auf dem Server (`openssl`, öffentlicher Schlüssel von Zertifikat und Schlüssel), danach Kettendatei, Konfigurationszeilen und Symlinks ändern und mit `apache2ctl configtest` (bzw. `apachectl configtest`) prüfen. Die Schlüsselprüfung läuft, bevor Konfiguration oder Symlinks geändert werden. Apache läuft in dieser Zeit unverändert weiter.
+5. Das Ergebnis lesen (**Installiert**): Konfigurationstest und Schlüsselprüfung, geänderte Dateien und Symlinks, Sicherungsordner und die Befehle zum **Zurücksetzen**. Mit **Befehle kopieren** übernehmen. Der Hinweis **Apache nutzt noch die alte Konfiguration.** bleibt, bis Apache neu geladen ist.
+6. **Apache neu laden** wählen und mit **Jetzt neu laden** bestätigen. Werkterm führt zuerst den Konfigurationstest aus. Ist systemd auf dem Server vorhanden, lädt es mit `systemctl reload apache2` (Methode: systemctl reload); sonst sendet es das Signal USR1 an den über die PID-Datei gefundenen und geprüften Apache-Hauptprozess (Methode: graceful). Offene Verbindungen bleiben bestehen. Werkterm startet einen gestoppten Apache nie; ist er nicht aktiv, meldet es **Apache läuft nicht. Den Dienst starten und erneut laden.**
+7. Im Abschnitt **Ausgeliefertes Zertifikat prüfen** je Name **Prüfen** (oder **Alle prüfen**) klicken, bevor man den Dialog schließt. Werkterm öffnet eine TLS-Verbindung zum Host der gespeicherten SSH-Sitzung des Servers (nur dorthin, nur auf Klick) mit dem Namen des vhosts und vergleicht den Fingerabdruck des ausgelieferten Zertifikats mit dem importierten. Ergebnis: **Neues Zertifikat wird ausgeliefert**, **Noch das bisherige Zertifikat**, **Ein anderes Zertifikat wird ausgeliefert** oder **Prüfung fehlgeschlagen**. Die Prüfliste steht nur in diesem Dialog, nicht auf der Karte.
+8. **Schließen**. Die Karte zeigt **Installiert am … auf …**; die Erneuerung gilt nicht mehr als offen und steht in der Gruppe **Weitere Erneuerungen (n)** des Servers.
+
+Werkterm löscht den alten Zeitraum-Ordner nicht.
+
+Schlägt ein Schritt vor der Fertigstellung fehl, nimmt Werkterm die Änderungen selbstständig zurück. Bei einem fehlgeschlagenen Konfigurationstest oder einer fehlgeschlagenen Schlüsselprüfung meldet der Dialog **Die Installation wurde zurückgenommen. Apache nutzt weiter die bisherige Konfiguration.** und zeigt die Ausgabe des Servers. Die Installation bleibt gesperrt, bis man **Vorschau neu laden** gewählt hat. Gelingt das Zurücknehmen nicht vollständig, nennt der Dialog die Pfade, die man prüfen und gegebenenfalls von Hand zurücksetzen muss, und den Sicherungsordner. Die Originale bleiben im Sicherungsordner erhalten.
+
+Zurücksetzen nach erfolgreicher Installation (Rollback):
+
+1. Auf dem Server (Bash) mit sudo ausführen; den Pfad zeigt der Dialog unter **Zurücksetzen**:
+
+   ```bash
+   sudo sh '/var/backups/werkterm/<Zeitstempel>/revert.sh'
+   ```
+
+   `revert.sh` prüft vorher, ob sich Konfigurationsdateien oder Symlinks seit der Installation geändert haben, und bricht in dem Fall ab. Mit `FORCE=1` entfällt diese Prüfung: `sudo env FORCE=1 sh '/var/backups/werkterm/<Zeitstempel>/revert.sh'`. Das Skript stellt die Originale wieder her, führt den Konfigurationstest aus und lädt Apache neu. Es bricht ab bei einer unfertigen oder zurückgenommenen Installation und bei Konfigurationsdateien, die ein Symlink sind.
+2. Die neu angelegten Zertifikatsdateien und Ordner bleiben liegen und lassen sich später von Hand entfernen.
+
+Grenzen:
+
+- Zertifikate außerhalb des Schemas, z. B. ein Ordner `-current` als Symlink, lassen sich im Servermodus noch nicht vorbereiten (siehe oben) und daher auch nicht auf diesem Weg installieren.
+- Die Datei hinter `SSLCACertificateFile` ändert Werkterm nie.
+- Das Neuladen funktioniert nur mit dem Dienst `apache2` wie unter Debian/Ubuntu. Bei anderen Layouts (z. B. `httpd` unter RHEL) meldet Werkterm, dass Apache nicht läuft; dann Apache von Hand neu laden.
+- Werkterm ändert die Konfiguration nur, wenn sie sich eindeutig anpassen lässt. Bei `Include`, Makros, Variablen oder gemeinsam genutzten Symlinks lehnt es ab (**Die Apache-Konfiguration lässt sich nicht eindeutig anpassen …**); dann die Konfiguration von Hand ändern.
 
 #### Erneuerung verwerfen
 
@@ -184,7 +244,10 @@ Befehle erscheinen nur nach einer vollständigen, aktuellen Serverprüfung. Für
 
 - Antrag: Im Hauptordner liegt ein neuer Ordner `<domain>-<Datum>` mit CSR und Schlüssel; die Übersicht zeigt **Antrag offen**.
 - Zertifikat im Ordner: Die Übersicht zeigt **Gültig** mit Ablaufdatum.
-- Erneuerung: Die Karte zeigt **Erneuerung vorbereitet** mit dem Zeitraum; auf dem Server liegen Schlüssel und CSR im neuen Zeitraum-Ordner.
+- Erneuerung: Der Abschnitt des Servers zeigt in der Zeile des vhosts **Erneuerung vorbereitet** mit dem Zeitraum; auf dem Server liegen Schlüssel und CSR im neuen Zeitraum-Ordner.
+- Installation: Der Dialog zeigt **Installiert** mit bestandenem Konfigurationstest und bestandener Schlüsselprüfung; im Sicherungsordner `/var/backups/werkterm/<Zeitstempel>` liegen `revert.sh` und `manifest.json`.
+- Nach **Apache neu laden** zeigt der Dialog **Apache läuft mit der neuen Konfiguration.**; **Prüfen** meldet je Name **Neues Zertifikat wird ausgeliefert**.
+- Die Erneuerung zeigt **Installiert am … auf …** und ist nicht mehr offen.
 
 ## Fehlerbehebung
 
@@ -197,5 +260,11 @@ Befehle erscheinen nur nach einer vollständigen, aktuellen Serverprüfung. Für
 | NPM-Anmeldung fehlgeschlagen | Zugangsdaten prüfen; nach Änderung von Weg, Host oder Port das Passwort neu eingeben. |
 | Unklar, ob NPM den Eintrag angelegt hat | Liste neu laden und prüfen. |
 | **sudo hat das Passwort abgelehnt** | Bei **Server verwalten** das sudo-Passwort neu festlegen. |
+| Der Server hat sich seit der Vorschau geändert. Es wurde nichts installiert. | **Vorschau neu laden**, neue Vorschau prüfen, erneut installieren. |
+| Der Konfigurationstest von Apache ist fehlgeschlagen. | Beim Installieren: Werkterm hat die Installation zurückgenommen. Ausgabe des Servers lesen, Ursache beheben, **Vorschau neu laden**. |
+| Der Konfigurationstest von Apache ist fehlgeschlagen. Apache wurde nicht neu geladen. | Beim Neuladen: Die Installation bleibt bestehen, Apache läuft mit der alten Konfiguration weiter. Ausgabe des Servers lesen, Ursache beheben und **Apache neu laden** erneut wählen, oder mit `revert.sh` zurücksetzen. |
+| Die Installation ließ sich nicht vollständig zurücknehmen. | Genannte Pfade prüfen, bei Bedarf aus dem Sicherungsordner zurücksetzen, dann **Vorschau neu laden**. Apache erst danach neu laden. |
+| **Apache läuft nicht. Den Dienst starten und erneut laden.** | Dienst auf dem Server starten, dann **Apache neu laden** erneut wählen. |
+| **Noch das bisherige Zertifikat** nach dem Neuladen | Prüfen, ob ein anderer vhost, ein Proxy oder ein anderer Host den Namen ausliefert; die Prüfung verbindet nur mit dem Host der gespeicherten Sitzung. |
 
 Weiter: [SSH-Tunnel](tunnels.md)

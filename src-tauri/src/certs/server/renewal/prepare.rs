@@ -581,6 +581,7 @@ pub(in crate::certs::server) async fn prepare<'a>(
                 names: plan.names,
                 order_options: plan.order_options,
                 key_on_server: Some(true),
+                installed: None,
             },
         };
         let stem = request_stem(&record.details.names[0]);

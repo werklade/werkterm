@@ -1,3 +1,5 @@
+mod install;
+
 use super::{
     discovery::{FolderItem, ReadError, Remote, RemoteWrite, SudoStatus, discover},
     exec::{
@@ -193,8 +195,10 @@ async fn exec_timeout_closes() {
     assert!(channel.closed);
 }
 
+type InstallExec = dyn FnMut(&str, &[u8]) -> Result<ExecOutput, String> + Send;
+
 #[derive(Default)]
-struct FakeRemote {
+pub(super) struct FakeRemote {
     files: HashMap<String, (Vec<u8>, bool)>,
     reads: Vec<(String, bool)>,
     file_reads: Vec<String>,
@@ -226,6 +230,11 @@ struct FakeRemote {
     openssl_error: Option<String>,
     deny_removal_once: Option<String>,
     squat_key: bool,
+    install_includes: String,
+    install_public_denied: Option<&'static str>,
+    install_period_denied: bool,
+    install_public: Option<(Vec<u8>, Vec<u8>)>,
+    pub(super) install_exec: Option<Box<InstallExec>>,
 }
 
 /// Inverse of `crate::ssh::quote` for the fake's `sh -c` commands.
@@ -270,6 +279,46 @@ impl Remote for FakeRemote {
         password: Option<&PasswordSource<'_>>,
         stdout_limit: usize,
     ) -> Result<ExecOutput, String> {
+        if let Some(exec) = &mut self.install_exec {
+            assert!(
+                password.is_some(),
+                "all transaction scripts must be elevated"
+            );
+            return exec(command, stdin);
+        }
+        if let Some((certificate, csr)) = &self.install_public {
+            assert!(
+                stdin.is_empty(),
+                "the planner must leave the server unchanged"
+            );
+            self.commands.push(command.into());
+            if command.contains(" && test -w ") {
+                return Ok(ExecOutput {
+                    exit: Some(u32::from(self.install_period_denied)),
+                    ..ExecOutput::default()
+                });
+            }
+            if self
+                .install_public_denied
+                .is_some_and(|kind| command.contains(kind))
+            {
+                return Ok(ExecOutput {
+                    exit: Some(77),
+                    ..ExecOutput::default()
+                });
+            }
+            let bytes = if command.contains("openssl x509 -outform DER") {
+                certificate
+            } else {
+                assert!(command.contains("openssl req -outform DER"), "{command}");
+                csr
+            };
+            return Ok(ExecOutput {
+                stdout: bytes.clone(),
+                exit: Some(0),
+                ..ExecOutput::default()
+            });
+        }
         assert_eq!(stdout_limit, MAX_WRITE_BYTES);
         self.commands.push(command.into());
         self.openssl_stdin
@@ -316,7 +365,11 @@ impl Remote for FakeRemote {
         Ok((
             status,
             ExecOutput {
-                stdout: self.dump.as_bytes().to_vec(),
+                stdout: if action.contains("DUMP_INCLUDES") {
+                    self.install_includes.as_bytes().to_vec()
+                } else {
+                    self.dump.as_bytes().to_vec()
+                },
                 exit: Some(0),
                 ..ExecOutput::default()
             },
@@ -380,7 +433,7 @@ impl Remote for FakeRemote {
     async fn read_link(&mut self, path: &str, elevated: bool) -> Result<String, ReadError> {
         self.reads.push((path.into(), elevated));
         assert!(!elevated || self.elevated.is_some());
-        let name = path.strip_prefix("/certs/").unwrap();
+        let name = path.strip_prefix("/certs/").unwrap_or(path);
         let (target, protected) = &self.links[name];
         if *protected && !elevated {
             return Err(ReadError::Denied);
@@ -548,6 +601,41 @@ async fn scan(remote: &mut FakeRemote, config: &ServerConfig, password: Option<&
     assert!(!json.to_string().contains(PASSWORD));
     assert!(!json.to_string().contains("PRIVATE KEY"));
     json
+}
+
+#[tokio::test]
+async fn unavailable_apache_dump_exposes_bounded_diagnostics() {
+    // Apache stderr is merged into stdout by the command.
+    let mut remote = FakeRemote {
+        dump: format!(
+            "Syntax error\n\tbad directive \x1b\u{202e}{}",
+            "x".repeat(9000)
+        ),
+        ..FakeRemote::default()
+    };
+    let config = config();
+    let scanned = scan(&mut remote, &config, None).await;
+    assert_eq!(scanned["status"], "dumpUnavailable");
+    assert_eq!(
+        scanned["warnings"],
+        json!(["SERVER_CERTS_DUMP_UNAVAILABLE"])
+    );
+    let detail = scanned["dumpDetail"].as_str().unwrap();
+    assert_eq!(detail.chars().count(), 8192);
+    assert!(detail.starts_with("Syntax error\n\tbad directive \\u{001B}\\u{202E}"));
+
+    let password: &PasswordSource<'_> = &|| Box::pin(async { Ok(None) });
+    let mut status = SudoStatus::Off;
+    let mut discovery = discovery::Discovery::new(&mut remote, password, &mut status);
+    for failure in [
+        discovery.install_vhosts().await.err().unwrap(),
+        discovery.install_includes().await.unwrap_err(),
+    ] {
+        let (code, payload) = failure.split_once(": ").unwrap();
+        assert_eq!(code, "SERVER_CERTS_INSTALL_DUMP_UNAVAILABLE");
+        let payload: Value = serde_json::from_str(payload).unwrap();
+        assert_eq!(payload["detail"], detail);
+    }
 }
 
 #[tokio::test]

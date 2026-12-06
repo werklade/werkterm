@@ -398,13 +398,29 @@ const certNames = (cert: CertificateSummary) => new Set([
  * The recorded certificate path must match; only records without one fall back to overlapping names.
  */
 export function openRenewalEntries(cert: CertificateSummary, connection: Pick<ServerConnection, "id">, entries: readonly StoreEntry[]): StoreEntry[] {
+  return matchingRecords(cert, connection, entries).filter(entry => !entry.certificate);
+}
+
+/** Server records of this connection that belong to the certificate (by recorded path, else by names); installed ones are done and left out. */
+function matchingRecords(cert: CertificateSummary, connection: Pick<ServerConnection, "id">, entries: readonly StoreEntry[]): StoreEntry[] {
   const names = certNames(cert);
   return entries.filter(entry => {
     const renewal = entry.renewal;
-    if (renewal?.mode !== "server" || renewal.serverId !== connection.id || entry.certificate) return false;
+    if (renewal?.mode !== "server" || renewal.serverId !== connection.id || renewal.installed) return false;
     if (renewal.certificatePath) return renewal.certificatePath === cert.path;
     return [...(entry.csr?.names ?? []), entry.domain].some(name => names.has(dnsName(name)));
   });
+}
+
+/**
+ * The records the row works with: open requests and imported certificates not yet installed.
+ * A record whose period the server shows as prepared comes first, so status, import, discard and install all use the same one.
+ */
+export function renewalRecords(cert: CertificateSummary, connection: Pick<ServerConnection, "id">, entries: readonly StoreEntry[]): StoreEntry[] {
+  const records = matchingRecords(cert, connection, entries);
+  const serverPeriods = cert.preparedPeriods.map(item => item.period);
+  const onServer = (entry: StoreEntry) => !!entry.renewal?.period && serverPeriods.includes(entry.renewal.period);
+  return [...records.filter(onServer), ...records.filter(entry => !onServer(entry))];
 }
 
 export interface RenewalStatus {
@@ -415,9 +431,8 @@ export interface RenewalStatus {
 }
 
 export function renewalStatus(cert: CertificateSummary, connection: Pick<ServerConnection, "id">, entries: readonly StoreEntry[]): RenewalStatus | null {
-  const open = openRenewalEntries(cert, connection, entries);
   const serverPeriods = cert.preparedPeriods.map(item => item.period);
-  const entry = open.find(item => item.renewal?.period && serverPeriods.includes(item.renewal.period)) ?? open[0] ?? null;
+  const entry = renewalRecords(cert, connection, entries)[0] ?? null;
   const periods = [...new Set([...(entry?.renewal?.period ? [entry.renewal.period] : []), ...serverPeriods])];
   return periods.length || entry ? { periods, entry } : null;
 }
@@ -438,4 +453,39 @@ export function preparedPaths(cert: Pick<CertificateSummary, "preparedPeriods">,
 }
 
 /** A renewal can be discarded only while its folder holds no certificate; afterwards the server key may be in use. */
-export const canDiscardRenewal = (entry: Pick<StoreEntry, "renewal" | "certificate">) => !!entry.renewal && !entry.certificate;
+export const canDiscardRenewal = (entry: Pick<StoreEntry, "renewal" | "certificate">) => !!entry.renewal && !entry.certificate && !entry.renewal.installed;
+
+// ---- Server records live in their server section ----
+
+/**
+ * Splits the store entries: a server-mode renewal whose server connection still exists belongs to that server's section (byServer),
+ * everything else (local mode, no renewal, deleted server connection) stays in the local list. Input order is kept.
+ */
+export function splitServerRecords(entries: readonly StoreEntry[], connectionIds: Iterable<string>): { local: StoreEntry[]; byServer: Map<string, StoreEntry[]> } {
+  const known = new Set(connectionIds);
+  const local: StoreEntry[] = [];
+  const byServer = new Map<string, StoreEntry[]>();
+  for (const entry of entries) {
+    const renewal = entry.renewal;
+    if (renewal?.mode === "server" && known.has(renewal.serverId)) {
+      const list = byServer.get(renewal.serverId) ?? [];
+      list.push(entry);
+      byServer.set(renewal.serverId, list);
+    } else local.push(entry);
+  }
+  return { local, byServer };
+}
+
+/**
+ * Records of this server that no certificate row shows. A row shows the first of renewalRecords for its certificate
+ * (status, import, discard and install all use that one); everything else - installed records, records without a matching
+ * certificate, further records of the same certificate - is returned. Without certificate rows (scan loading, failed, not loaded) all records.
+ */
+export function recordsWithoutRow(certs: readonly CertificateSummary[], connection: Pick<ServerConnection, "id">, records: readonly StoreEntry[]): StoreEntry[] {
+  const shown = new Set<string>();
+  for (const cert of certs) {
+    const first = renewalRecords(cert, connection, records)[0];
+    if (first) shown.add(first.path);
+  }
+  return records.filter(entry => entry.renewal?.mode === "server" && entry.renewal.serverId === connection.id && !shown.has(entry.path));
+}

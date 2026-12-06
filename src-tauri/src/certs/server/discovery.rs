@@ -17,9 +17,9 @@ use crate::{
     certs::{
         keys,
         store::same_public_key,
-        view::{CertInfo, view_bytes},
+        view::{CertInfo, escape_ui_multiline, view_bytes},
     },
-    ui_error::code_of,
+    ui_error::{code_of, ui_err},
 };
 use der::Document;
 use serde::Serialize;
@@ -32,6 +32,7 @@ use x509_parser::prelude::{FromDer, X509Name};
 use zeroize::Zeroizing;
 
 const DUMP: &str = r#"LC_ALL=C PATH="$PATH:/usr/sbin:/sbin"; for c in apache2ctl apachectl httpd; do if command -v "$c" >/dev/null 2>&1; then exec "$c" -S 2>&1; fi; done; exit 127"#;
+const INSTALL_DUMP_UNAVAILABLE: &str = "SERVER_CERTS_INSTALL_DUMP_UNAVAILABLE";
 const MAX_READS: usize = 500;
 pub(super) const MAX_ENTRIES: usize = 5000;
 
@@ -136,6 +137,8 @@ pub struct ServerScan {
     folders: Vec<SchemeFolderEntry>,
     domains: Vec<SchemeDomainEntry>,
     warnings: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dump_detail: Option<String>,
     skipped: usize,
 }
 
@@ -145,6 +148,13 @@ enum ScanStatus {
     Ok,
     ApacheNotFound,
     DumpUnavailable,
+}
+
+struct ApacheDump {
+    status: ScanStatus,
+    dump: VhostDump,
+    warnings: Vec<&'static str>,
+    detail: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -896,7 +906,7 @@ fn used_period(path: &str, prefix: &str) -> Option<String> {
     Some(format!("{domain}/{period}"))
 }
 
-fn normalize_absolute_path(path: &str) -> String {
+pub(super) fn normalize_absolute_path(path: &str) -> String {
     let mut parts = Vec::new();
     for part in path.split('/') {
         match part {
@@ -974,7 +984,7 @@ fn apache_hostname(name: &str) -> &str {
     name
 }
 
-fn san_covers(san: &str, name: &str) -> bool {
+pub(super) fn san_covers(san: &str, name: &str) -> bool {
     let name = apache_hostname(name);
     if let Ok(ip) = name.parse::<IpAddr>() {
         return san.strip_prefix("IP:").and_then(|san| san.parse().ok()) == Some(ip);
@@ -990,6 +1000,26 @@ fn san_covers(san: &str, name: &str) -> bool {
         return false;
     }
     crate::certs::fetch::dns_matches(san, name)
+}
+
+fn dump_detail(output: &ExecOutput) -> Option<String> {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // The Apache command redirects stderr to stdout so the dump parser sees both streams.
+    let text = if stderr.trim().is_empty() {
+        String::from_utf8_lossy(&output.stdout)
+    } else {
+        stderr
+    };
+    let text = text.trim();
+    (!text.is_empty()).then(|| escape_ui_multiline(text).chars().take(8192).collect())
+}
+
+fn install_dump_error(detail: Option<String>) -> String {
+    let error = ui_err(INSTALL_DUMP_UNAVAILABLE);
+    match detail {
+        Some(detail) => error.detail(detail).into(),
+        None => error.into(),
+    }
 }
 
 fn has_vhosts(output: &ExecOutput) -> bool {
@@ -1017,7 +1047,7 @@ impl<'a, R: Remote> Discovery<'a, R> {
         }
     }
 
-    async fn apache_dump(&mut self) -> Result<(ScanStatus, VhostDump, Vec<&'static str>), String> {
+    async fn apache_dump(&mut self) -> Result<ApacheDump, String> {
         let mut output = self.remote.exec(DUMP).await?;
         if !self.sudo_status.blocks_elevation() && output.exit != Some(127) && !has_vhosts(&output)
         {
@@ -1050,11 +1080,82 @@ impl<'a, R: Remote> Discovery<'a, R> {
         } else {
             Default::default()
         };
-        Ok((status, dump, warnings))
+        let detail =
+            (!matches!(status, ScanStatus::Ok) || !warnings.is_empty() || dump.skipped != 0)
+                .then(|| dump_detail(&output))
+                .flatten();
+        Ok(ApacheDump {
+            status,
+            dump,
+            warnings,
+            detail,
+        })
+    }
+
+    pub(super) fn into_connection(self) -> (&'a mut R, &'a mut SudoStatus) {
+        (self.remote, self.sudo_status)
+    }
+
+    pub(super) async fn install_vhosts(&mut self) -> Result<VhostDump, String> {
+        let ApacheDump {
+            status,
+            dump,
+            warnings,
+            detail,
+        } = self.apache_dump().await?;
+        if !matches!(status, ScanStatus::Ok) || !warnings.is_empty() || dump.skipped != 0 {
+            return Err(install_dump_error(detail));
+        }
+        Ok(dump)
+    }
+
+    pub(super) async fn install_includes(&mut self) -> Result<Vec<String>, String> {
+        let action = DUMP.replace("-S 2>&1", "-t -D DUMP_INCLUDES 2>&1");
+        let output = if self.sudo_status.blocks_elevation() {
+            if *self.sudo_status != SudoStatus::Off {
+                return Err(error(self.sudo_status.error_code()));
+            }
+            self.remote.exec(&action).await?
+        } else {
+            match self.remote.elevated_dump(&action, self.get_password).await {
+                Ok((status, output)) => {
+                    self.record_sudo(status);
+                    output
+                }
+                Err(status) => {
+                    self.record_sudo(status);
+                    return Err(error(status.error_code()));
+                }
+            }
+        };
+        let unavailable = || install_dump_error(dump_detail(&output));
+        if output.exit != Some(0) {
+            return Err(unavailable());
+        }
+        let text = std::str::from_utf8(&output.stdout).map_err(|_| unavailable())?;
+        let (_, lines) = text
+            .split_once("Included configuration files:\n")
+            .ok_or_else(unavailable)?;
+        let mut files = Vec::new();
+        for line in lines.lines().filter(|line| *line != "Syntax OK") {
+            let (location, path) = line.trim_start().split_once(") ").ok_or_else(unavailable)?;
+            let location = location.strip_prefix('(').ok_or_else(unavailable)?;
+            if location != "*" && location.parse::<usize>().is_err() {
+                return Err(unavailable());
+            }
+            files.push(validate_remote_path(path).map_err(|_| unavailable())?);
+            if files.len() > MAX_ENTRIES {
+                return Err(unavailable());
+            }
+        }
+        if files.is_empty() {
+            return Err(unavailable());
+        }
+        Ok(files)
     }
 
     pub(super) async fn renewal_vhosts(&mut self) -> Result<Vec<VhostTls>, String> {
-        let (_, dump, _) = self.apache_dump().await?;
+        let dump = self.apache_dump().await?.dump;
         Ok(self
             .vhost_blocks(
                 dump.vhosts,
@@ -1136,7 +1237,12 @@ pub(super) async fn discover<'a>(
     sudo_status: &'a mut SudoStatus,
 ) -> Result<ServerScan, String> {
     let mut discovery = Discovery::new(remote, get_password, sudo_status);
-    let (status, dump, mut warnings) = discovery.apache_dump().await?;
+    let ApacheDump {
+        status,
+        dump,
+        mut warnings,
+        detail: dump_detail,
+    } = discovery.apache_dump().await?;
     let apache_found = !matches!(status, ScanStatus::ApacheNotFound);
     // The scan resolves relative directives against Apache's ServerRoot.
     let mut vhosts = discovery
@@ -1208,6 +1314,7 @@ pub(super) async fn discover<'a>(
         folders,
         domains,
         warnings,
+        dump_detail,
         skipped: dump.skipped,
     })
 }
@@ -1221,6 +1328,8 @@ pub struct StoreSuggestion {
     inference: Inference,
     csr_folder: Option<String>,
     warnings: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dump_detail: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
@@ -1364,7 +1473,12 @@ pub(super) async fn detect_store<'a>(
     sudo_status: &'a mut SudoStatus,
 ) -> Result<StoreSuggestion, String> {
     let mut discovery = Discovery::new(remote, get_password, sudo_status);
-    let (status, dump, mut warnings) = discovery.apache_dump().await?;
+    let ApacheDump {
+        status,
+        dump,
+        mut warnings,
+        detail: dump_detail,
+    } = discovery.apache_dump().await?;
     let mut tls = Vec::new();
     if matches!(status, ScanStatus::Ok) {
         // Evaluate absolute directives as written, without assuming a root for relative paths.
@@ -1403,5 +1517,6 @@ pub(super) async fn detect_store<'a>(
         inference,
         csr_folder,
         warnings,
+        dump_detail,
     })
 }

@@ -4,6 +4,7 @@ mod exec;
 pub(super) mod parse;
 mod remote;
 mod renewal;
+mod verify;
 mod write;
 
 pub use discovery::{ServerScan, StoreSuggestion};
@@ -443,6 +444,145 @@ pub async fn server_certs_renewal_prepare(
                 time::OffsetDateTime::now_utc(),
             ))
         },
+    )
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn server_certs_install_plan(
+    state: State<'_, ServerCertsManager>,
+    window: WebviewWindow,
+    on_prompt: Channel<SshPrompt>,
+    server: ServerConfig,
+    target: renewal::RenewalTarget,
+    period: renewal::RenewalMonths,
+    key_path: String,
+    csr_path: String,
+    certificate_pem: String,
+    chain_pem: Option<String>,
+    bundle: bool,
+) -> Result<renewal::install::InstallPlan, String> {
+    let options = renewal::install::Options {
+        target,
+        period,
+        key_path,
+        csr_path,
+        certificate_pem,
+        chain_pem,
+        bundle,
+    };
+    with_server_connection(
+        state,
+        window,
+        on_prompt,
+        server,
+        ConnectionOperation::Scan,
+        move |remote, config, password, status| {
+            Box::pin(renewal::install::plan(
+                remote,
+                config,
+                password,
+                status,
+                options,
+                time::OffsetDateTime::now_utc(),
+            ))
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn server_certs_install(
+    state: State<'_, ServerCertsManager>,
+    window: WebviewWindow,
+    on_prompt: Channel<SshPrompt>,
+    server: ServerConfig,
+    target: renewal::RenewalTarget,
+    period: renewal::RenewalMonths,
+    key_path: String,
+    csr_path: String,
+    certificate_pem: String,
+    chain_pem: Option<String>,
+    bundle: bool,
+    expect: renewal::install::InstallPlan,
+) -> Result<renewal::install::InstallResult, String> {
+    let options = renewal::install::Options {
+        target,
+        period,
+        key_path,
+        csr_path,
+        certificate_pem,
+        chain_pem,
+        bundle,
+    };
+    with_server_connection(
+        state,
+        window,
+        on_prompt,
+        server,
+        ConnectionOperation::Write,
+        move |remote, config, password, status| {
+            Box::pin(renewal::install::install(
+                remote,
+                config,
+                password,
+                status,
+                options,
+                expect,
+                time::OffsetDateTime::now_utc(),
+            ))
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn server_certs_reload(
+    state: State<'_, ServerCertsManager>,
+    window: WebviewWindow,
+    on_prompt: Channel<SshPrompt>,
+    server: ServerConfig,
+    backup_dir: String,
+) -> Result<renewal::install::reload::ReloadResult, String> {
+    let backup_dir = renewal::install::reload::validate_backup_dir(&backup_dir)?;
+    if !server.sudo {
+        return Err(error("SERVER_CERTS_RELOAD_SUDO_REQUIRED"));
+    }
+    with_server_connection(
+        state,
+        window,
+        on_prompt,
+        server,
+        ConnectionOperation::Write,
+        move |remote, _, password, status| {
+            Box::pin(async move {
+                renewal::install::reload::reload(remote, password, status, &backup_dir).await
+            })
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn server_certs_verify_served(
+    window: WebviewWindow,
+    session_id: String,
+    port: Option<u16>,
+    server_name: String,
+    certificate_pem: String,
+) -> Result<verify::VerifyServed, String> {
+    if !matches!(window.label(), "main" | "tool-certificates") {
+        return Err(error("SERVER_CERTS_UNAVAILABLE"));
+    }
+    let sessions = sessions_list(window.app_handle().clone()).await?;
+    verify::verify_served(
+        &sessions,
+        &session_id,
+        port.unwrap_or(443),
+        &server_name,
+        &certificate_pem,
     )
     .await
 }

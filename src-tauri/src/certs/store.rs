@@ -54,6 +54,8 @@ struct StoreRenewal {
     /// Server paths of the prepared key and CSR, shown so the user can remove them by hand.
     key_path: Option<String>,
     csr_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installed: Option<renewal_record::Installed>,
 }
 
 #[derive(Debug, Serialize)]
@@ -358,6 +360,7 @@ fn inspect_folder(path: &Path, project: Option<&str>, now: i64) -> StoreEntry {
                 key_on_server: record.mode == Mode::Server,
                 key_path: record.details.remote.key_path,
                 csr_path: record.details.remote.csr_path,
+                installed: record.details.installed,
             });
         }
         Ok(None) => {}

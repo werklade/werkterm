@@ -1,6 +1,8 @@
 // Shared test data for the renewal tests; not imported by production code.
 import type { RenewalImportResult, StoreEntry } from "./certs";
-import type { CertificateSummary, RenewalPlan, ScannedVhost, ServerConnection, ServerScan } from "./servers";
+import type {
+  CertificateSummary, InstallPlan, InstallResult, ReloadResult, RenewalPlan, ScannedVhost, ServerConnection, ServerScan, VerifyServed,
+} from "./servers";
 
 export const now = 1_800_000_000;
 export const day = 86400;
@@ -63,7 +65,50 @@ export const entry = (patch: Partial<StoreEntry> = {}): StoreEntry => ({
   renewal: renewalRecord(), ...patch,
 });
 
-export const importResult = (patch: Partial<RenewalImportResult> = {}): RenewalImportResult => ({
+/** Entry whose certificate was imported: the record that can be installed on the server. */
+export const importedEntry = (patch: Partial<StoreEntry> = {}): StoreEntry => entry({
+  renewal: renewalRecord({ keyPath, csrPath }),
+  certificate: {
+    file: "example.test.crt", subject: "CN=example.test", issuer: "CN=Example Issuing CA", notAfter: now + 90 * day, notBefore: now - day,
+    names: ["example.test"], selfSigned: "no", matchesRequest: true,
+  },
+  ...patch,
+});
+
+const newFolder = "/etc/apache2/ssl.crt/example.test/12.2026-06.2027";
+export const installPlan = (patch: Partial<InstallPlan> = {}): InstallPlan => ({
+  certificate: { path: `${newFolder}/example.test.crt`, mode: 0o644, uid: 0, gid: 0 },
+  chain: { path: `${newFolder}/chain.pem`, mode: 0o644, uid: 0, gid: 0 },
+  createFolders: [{ path: newFolder, mode: 0o755, uid: 0, gid: 0 }],
+  configChanges: [{
+    file: "/etc/apache2/sites-enabled/secure.conf", sha256: "aa".repeat(32),
+    edits: [
+      { line: 12, vhost: "example.test:443", directive: "SSLCertificateFile", before: "  SSLCertificateFile /old/example.test.crt", after: `  SSLCertificateFile ${newFolder}/example.test.crt` },
+      { line: 14, vhost: "example.test:443", directive: "SSLCertificateChainFile", before: "  SSLCertificateChainFile /old/chain.pem", after: null },
+    ],
+  }],
+  symlinkChanges: [{ link: "/etc/apache2/current.crt", currentTarget: "ssl.crt/old.crt", newTarget: "ssl.crt/new.crt" }],
+  backupDir: "/var/backups/werkterm/20261206-101500",
+  checks: { keyMatchesCertificate: true, namesMissing: [], notYetValid: false, expired: false },
+  checkTargets: [{ serverName: "example.test", port: 443 }, { serverName: "www.example.test", port: 443 }],
+  warnings: [], sha256: "cc".repeat(32), ...patch,
+});
+
+export const installResult = (patch: Partial<InstallResult> = {}): InstallResult => ({
+  backupDir: "/var/backups/werkterm/20261206-101500", certificatePath: `${newFolder}/example.test.crt`, chainPath: `${newFolder}/chain.pem`,
+  changedFiles: ["/etc/apache2/sites-enabled/secure.conf"], changedLinks: ["/etc/apache2/current.crt"],
+  configtest: { syntaxOk: true, output: "Syntax OK" }, keyCheck: { ok: true },
+  revertCommands: ["# Check installed config checksums.", "sudo sh '/var/backups/werkterm/20261206-101500/revert.sh'"], ...patch,
+});
+
+export const reloadResult = (patch: Partial<ReloadResult> = {}): ReloadResult =>
+  ({ method: "systemctl", configtest: { syntaxOk: true, output: "" }, active: true, ...patch });
+
+export const verifyResult = (patch: Partial<VerifyServed> = {}): VerifyServed => ({
+  served: true, expectedSha256: "11".repeat(32), servedSha256: "11".repeat(32), servedSerial: "0B", expectedSerial: "0B", hostMatch: "san", handshakeError: null, ...patch,
+});
+
+export const importResult =(patch: Partial<RenewalImportResult> = {}): RenewalImportResult => ({
   leaf: {
     subject: "CN=example.test", issuer: "CN=Example Issuing CA", sha256: "11".repeat(32), sans: ["DNS:example.test", "DNS:www.example.test"],
     notBefore: now - day, notAfter: now + 90 * day,

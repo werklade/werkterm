@@ -1,9 +1,10 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { currentLocale, tp, useT } from "../i18n";
-import { formatDate, formatDateTime } from "../lib/certs";
+import { filterEntries, formatDate, formatDateTime } from "../lib/certs";
 import type { NpmPromptChannel } from "../lib/npm";
 import type { StoreEntry } from "../lib/certs";
-import { livePaths } from "../lib/renewal";
+import { livePaths, recordsWithoutRow, renewalRecords } from "../lib/renewal";
+import type { InstallMaterialLoader } from "../lib/renewalInstall";
 import type { CertOrgProfile } from "../lib/settings";
 import {
   SERVER_SORT_MODES, defaultServerSort, expiryStateText, filterServerVhosts, hiddenNonTlsCount, serverDisconnect, serverErrorText,
@@ -21,6 +22,12 @@ export interface ServerRenewalView {
   folderReady: boolean;
   entries: readonly StoreEntry[];
   onAction(action: RenewalAction): void;
+  /** Full store card of a record (the overview's own card); without it the "more renewals" group is not shown. */
+  renderRecord?(entry: StoreEntry, options?: { rowActions: boolean }): ReactNode;
+  /** Current time in Unix seconds, as the list filters expect it. */
+  now?: number;
+  /** The imported certificate can be read, so "Auf Server installieren" is offered. */
+  installAvailable?: boolean;
   /** Certificate path whose actions get the focus once (after a prepare dialog closed). */
   focusPath?: string | null;
   onFocused?(): void;
@@ -42,8 +49,10 @@ function ScanWarnings({ warnings }: { warnings: string[] }) {
 
 const fieldClass = (problem: boolean) => problem ? "cert-field cert-field-bad" : "cert-field";
 
-function VhostCard({ vhost, connection, scanWarnings, live, renewal }: {
-  vhost: ScannedVhost; connection: ServerConnection; scanWarnings: readonly string[];
+function VhostCard({ vhost, vhostIndex, connection, scanWarnings, live, renewal, cardOwner }: {
+  vhost: ScannedVhost; vhostIndex: number; connection: ServerConnection; scanWarnings: readonly string[];
+  /** Record path -> "vhostIndex:certIndex" of the row that carries the record's card. */
+  cardOwner?: ReadonlyMap<string, string>;
   /** Paths any vhost of the scan uses: the discard dialogs offer no command for them. */
   live: ReadonlySet<string> | null; renewal?: ServerRenewalView;
 }) {
@@ -84,6 +93,8 @@ function VhostCard({ vhost, connection, scanWarnings, live, renewal }: {
       </dl>
       {vhost.certificates.map((cert, index) => {
         const { daysLeft } = cert;
+        // The record this row works with; its full store card (view, export, move, archive) hangs here.
+        const rowRecord = renewal ? renewalRecords(cert, connection, renewal.entries)[0] : undefined;
         const remaining = daysLeft < 0 ? tp("cert.overview.daysAgo", -daysLeft)
           : daysLeft === 0 ? t("cert.overview.expiresToday") : tp("cert.overview.daysLeft", daysLeft);
         return <dl key={index} className="cert-fields npm-fields">
@@ -93,8 +104,12 @@ function VhostCard({ vhost, connection, scanWarnings, live, renewal }: {
             <dd>{t("npm.expiry", { date: formatDate(cert.notAfter), remaining })}</dd></div>
           {renewal && <div className="cert-field cert-field-wide"><dt>{t("renewal.heading")}</dt><dd>
             <RenewalRowActions cert={cert} connection={connection} name={vhostName(vhost)} entries={renewal.entries}
-              folderReady={renewal.folderReady} live={live} onAction={renewal.onAction}
+              folderReady={renewal.folderReady} live={live} installAvailable={renewal.installAvailable} onAction={renewal.onAction}
               focus={!!renewal.focusPath && renewal.focusPath === cert.path} onFocused={renewal.onFocused} />
+            {rowRecord && renewal.renderRecord && cardOwner?.get(rowRecord.path) === `${vhostIndex}:${index}` && <details>
+              <summary className="cert-muted">{t("server.renewals.card")}</summary>
+              {renewal.renderRecord(rowRecord, { rowActions: false })}
+            </details>}
           </dd></div>}
         </dl>;
       })}
@@ -173,8 +188,31 @@ export function ServerSectionView({ connection, state, query, onlyProblems, paus
   // All vhosts, not only the visible ones: a filtered-out vhost still uses its files.
   const live = useMemo(() => scan ? livePaths(scan) : null, [scan]);
   const [sort, setSort] = useState<ServerSortMode>(defaultServerSort);
-  const visible = scan && sortServerVhosts(filterServerVhosts(scan, query, onlyProblems), sort);
+  const visible = useMemo(() => scan ? sortServerVhosts(filterServerVhosts(scan, query, onlyProblems), sort) : null,
+    [scan, query, onlyProblems, sort]);
   const hidden = scan ? hiddenNonTlsCount(scan) : 0;
+  const entries = renewal?.entries;
+  const hasCards = !!renewal?.renderRecord;
+  const [fallbackNow] = useState(() => Math.floor(Date.now() / 1000));
+  const nowSeconds = renewal?.now ?? fallbackNow;
+  // The record each visible certificate row works with; its full card hangs on the first row that shows it only.
+  const cardOwner = useMemo(() => {
+    const owner = new Map<string, string>();
+    if (!entries) return owner;
+    (visible ?? []).forEach((vhost, vhostIndex) => vhost.certificates.forEach((cert, certIndex) => {
+      const record = renewalRecords(cert, connection, entries)[0];
+      if (record && !owner.has(record.path)) owner.set(record.path, `${vhostIndex}:${certIndex}`);
+    }));
+    return owner;
+  }, [visible, connection, entries]);
+  // Records no visible row shows (installed, unmatched, or all while there are no rows), narrowed by the list filters.
+  const moreRecords = useMemo(() => hasCards && entries
+    ? filterEntries(recordsWithoutRow((visible ?? []).flatMap(vhost => vhost.certificates), connection, entries),
+      { query, onlyProblems }, nowSeconds)
+    : [], [visible, query, onlyProblems, entries, connection, hasCards, nowSeconds]);
+  const recordCount = useMemo(() => hasCards && entries
+    ? entries.filter(entry => entry.renewal?.mode === "server" && entry.renewal.serverId === connection.id).length : 0,
+  [entries, connection.id, hasCards]);
   const status = scan ? t("server.scannedAt", { time: formatDateTime(scan.scannedAt) })
     : state.kind === "loading" ? t("app.loading") : state.kind === "error" ? t("server.load.error") : t("server.load.idle");
   return <section className="cert-group npm-section">
@@ -183,6 +221,7 @@ export function ServerSectionView({ connection, state, query, onlyProblems, paus
         <button type="button" className="cert-group-toggle" aria-expanded={open} aria-controls={contentId} onClick={() => setOpen(value => !value)}>
           <span>{t("server.section", { name: connection.name })}</span>
           {visible && <span className="cert-muted npm-count">{tp("server.count", visible.length)}</span>}
+          {recordCount > 0 && <span className="cert-muted npm-count">{tp("server.renewals.count", recordCount)}</span>}
         </button>
       </h3>
       <button type="button" className="cert-small-button" disabled={paused || state.kind === "loading"}
@@ -203,7 +242,7 @@ export function ServerSectionView({ connection, state, query, onlyProblems, paus
         {state.kind === "error" && <p className="cert-notice cert-notice-bad" role="alert">{serverErrorText(state.error)}</p>}
         {scan?.status === "ok" && visible?.length === 0 && <p className="cert-muted">{t("server.vhosts.empty")}</p>}
         {visible && visible.length > 0 && <div className="cert-cards">{visible.map((vhost, index) =>
-          <VhostCard key={index} vhost={vhost} connection={connection} scanWarnings={scan?.warnings ?? []} live={live} renewal={renewal} />)}</div>}
+          <VhostCard key={index} vhost={vhost} vhostIndex={index} cardOwner={cardOwner} connection={connection} scanWarnings={scan?.warnings ?? []} live={live} renewal={renewal} />)}</div>}
         {hidden > 0 && <p className="cert-muted">{tp("server.nonTls", hidden)}</p>}
         {scan && connection.layout === "nested" && <NestedStore domains={scan.domains} query={query} onlyProblems={onlyProblems}
           readLimitReached={scan.warnings.includes("SERVER_CERTS_READ_LIMIT")} />}
@@ -219,6 +258,11 @@ export function ServerSectionView({ connection, state, query, onlyProblems, paus
         </section>}
         {scan && <ScanWarnings warnings={scan.warnings} />}
         {!!scan?.skipped && <p className="cert-notice cert-notice-info">{tp("server.skipped", scan.skipped)}</p>}
+        {renewal?.renderRecord && moreRecords.length > 0 && <details className="cert-section">
+          <summary className="cert-muted">{t("server.renewals.more", { count: moreRecords.length })}</summary>
+          <p className="cert-muted cert-hint">{t("server.renewals.more.hint")}</p>
+          <ul className="cert-store-list">{moreRecords.map(entry => <li key={entry.path}>{renewal.renderRecord!(entry)}</li>)}</ul>
+        </details>}
       </div>
     </div>
   </section>;
@@ -238,8 +282,14 @@ export function ServerSection({ connection, scanKey, active, paused, promptChann
   store?: {
     folder: string;
     entries: readonly StoreEntry[];
+    /** Renders a record as the overview's store card (archive, export, view, move, import, discard). */
+    renderEntry?(entry: StoreEntry, options?: { rowActions: boolean }): ReactNode;
+    /** Current time in Unix seconds. */
+    now?: number;
     profiles: readonly CertOrgProfile[];
     onCopy(value: string): Promise<boolean>;
+    /** Reads the imported certificate and chain of a record; without it the install action stays hidden. */
+    loadInstallMaterial?: InstallMaterialLoader;
     /** Local request folders changed (created, imported into, archived). */
     onLocalChange(): void;
   };
@@ -320,7 +370,8 @@ export function ServerSection({ connection, scanKey, active, paused, promptChann
   const openAction = (next: RenewalAction) => { setFocusPath(null); prepared.current = null; setAction(next); };
   const closeAction = () => { setFocusPath(prepared.current); prepared.current = null; setAction(null); };
   const renewal: ServerRenewalView | undefined = store && {
-    folderReady: !!store.folder, entries: store.entries, onAction: openAction, focusPath, onFocused: () => setFocusPath(null),
+    folderReady: !!store.folder, entries: store.entries, renderRecord: store.renderEntry, now: store.now, onAction: openAction, focusPath, onFocused: () => setFocusPath(null),
+    installAvailable: !!store.loadInstallMaterial,
   };
   const view = <ServerSectionView connection={connection} state={result?.key === scanKey ? result.state : { kind: "idle" }}
     query={query} onlyProblems={onlyProblems} paused={paused} renewal={renewal} onRefresh={() => void load()} onEdit={onEdit} />;
@@ -328,10 +379,10 @@ export function ServerSection({ connection, scanKey, active, paused, promptChann
   return <>
     {view}
     {<RenewalHost action={action} onClose={closeAction} context={{
-      folder: store.folder, profiles: store.profiles, promptChannel, onCopy: store.onCopy,
+      folder: store.folder, profiles: store.profiles, promptChannel, onCopy: store.onCopy, loadInstallMaterial: store.loadInstallMaterial,
       onChanged: scope => {
         // After a server preparation the rescan replaces the opener, so the focus needs a new home on close.
-        if (scope === "server" && action?.kind === "prepare") prepared.current = action.cert.path;
+        if (scope === "server" && (action?.kind === "prepare" || action?.kind === "install")) prepared.current = action.cert.path;
         store.onLocalChange();
         // Only a server preparation changed the server; import and discard stay local.
         if (scope === "server") void loadCurrent.current();
