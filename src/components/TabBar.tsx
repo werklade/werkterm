@@ -1,4 +1,4 @@
-import { toolIcons, type ToolName } from "../lib/toolTabs";
+import { tabToolIcons, type TabToolName } from "../lib/toolTabs";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { KindIcon } from "./KindIcon";
 import { Icon } from "./Icon";
@@ -11,7 +11,7 @@ import { pageTarget, revealTarget, tabScrollState, wheelTarget } from "../lib/ta
 import { cleanTabTitle, displayTitle, isTerminalTab } from "../lib/tabTitle";
 import { useT } from "../i18n";
 
-export interface TerminalTab { profile?: string; startCommand?: string; recording?: boolean; id: number; kind: ConnectionKind; tool?: ToolName; title: string; customTitle?: string; exited: boolean; tooltip?: string; dirty?: boolean; shell?: string; logPath?: string; connected?: boolean }
+export interface TerminalTab { profile?: string; startCommand?: string; recording?: boolean; id: number; kind: ConnectionKind; tool?: TabToolName; title: string; customTitle?: string; exited: boolean; tooltip?: string; dirty?: boolean; shell?: string; logPath?: string; connected?: boolean }
 interface Props {
   onLogToggle?(id: number): void; onOpenLogFolder?(): void;
   showNumbers?: boolean; showClose?: boolean;
@@ -22,7 +22,7 @@ interface Props {
   onSelect: (id: number) => void; onClose: (id: number) => void; onOpen: (kind: ShellKind, startCommand?: undefined, profile?: string) => void;
 }
 function tabIcon(tab: TerminalTab) {
-  if (tab.tool) return <Icon name={toolIcons[tab.tool]}/>;
+  if (tab.tool) return <Icon name={tabToolIcons[tab.tool]}/>;
   if (tab.startCommand === "hardware") return <Icon name="tools"/>;
   if (tab.startCommand === "processes") return <Icon name="view"/>;
   return <KindIcon kind={tab.kind} shell={tab.shell} profile={tab.profile}/>;

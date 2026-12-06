@@ -73,6 +73,6 @@ export function createMenus({ macros = [], recording = false, savedSessions, set
       { label: "", action: "tools-separator", separator: true }, { label: t("menu.tools.multiexec"), action: "multiexec", checked: multiExec, inlineCheck: true, shortcut: ctrlShift("M") }, { label: t("menu.settings.open"), action: "settings", shortcut: formatShortcut(["ctrl", ","]) },
     ] },
     { id: "settings", label: t("menu.settings"), mnemonic: mnemonic("settings"), items: [{ label: t("menu.settings.open"), action: "settings" }] },
-    { id: "help", label: t("menu.help"), mnemonic: mnemonic("help"), items: [{ label: t("menu.help.shortcuts"), action: "shortcuts" }, { label: updateVersion ? t("menu.help.updatesAvailable", { version: updateVersion }) : t("menu.help.updates"), action: "updates" }, { label: t("menu.help.about"), action: "about" }] },
+    { id: "help", label: t("menu.help"), mnemonic: mnemonic("help"), items: [{ label: t("menu.help.quickGuide"), action: "quickGuide" }, { label: t("menu.help.manual"), action: "manual" }, { label: t("menu.help.shortcuts"), action: "shortcuts" }, { label: updateVersion ? t("menu.help.updatesAvailable", { version: updateVersion }) : t("menu.help.updates"), action: "updates" }, { label: t("menu.help.about"), action: "about" }] },
   ];
 }

@@ -224,8 +224,11 @@ Inhalt idempotent.
 
 Vor jeder stabilen Version (x.y.0) das Handbuch in `docs/manual/de/` und `docs/manual/en/` an die neuen und
 geänderten Funktionen des Meilensteins anpassen (CHANGELOG-Abschnitt als Liste) und die Versionsangabe auf den
-Startseiten erhöhen. Beide Sprachen gleich halten. Die AppStream-Metainfo verlinkt das Handbuch auf `main`
-(`<url type="help">`).
+Startseiten erhöhen. Beide Sprachen gleich halten. Die App bündelt das Handbuch beim Build (Hilfe > Handbuch,
+Kurzanleitung, #74), es zeigt also immer den Stand der installierten Version. Die AppStream-Metainfo hat keine `<url type="help">`,
+solange das Repo privat ist: Softwarecenter zeigen den Link jedem, das Handbuch steckt aber in der App. Links im
+Handbuch auf Dateien außerhalb von `docs/manual` (README, CHANGELOG, `docs/elevate.md`) öffnen auf Klick die
+GitHub-Fassung auf `main`; bis das Repo öffentlich ist, sehen sie nur Org-Mitglieder.
 
 ## AppStream-Daten und Screenshots
 

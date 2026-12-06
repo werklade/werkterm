@@ -9,21 +9,41 @@ export const toolIcons = {
   tunnels: "jump",
 } as const;
 
+/** Tools that can also live in their own window (the window machinery is keyed by this type). */
 export type ToolName = keyof typeof toolIcons;
+
+/** The manual is tab-only: it has no window, no draft transfer and no entry in `toolIcons`. */
+export const tabToolIcons = { ...toolIcons, manual: "help" } as const;
+export type TabToolName = keyof typeof tabToolIcons;
 
 export interface ToolTab {
   id: number;
   kind: "tool";
-  tool: ToolName;
+  tool: TabToolName;
   title: string;
-  titleKey: `menu.tools.${ToolName}`;
+  titleKey: `menu.tools.${ToolName}` | "menu.help.manual";
   exited: boolean;
   draft: ReturnType<typeof createToolDraft>;
   certificateRequest?: { key: number; source: CertSource };
+  manualRequest?: { key: number; page: string };
+}
+
+/** Opens the manual tab or reuses it; every call asks the view to navigate to `page`. */
+export function getOrOpenManualTab(
+  openTabs: Map<TabToolName, ToolTab>, allocateId: () => number, page: string,
+): ToolTab {
+  const existing = openTabs.get("manual");
+  const tab: ToolTab = existing ?? {
+    id: allocateId(), kind: "tool", tool: "manual", title: "", titleKey: "menu.help.manual",
+    exited: false, draft: createToolDraft(),
+  };
+  const next = { ...tab, manualRequest: { key: (tab.manualRequest?.key ?? 0) + 1, page } };
+  openTabs.set("manual", next);
+  return next;
 }
 
 export function getOrOpenToolTab(
-  openTabs: Map<ToolName, ToolTab>,
+  openTabs: Map<TabToolName, ToolTab>,
   tool: ToolName,
   allocateId: () => number,
   source: CertSource | null,
@@ -40,7 +60,7 @@ export function getOrOpenToolTab(
   return next;
 }
 
-export function forgetToolTab(openTabs: Map<ToolName, ToolTab>, id: number) {
+export function forgetToolTab(openTabs: Map<TabToolName, ToolTab>, id: number) {
   for (const [tool, tab] of openTabs) {
     if (tab.id === id) { openTabs.delete(tool); return; }
   }
