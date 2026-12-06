@@ -90,7 +90,11 @@ Importieren: **Sitzungen > Import aus Werkterm-Datei…**, **Import aus MobaXter
 Hinweise:
 
 - Verschlüsselte Passwörter aus MobaXterm und WindTerm werden nicht wiederhergestellt. Betroffene Sitzungen fragen beim Verbinden nach dem Passwort.
-- Ab 1.8.0: Verweisen importierte Sitzungen auf Schlüsseldateien, zeigt der Dialog unter **Schlüsseldateien**, ob die Datei **Vorhanden** ist oder **Fehlt**. Eine **Ersatzdatei** lässt sich je Pfad für alle Sitzungen oder je Sitzung unter **Ändern…** wählen.
+- Ab 1.8.0 (MobaXterm, WindTerm): Verweisen die Sitzungen auf Schlüsseldateien, listet der Dialog unter **Schlüsseldateien** jede Datei und zeigt, ob sie auf diesem Computer **Vorhanden** ist oder **Fehlt**; fehlende sind hervorgehoben.
+  - Eine **Ersatzdatei** für alle Sitzungen mit demselben Pfad trägt man in der Liste ein oder wählt sie mit **Durchsuchen…**. **Zurücksetzen** entfernt den Ersatz.
+  - Für eine einzelne Sitzung in der Tabelle **Ändern…** wählen. Die Wahl je Sitzung geht der Wahl je Pfad vor.
+  - Sitzungen ohne Änderung behalten den ursprünglichen Pfad.
+  - Netzwerk- und Geräte-Pfade (z. B. `\\server\share`) prüft Werkterm nicht, damit eine Importdatei keine Verbindung zu anderen Rechnern auslöst.
 - WindTerm **OneKey**-Zugangsdaten werden nicht übernommen. Benutzer und Anmeldung ordnet man im Dialog unter **OneKey-Zuordnung** zu.
 - Zeigt `profiles.config` auf einen Windows-Pfad, die Datei `user.sessions` aus dem WindTerm-Profil kopieren und direkt auswählen.
 - Terminalfarben aus MobaXterm: **Einstellungen > Terminal > Farben aus MobaXterm importieren…** (siehe [Einstellungen](settings.md)).

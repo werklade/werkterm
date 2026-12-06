@@ -16,6 +16,8 @@ Tabs, split views, MultiExec, pasting, logging and the monitoring bar. This page
 
 The Home tab offers **Start local terminal**, **Restore previous sessions**, the search **Search sessions or servers…** and the list **Recently used**.
 
+Below **Restore previous sessions**, a line names the tabs the button reopens, for example "Opens 4 tabs: web1, db-backup, PowerShell +1". The button tooltip lists all tabs. The restore skips deleted saved sessions, WSL tabs without WSL and invalid quick-connect targets, and the line does not list them. If nothing is left, the button is disabled.
+
 ## Quick connect
 
 **Terminal > Quick connect…** accepts `[-o Option=Value …] [user@]host[:port]`. IPv6 addresses go in square brackets. Example: `deploy@server.example.com:2222`. Werkterm then asks **Save connection?**.
