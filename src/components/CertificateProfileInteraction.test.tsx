@@ -1,7 +1,8 @@
 import { Children, isValidElement, type ReactElement, type ReactNode } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultOverviewView } from "../lib/certProject";
-import { archiveStoreFolder, listStore, listStoreArchive, restoreStoreFolder, storeRemoveInfo, type StoreEntry, type SubjectOrg } from "../lib/certs";
+import { archiveStoreFolder, listStore, listStoreArchive, restoreStoreFolder, STORE_CHANGED_EVENT, storeRemoveInfo, type StoreEntry, type SubjectOrg } from "../lib/certs";
 import { CertificateRemoveDialog } from "./CertificateRemoveDialog";
 import { MoveDialog } from "./CertificateProjects";
 import { defaultSettings, type CertOrgProfile } from "../lib/settings";
@@ -12,7 +13,7 @@ import { CertificateTool } from "./CertificateTool";
 
 // No DOM: the real components run as plain functions with a minimal hook host (as in NpmWriteFlow.test.tsx),
 // and the real JSX handlers are called through the props of the elements they return.
-const hooks = vi.hoisted(() => ({ slots: [] as unknown[], index: 0 }));
+const hooks = vi.hoisted(() => ({ slots: [] as unknown[], index: 0, effects: undefined as Array<() => void | (() => void)> | undefined }));
 vi.mock("react", async importOriginal => ({
   ...await importOriginal<typeof import("react")>(),
   useState: (initial: unknown) => {
@@ -27,7 +28,7 @@ vi.mock("react", async importOriginal => ({
     const index = hooks.index++;
     return hooks.slots[index] ??= { current: initial };
   },
-  useEffect: () => undefined,
+  useEffect: (effect: () => void | (() => void)) => { hooks.effects?.push(effect); },
   useContext: () => null,
   useLayoutEffect: () => undefined,
   useMemo: (compute: () => unknown) => compute(),
@@ -37,6 +38,7 @@ vi.mock("react", async importOriginal => ({
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), Channel: class {} }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ label: "main" }) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
 vi.mock("@tauri-apps/api/path", () => ({ join: vi.fn() }));
@@ -50,7 +52,10 @@ beforeEach(() => {
   // Handlers move the focus with document.getElementById(...)?.focus().
   vi.stubGlobal("document", { getElementById: () => null });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  hooks.effects = undefined;
+  vi.unstubAllGlobals();
+});
 
 type El = ReactElement<Record<string, unknown>>;
 function findAll(tree: ReactNode, predicate: (element: El) => boolean): El[] {
@@ -467,6 +472,51 @@ describe("overview: assignment key of an entry card", () => {
   });
   it("gives a main-store entry no read-only flag", () => {
     expect(card({}).field.readOnly).toBeUndefined();
+  });
+});
+
+describe("overview: store reloads", () => {
+  it("reloads silently on store changes, shows manual loading, and ignores events while inactive", async () => {
+    const list = vi.mocked(listStore);
+    list.mockReset().mockResolvedValue({ entries: [], projects: [], truncated: false });
+    const subscription = vi.mocked(listen);
+    subscription.mockReset().mockResolvedValue(noop);
+    const view = (active: boolean) => render(() => CertificateOverview({
+      folder: "/certs", active, view: defaultOverviewView, npmConnections: [], serverConnections: [], onServerChange: noop,
+      sessions: [], npmPromptChannel: vi.fn(), onChooseFolder: noop, onView: noop, onViewChange: noop, onCopy: async () => true,
+      onNpmChange: noop, profiles: [], onProfilesChange: noop, assignments: {}, onAssign: noop, onAssignmentMove: noop, onAssignmentsDrop: noop,
+    }));
+    const loading = (tree: ReactNode) => find(tree, element => element.props.role === "status" && element.props.children === "Lädt…");
+    const effects: NonNullable<typeof hooks.effects> = [];
+    hooks.effects = effects;
+    view(true);
+    hooks.effects = undefined;
+    const cleanups = effects.map(effect => effect());
+    try {
+      expect(loading(view(true))).toBeDefined();
+      await vi.waitFor(() => expect(loading(view(true))).toBeUndefined());
+      expect(list).toHaveBeenCalledTimes(1);
+
+      const listener = subscription.mock.calls.find(([event]) => event === STORE_CHANGED_EVENT)?.[1];
+      expect(listener).toBeDefined();
+      const emitChange = () => listener!({ event: STORE_CHANGED_EVENT, id: 1, payload: undefined });
+      emitChange();
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(loading(view(true))).toBeUndefined();
+      expect(button(view(true), "Aktualisieren")?.props.disabled).toBe(false);
+
+      call(button(view(true), "Aktualisieren"), "onClick");
+      expect(list).toHaveBeenCalledTimes(3);
+      expect(loading(view(true))).toBeDefined();
+      expect(button(view(true), "Aktualisieren")?.props.disabled).toBe(true);
+      await vi.waitFor(() => expect(loading(view(true))).toBeUndefined());
+
+      view(false);
+      emitChange();
+      expect(list).toHaveBeenCalledTimes(3);
+    } finally {
+      cleanups.forEach(cleanup => cleanup?.());
+    }
   });
 });
 
