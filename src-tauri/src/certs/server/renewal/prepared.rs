@@ -42,8 +42,11 @@ pub(in crate::certs::server) struct PreparedLookup {
 /// Orders periods by end, then start month.
 type Range = (SchemeMonth, SchemeMonth);
 
+/// A prepared period is any other period that does not start before the current one. A new
+/// period may end earlier than the current one (shorter maximum validity), so the end month alone
+/// cannot decide.
 fn newer(candidate: Range, current: Range) -> bool {
-    (candidate.1, candidate.0) > (current.1, current.0)
+    candidate != current && candidate.0 >= current.0
 }
 
 fn child(parent: &str, name: &str) -> Option<String> {
@@ -332,6 +335,21 @@ mod tests {
             .iter()
             .map(|name| ((*name).to_owned(), FileKind::File))
             .collect()
+    }
+
+    fn range(name: &str) -> Range {
+        let period = parse_period(name).unwrap();
+        (period.from, period.to)
+    }
+
+    #[test]
+    fn a_shorter_period_starting_with_the_current_one_counts_as_prepared() {
+        let current = range("2026.12-2027.12");
+        assert!(newer(range("2026.12-2027.06"), current));
+        assert!(newer(range("2027.01-2027.06"), current));
+        assert!(!newer(range("2026.12-2027.12"), current));
+        assert!(!newer(range("2025.12-2026.12"), current));
+        assert!(!newer(range("2026.11-2027.12"), current));
     }
 
     #[test]
