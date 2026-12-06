@@ -158,6 +158,8 @@ pub fn run() {
             server::server_certs_renewal_prepare,
             server::server_certs_install_plan,
             server::server_certs_install,
+            server::server_certs_reload,
+            server::server_certs_verify_served,
             server::server_certs_detect_store,
             server::server_certs_cancel_detect,
             server::server_certs_disconnect,

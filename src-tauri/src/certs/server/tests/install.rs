@@ -663,3 +663,27 @@ async fn retargets_the_matching_alias_below_a_system_link() {
         json!([{"link": link, "currentTarget": format!("{HOST}-{OLD}"), "newTarget": format!("{HOST}-{NEW}")}])
     );
 }
+
+#[tokio::test]
+async fn plans_check_targets_for_concrete_names_on_each_tls_port() {
+    let mut f = fixture(false);
+    f.remote.dump =
+        format!("VirtualHost configuration:\n*:8443 {HOST} ({CONF}:2)\n*:443 {HOST} ({CONF}:2)\n");
+    let (config, _) = &f.remote.files[CONF];
+    let config = String::from_utf8(config.clone()).unwrap().replace(
+        "ServerName ",
+        "SSLEngine on\r\nServerAlias shop.example.test SHOP.EXAMPLE.TEST *.example.test a?.example.test\r\nServerName ",
+    );
+    f.remote.file(CONF, config, false);
+
+    let plan = serde_json::to_value(f.plan(f.options(false)).await.unwrap()).unwrap();
+    assert_eq!(
+        plan["checkTargets"],
+        json!([
+            {"serverName": HOST, "port": 8443},
+            {"serverName": "shop.example.test", "port": 8443},
+            {"serverName": HOST, "port": 443},
+            {"serverName": "shop.example.test", "port": 443}
+        ])
+    );
+}

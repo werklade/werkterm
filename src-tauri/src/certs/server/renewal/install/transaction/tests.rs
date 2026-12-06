@@ -13,6 +13,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scenario {
     Success,
+    MarkerCleanupFailure,
     ConfigtestFailure,
     KeyMismatch,
     RollbackTimeout,
@@ -42,7 +43,7 @@ async fn exercise(scenario: Scenario) {
     let chain = format!("{folder}/new chain.pem");
     let before = "  SSLCertificateFile \"live cert\" # comment\r\n\r\n";
     let after = "  SSLCertificateFile \"new path\" # comment\r\n\r\n";
-    let old_target = "old period/old cert.pem";
+    let old_target = "old period/site's cert.pem";
     let new_target = "new period/new cert.pem";
     let backup_dir = "/var/backups/werkterm/20261206-120000";
     let key_path = format!("{work}/new key.pem");
@@ -85,6 +86,7 @@ async fn exercise(scenario: Scenario) {
     };
     let mut prepared = PreparedPlan {
         plan: InstallPlan {
+            check_targets: Vec::new(),
             certificate: entry(&crt, 0o644),
             chain: Some(entry(&chain, 0o640)),
             create_folders: vec![entry(&folder, 0o750)],
@@ -144,6 +146,15 @@ async fn exercise(scenario: Scenario) {
     let apply_paths = (file.clone(), link.clone(), crt.clone(), chain.clone());
     let script_backups = fake_backups.clone();
     let script_parent = quote(base);
+    let fake_bin = format!("{base}/configtest-bin");
+    fs::create_dir(&fake_bin).unwrap();
+    let ctl = format!("{fake_bin}/apache2ctl");
+    fs::write(&ctl, "#!/bin/sh\nprintf '%s\\n' 'Syntax OK' >&2\n").unwrap();
+    fs::set_permissions(ctl, fs::Permissions::from_mode(0o700)).unwrap();
+    let marker = child_path(
+        &backup_dir.replace("/var/backups", &fake_backups),
+        INSTALLING,
+    );
     let mut remote = FakeRemote::default();
     let mut configtests = 0;
     let mut key_checked = false;
@@ -209,15 +220,20 @@ async fn exercise(scenario: Scenario) {
                 scenario,
                 Scenario::ConfigtestFailure | Scenario::RollbackTimeout
             );
-            return Ok(ExecOutput {
-                stderr: if configtest_ok {
-                    b"Syntax OK".to_vec()
-                } else {
-                    b"Bad configuration".to_vec()
-                },
-                exit: Some(u32::from(!configtest_ok)),
-                ..ExecOutput::default()
-            });
+            if scenario != Scenario::MarkerCleanupFailure {
+                return Ok(ExecOutput {
+                    stderr: if configtest_ok {
+                        b"Syntax OK".to_vec()
+                    } else {
+                        b"Bad configuration".to_vec()
+                    },
+                    exit: Some(u32::from(!configtest_ok)),
+                    ..ExecOutput::default()
+                });
+            }
+            // A directory at the marker path makes rm -f fail even as root.
+            fs::remove_file(&marker).unwrap();
+            fs::create_dir(&marker).unwrap();
         }
         // Run the production shell templates inside the fixture. The fake replaces the
         // privilege check, ownership of the backup root, and the system backup prefix.
@@ -238,6 +254,12 @@ async fn exercise(scenario: Scenario) {
                 .replace("chown -- 0:0 ", &format!("chown -- {uid}:{gid} "))
         };
         let mut script = adapt(script);
+        if scenario == Scenario::MarkerCleanupFailure && script.contains("configtest") {
+            script = script.replace(
+                "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+                &format!("PATH={fake_bin}:/usr/sbin:/usr/bin:/sbin:/bin"),
+            );
+        }
         if scenario == Scenario::MkdirRace && create_folder {
             // The first mkdir represents a competing creator after the existence check.
             script = script.replace(
@@ -331,12 +353,21 @@ async fn exercise(scenario: Scenario) {
         undo: Vec::new(),
         backup_dir: backup_dir.into(),
     };
+    assert_eq!(
+        revert_commands(&prepared.plan).last().unwrap(),
+        &format!("sudo sh {}", quote(&child_path(backup_dir, "revert.sh")))
+    );
     transaction.backup(&prepared, backup_dir).await.unwrap();
     let configtest = transaction.apply(&prepared).await;
-    if scenario == Scenario::Success {
+    if matches!(scenario, Scenario::Success | Scenario::MarkerCleanupFailure) {
         let result = configtest.unwrap();
         assert!(result.syntax_ok);
         assert_eq!(result.output, "Syntax OK");
+        assert_eq!(
+            result.warning.as_deref(),
+            (scenario == Scenario::MarkerCleanupFailure)
+                .then_some("Could not remove the .installing marker")
+        );
         assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o640);
         assert_eq!(fs::metadata(&chain).unwrap().mode() & 0o777, 0o640);
     } else {
@@ -398,6 +429,109 @@ async fn exercise(scenario: Scenario) {
         fs::read_to_string(format!("{backup}{link}")).unwrap(),
         old_target
     );
+    let revert_path = child_path(&backup, "revert.sh");
+    let metadata = fs::metadata(&revert_path).unwrap();
+    assert_eq!(metadata.mode() & 0o777, 0o700);
+    assert_eq!(metadata.uid(), uid);
+    if matches!(scenario, Scenario::Success | Scenario::MarkerCleanupFailure) {
+        let installing = child_path(&backup, INSTALLING);
+        let installed = child_path(&backup, INSTALLED);
+        if scenario == Scenario::Success {
+            // This scenario mocks the final configtest and marker cleanup.
+            fs::remove_file(&installing).unwrap();
+        } else {
+            assert!(fs::metadata(&installing).unwrap().is_dir());
+            let metadata = fs::metadata(&installed).unwrap();
+            assert!(metadata.is_file());
+            assert_eq!(metadata.mode() & 0o777, 0o600);
+            assert_eq!((metadata.uid(), metadata.gid()), (uid, gid));
+        }
+        let bin = format!("{base}/bin");
+        fs::create_dir(&bin).unwrap();
+        for (name, body) in [
+            (
+                "apache2ctl",
+                r#"[ "$1" = configtest ] && [ "$(umask)" = 0022 ]"#,
+            ),
+            ("sleep", "exit 0"),
+            (
+                "systemctl",
+                r#"case "$1" in is-active|reload) exit 0;; show) printf '42\n';; *) exit 99;; esac"#,
+            ),
+        ] {
+            let path = format!("{bin}/{name}");
+            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let systemd = format!("{base}/systemd");
+        fs::create_dir(&systemd).unwrap();
+        let sandboxed = fs::read_to_string(revert_path)
+            .unwrap()
+            .replace(
+                "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+                &format!("PATH={bin}:/usr/sbin:/usr/bin:/sbin:/bin"),
+            )
+            .replace("/run/systemd/system", &systemd);
+        let script = format!("{base}/revert.sh");
+        fs::write(&script, sandboxed).unwrap();
+        let run = |force: &str| {
+            Command::new("sh")
+                .arg(&script)
+                .env("FORCE", force)
+                .output()
+                .unwrap()
+        };
+        if scenario == Scenario::MarkerCleanupFailure {
+            let assert_blocked = || {
+                let result = run("1");
+                assert!(!result.status.success());
+                assert!(
+                    String::from_utf8_lossy(&result.stderr)
+                        .contains("Backup is from an unfinished or rolled-back install")
+                );
+            };
+            let saved = format!("{installed}.saved");
+            fs::rename(&installed, &saved).unwrap();
+            assert_blocked();
+            fs::rename(&saved, &installed).unwrap();
+            let rollback = child_path(&backup, ".rollback");
+            fs::write(&rollback, "").unwrap();
+            assert_blocked();
+            fs::remove_file(rollback).unwrap();
+        }
+        fs::write(&file, "edited after install").unwrap();
+        let refused = run("");
+        assert!(!refused.status.success());
+        assert!(
+            String::from_utf8_lossy(&refused.stderr)
+                .contains(&format!("{file} changed since install"))
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "edited after install");
+        assert_eq!(fs::read_link(&link).unwrap().to_str(), Some(new_target));
+
+        fs::remove_file(&file).unwrap();
+        symlink(&crt, &file).unwrap();
+        assert!(!run("1").status.success());
+        assert!(fs::symlink_metadata(&file).unwrap().is_symlink());
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, after).unwrap();
+        let first = run("");
+        assert!(first.status.success(), "{first:?}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+        assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o640);
+        assert_eq!(fs::read_link(&link).unwrap().to_str(), Some(old_target));
+        let config_inode = fs::metadata(&file).unwrap().ino();
+        let link_inode = fs::symlink_metadata(&link).unwrap().ino();
+        let second = run("");
+        assert!(second.status.success(), "{second:?}");
+        assert_eq!(fs::metadata(&file).unwrap().ino(), config_inode);
+        assert_eq!(fs::symlink_metadata(&link).unwrap().ino(), link_inode);
+
+        fs::write(&file, "edited again").unwrap();
+        let forced = run("1");
+        assert!(forced.status.success(), "{forced:?}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    }
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(child_path(&backup, "manifest.json")).unwrap()).unwrap();
     let files = if uncertain {
@@ -460,4 +594,9 @@ async fn uncertain_folder_creation_removes_the_matching_inode() {
 #[tokio::test]
 async fn late_backup_guard_failure_keeps_the_partial_backup_and_aborts() {
     exercise(Scenario::BackupFailure).await;
+}
+
+#[tokio::test]
+async fn marker_cleanup_failure_preserves_successful_install() {
+    exercise(Scenario::MarkerCleanupFailure).await;
 }

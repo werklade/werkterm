@@ -33,6 +33,8 @@ use x509_parser::{
 
 mod transaction;
 
+pub(in crate::certs::server) mod reload;
+
 const CHANGED: &str = "SERVER_CERTS_INSTALL_CHANGED";
 const CONFIG_UNREADABLE: &str = "SERVER_CERTS_INSTALL_CONFIG_UNREADABLE";
 const UNRESOLVED: &str = "SERVER_CERTS_INSTALL_UNRESOLVED";
@@ -124,6 +126,13 @@ struct Checks {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct CheckTarget {
+    server_name: String,
+    port: u16,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InstallPlan {
     certificate: Entry,
     chain: Option<Entry>,
@@ -132,6 +141,8 @@ pub struct InstallPlan {
     symlink_changes: Vec<SymlinkChange>,
     backup_dir: String,
     checks: Checks,
+    #[serde(default)]
+    check_targets: Vec<CheckTarget>,
     warnings: Vec<String>,
     // Bind the confirmation to both the supplied material and the Apache inventory.
     sha256: String,
@@ -147,6 +158,7 @@ pub struct InstallResult {
     changed_links: Vec<String>,
     configtest: Configtest,
     key_check: KeyCheck,
+    revert_commands: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -160,6 +172,8 @@ struct KeyCheck {
 struct Configtest {
     syntax_ok: bool,
     output: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
 }
 
 fn path_ok(path: &str) -> Result<(), String> {
@@ -178,7 +192,7 @@ fn hex(bytes: &[u8]) -> String {
     result
 }
 
-fn public_pem(input: &str, single: bool) -> Result<String, String> {
+pub(in crate::certs::server) fn public_pem(input: &str, single: bool) -> Result<String, String> {
     let invalid = || error(INVALID_CERT);
     if input.len() > MAX_BYTES {
         return Err(read_error(ReadError::TooLarge));
@@ -534,6 +548,7 @@ struct Apache {
     client_ca_kept: bool,
     old_period_still_referenced: bool,
     affected: bool,
+    check_targets: Vec<CheckTarget>,
 }
 
 impl Apache {
@@ -891,18 +906,19 @@ impl<R: RemoteWrite> Planner<'_, R> {
                 .await?;
             references
                 .entry((file, reference.line))
-                .and_modify(|existing: &mut super::super::parse::VhostRef| {
-                    if reference.port == 443 {
-                        existing.port = 443;
-                    }
-                })
-                .or_insert(reference);
+                .or_insert_with(Vec::new)
+                .push(reference);
         }
         if let Some(expect) = expect {
             verify_expected(&apache.sources, &expect.config_changes)?;
         }
         let mut unresolved_elsewhere = false;
-        for ((file, line), reference) in references {
+        let mut check_targets = HashSet::new();
+        for ((file, line), references) in references {
+            let reference = references
+                .iter()
+                .find(|reference| reference.port == 443)
+                .unwrap_or(&references[0]);
             tokio::task::yield_now().await;
             let content = &apache.sources[&file].content;
             let mut arguments = Vec::new();
@@ -976,6 +992,31 @@ impl<R: RemoteWrite> Planner<'_, R> {
             let mut selected_lines = HashMap::new();
             if affected {
                 apache.affected = true;
+                for reference in references.iter().filter(|r| r.port == 443 || engine_on) {
+                    for server_name in std::iter::once(name)
+                        .chain(std::iter::once(reference.server_name.as_str()))
+                        .chain(
+                            tls.aliases
+                                .iter()
+                                .chain(&reference.aliases)
+                                .map(String::as_str),
+                        )
+                    {
+                        let port = reference.port;
+                        if crate::certs::fetch::validate("localhost", port, Some(server_name))
+                            .is_ok()
+                            && check_targets.insert((
+                                port,
+                                server_name.trim_end_matches('.').to_ascii_lowercase(),
+                            ))
+                        {
+                            apache.check_targets.push(CheckTarget {
+                                server_name: server_name.to_owned(),
+                                port,
+                            });
+                        }
+                    }
+                }
                 if certs.len() != keys.len() {
                     return Err(error(UNRESOLVED));
                 }
@@ -1165,7 +1206,7 @@ impl<R: RemoteWrite> Planner<'_, R> {
             bundle: options.bundle,
             chain: None,
         };
-        let apache = self.apache(&mut destinations, expect).await?;
+        let mut apache = self.apache(&mut destinations, expect).await?;
         let chain_entry = destinations.chain;
         if chain_entry.is_some() && chain.is_empty() {
             return Err(error("SERVER_CERTS_INSTALL_CHAIN_REQUIRED"));
@@ -1281,6 +1322,7 @@ impl<R: RemoteWrite> Planner<'_, R> {
             symlink_changes: apache.links.values().cloned().collect(),
             backup_dir: backup_dir(now)?,
             checks,
+            check_targets: std::mem::take(&mut apache.check_targets),
             warnings,
             sha256,
         };
@@ -1316,13 +1358,22 @@ fn verify_expected(
     Ok(())
 }
 
+fn parse_backup_dir(path: &str) -> Option<String> {
+    let timestamp = path.strip_prefix(BACKUP_ROOT)?.strip_prefix('/')?;
+    let time = time::PrimitiveDateTime::parse(timestamp, &backup_timestamp_format()).ok()?;
+    let canonical = backup_dir(time.assume_utc()).ok()?;
+    (path == canonical).then_some(canonical)
+}
+
+fn backup_timestamp_format() -> Vec<time::format_description::BorrowedFormatItem<'static>> {
+    time::format_description::parse_borrowed::<2>("[year][month][day]-[hour][minute][second]")
+        .expect("static timestamp format")
+}
+
 fn backup_dir(now: OffsetDateTime) -> Result<String, String> {
-    let format =
-        time::format_description::parse_borrowed::<2>("[year][month][day]-[hour][minute][second]")
-            .expect("static timestamp format");
     let timestamp = now
         .to_offset(time::UtcOffset::UTC)
-        .format(&format)
+        .format(&backup_timestamp_format())
         .map_err(|_| error(TIMEOUT))?;
     Ok(child_path(BACKUP_ROOT, &timestamp))
 }

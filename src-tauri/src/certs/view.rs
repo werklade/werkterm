@@ -58,7 +58,7 @@ pub struct CertInfo {
     pub(super) issuer_der: Vec<u8>,
     #[serde(skip)]
     pub(super) spki: Vec<u8>,
-    serial: String,
+    pub(crate) serial: String,
     version: u32,
     pub(crate) not_before: i64,
     pub(crate) not_after: i64,

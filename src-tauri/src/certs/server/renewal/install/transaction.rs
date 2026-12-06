@@ -4,7 +4,9 @@ use tokio::time::Instant;
 
 const BACKUP_SCRIPT: &str = "sh -s";
 const UNDO_SCRIPT: &str = "# rollback";
-const CONFIGTEST: &str = r#"umask 022
+pub(super) const INSTALLING: &str = ".installing";
+pub(super) const INSTALLED: &str = ".installed";
+pub(super) const CONFIGTEST: &str = r#"umask 022
 for c in apache2ctl apachectl; do
     if command -v "$c" >/dev/null 2>&1; then exec "$c" configtest >&2; fi
 done
@@ -103,39 +105,7 @@ impl<R: RemoteWrite> Transaction<'_, '_, R> {
                 self.login_uid,
             ))
         };
-        // Keep a server-side deadline even if the SSH session disappears. The fallback
-        // puts the script and its descendants in their own session for group termination.
-        let command = format!(
-            r#"
-PATH=/usr/sbin:/usr/bin:/sbin:/bin
-export PATH
-if command -v timeout >/dev/null 2>&1; then
-    timeout -k 2 {seconds} sh -c {script}
-    status=$?
-    [ "$status" -ne 124 ] && [ "$status" -lt 128 ] || exit 75
-    exit "$status"
-fi
-command -v setsid >/dev/null 2>&1 || exit 78
-exec 8<&0
-setsid sh -c {script} <&8 &
-worker=$!
-(sleep {seconds} & timer=$!; trap 'kill "$timer" 2>/dev/null; exit' TERM; wait "$timer"
- trap '' TERM
- if kill -TERM "-$worker" 2>/dev/null; then
-     sleep 2
-     kill -KILL "-$worker" 2>/dev/null || :
- fi
- exit 75) </dev/null >/dev/null 2>&1 &
-watchdog=$!
-wait "$worker"
-status=$?
-kill "$watchdog" 2>/dev/null || :
-wait "$watchdog" 2>/dev/null
-watchdog_status=$?
-[ "$watchdog_status" -ne 75 ] && [ "$status" -lt 128 ] || exit 75
-exit "$status"
-"#
-        );
+        let command = deadline_command(seconds, &script);
         exec(
             self.remote,
             Some(self.password),
@@ -188,6 +158,7 @@ exit "$status"
         // after any write requires a fresh timestamp so existing backups are never overwritten.
         let root = quote(BACKUP_ROOT);
         let backup = quote(dir);
+        let installing = quote(&child_path(dir, INSTALLING));
         let mut action = format!(
             r#"login_uid={login_uid}
 {HEADER}
@@ -212,6 +183,7 @@ mkdir -m 700 -- {backup}
 chown -- 0:0 {backup}
 chmod -- 00700 {backup}
 [ "$(stat -c %u:%g:%a -- {backup})" = 0:0:700 ] || exit 78
+: > {installing}
 "#,
             login_uid = self.login_uid
         );
@@ -265,7 +237,14 @@ chmod -- 00700 {backup}
         });
         let file = quote(&child_path(dir, "manifest.json"));
         let json = quote(&serde_json::to_string_pretty(&manifest).expect("serializable manifest"));
-        writeln!(action, "set -C\nprintf '%s\\n' {json} > {file}").expect("String write");
+        let revert = quote(&child_path(dir, "revert.sh"));
+        let script = quote(revert_script(prepared, dir).trim_end());
+        writeln!(
+            action,
+            "set -C\nprintf '%s\\n' {script} > {revert}\nchown -- 0:0 {revert}\nchmod -- 0700 {revert}"
+        )
+        .expect("String write");
+        writeln!(action, "printf '%s\\n' {json} > {file}").expect("String write");
         // A failed guard can leave a partial backup. Keep it for inspection and
         // abort before entering the live mutation phase.
         match self
@@ -365,10 +344,7 @@ ln -T -- "$tmp" {path} || {{
         let config = quote(file);
         let dir = quote(parent(file));
         let backup = quote(&format!("{backup_dir}{file}"));
-        let new = apply_edits(
-            &source.content,
-            &source.edits.values().cloned().collect::<Vec<_>>(),
-        );
+        let new = edited_config(source);
         let before = quote(&source.sha256);
         let after = quote(&digest(&new));
         let action = format!(
@@ -471,9 +447,24 @@ mv -fT -- "$tmp/link" {path}
         let script = if rollback {
             format!("{UNDO_SCRIPT}\n{CONFIGTEST}")
         } else {
-            CONFIGTEST.to_owned()
+            let backup = quote(&self.backup_dir);
+            let installed = quote(&child_path(&self.backup_dir, INSTALLED));
+            let installing = quote(&child_path(&self.backup_dir, INSTALLING));
+            format!(
+                "sh -c {}\n(set -C; : > {installed})\nchown -- 0:0 {installed}\nsync -- {installed} {backup} 2>/dev/null || sync\nif ! rm -f -- {installing} 2>/dev/null; then printf '%s\\n' 'Could not remove the .installing marker'; fi",
+                quote(CONFIGTEST)
+            )
         };
-        let output = self.run(&script, &[], deadline).await?;
+        let mut output = self.run(&script, &[], deadline).await?;
+        // Configtest writes to stderr. On successful install, stdout carries
+        // only the marker cleanup warning.
+        let warning =
+            (!rollback && output.exit == Some(0) && !output.stdout.is_empty()).then(|| {
+                command_output(&ExecOutput {
+                    stdout: std::mem::take(&mut output.stdout),
+                    ..ExecOutput::default()
+                })
+            });
         let detail = command_output(&output);
         if output.exit != Some(0) {
             return Err(ui_err(CONFIGTEST_FAILED).detail(detail).into());
@@ -481,6 +472,7 @@ mv -fT -- "$tmp/link" {path}
         Ok(Configtest {
             syntax_ok: true,
             output: detail,
+            warning,
         })
     }
 
@@ -560,6 +552,156 @@ key_hash=$(printf '%s\n' "$key_pub" | sha256sum)
     }
 }
 
+pub(super) fn deadline_command(seconds: u64, script: &str) -> String {
+    // Keep a server-side deadline even if the SSH session disappears. The fallback
+    // puts the script and its descendants in their own session for group termination.
+    format!(
+        r#"
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+if command -v timeout >/dev/null 2>&1; then
+    timeout -k 2 {seconds} sh -c {script}
+    status=$?
+    [ "$status" -ne 124 ] && [ "$status" -lt 128 ] || exit 75
+    exit "$status"
+fi
+command -v setsid >/dev/null 2>&1 || exit 78
+exec 8<&0
+setsid sh -c {script} <&8 &
+worker=$!
+(sleep {seconds} & timer=$!; trap 'kill "$timer" 2>/dev/null; exit' TERM; wait "$timer"
+ trap '' TERM
+ if kill -TERM "-$worker" 2>/dev/null; then
+     sleep 2
+     kill -KILL "-$worker" 2>/dev/null || :
+ fi
+ exit 75) </dev/null >/dev/null 2>&1 &
+watchdog=$!
+wait "$worker"
+status=$?
+kill "$watchdog" 2>/dev/null || :
+wait "$watchdog" 2>/dev/null
+watchdog_status=$?
+[ "$watchdog_status" -ne 75 ] && [ "$status" -lt 128 ] || exit 75
+exit "$status"
+"#
+    )
+}
+
+fn revert_commands(plan: &InstallPlan) -> Vec<String> {
+    vec![
+        "# Check installed config checksums and link targets, then restore the backups.".to_owned(),
+        "# Run Apache configtest and reload the running server via systemd or SIGUSR1.".to_owned(),
+        "# New certificate files can be removed later.".to_owned(),
+        format!(
+            "sudo sh {}",
+            quote(&child_path(&plan.backup_dir, "revert.sh"))
+        ),
+    ]
+}
+
+fn revert_script(prepared: &PreparedPlan, dir: &str) -> String {
+    let backup_dir = quote(dir);
+    let mut script = format!(
+        r#"#!/bin/sh
+# To override changed-state checks, run with FORCE=1 (sudo env FORCE=1 sh ...).
+# Config symlinks are always refused. New certificate files are kept.
+login_uid={}
+{HEADER}
+safe_dir {backup_dir}
+exec 9< {backup_dir}
+flock -w 8 -E 75 9
+if [ -e {backup_dir}/.rollback ] ||
+    {{ [ -e {backup_dir}/{INSTALLING} ] && [ ! -e {backup_dir}/{INSTALLED} ]; }}; then
+    printf '%s\n' 'Backup is from an unfinished or rolled-back install' >&2
+    exit 1
+fi
+
+changed() {{
+    printf '%s changed since install\n' "$1" >&2
+    exit 1
+}}
+check_config() {{
+    safe_dir "${{1%/*}}"
+    safe_dir "${{2%/*}}"
+    [ ! -L "$1" ] && {{ [ ! -e "$1" ] || [ -f "$1" ]; }} || changed "$1"
+    guard_file "$2" "$3" || {{ printf '%s: invalid backup\n' "$2" >&2; exit 1; }}
+    guard_file "$1" "$3" || guard_file "$1" "$4" || [ "${{FORCE:-}}" = 1 ] || changed "$1"
+}}
+restore_config() {{
+    check_config "$@"
+    guard_file "$1" "$3" && return 0
+    tmp="$1.werkterm-revert"
+    (set -C; : > "$tmp") || exit 1
+    trap 'rm -f -- "$tmp" || :' EXIT
+    trap 'exit 1' HUP INT TERM
+    cp -pT --remove-destination -- "$2" "$tmp"
+    check_config "$@"
+    mv -fT -- "$tmp" "$1"
+    trap - EXIT HUP INT TERM
+}}
+check_link() {{
+    safe_dir "${{1%/*}}"
+    guard_link "$1" "$2" || guard_link "$1" "$3" || [ "${{FORCE:-}}" = 1 ] || changed "$1"
+}}
+restore_link() {{
+    check_link "$@"
+    guard_link "$1" "$2" && return 0
+    link_temp "${{1%/*}}"
+    ln -s -- "$2" "$tmp/link"
+    if [ -L "$1" ]; then
+        owner=$(stat -c %u:%g -- "$1")
+        chown -h -- "$owner" "$tmp/link"
+    fi
+    check_link "$@"
+    mv -fT -- "$tmp/link" "$1"
+    rmdir -- "$tmp"
+    trap - EXIT HUP INT TERM
+}}
+"#,
+        prepared.login_uid
+    );
+    let mut restore = String::new();
+    for change in &prepared.plan.config_changes {
+        let file = &change.file;
+        let source = &prepared.apache.sources[file];
+        let args = format!(
+            "{} {} {} {}",
+            quote(file),
+            quote(&format!("{dir}{file}")),
+            quote(&source.sha256),
+            quote(&digest(edited_config(source))),
+        );
+        writeln!(script, "check_config {args}").expect("String write");
+        writeln!(restore, "restore_config {args}").expect("String write");
+    }
+    for link in &prepared.plan.symlink_changes {
+        let args = format!(
+            "{} {} {}",
+            quote(&link.link),
+            quote(&link.current_target),
+            quote(&link.new_target)
+        );
+        writeln!(script, "check_link {args}").expect("String write");
+        writeln!(restore, "restore_link {args}").expect("String write");
+    }
+    script.push_str(&restore);
+    let reload = quote(&format!(
+        "sh -c {} || exit 81\n{}",
+        quote(CONFIGTEST),
+        super::reload::RELOAD_APACHE
+    ));
+    script.push_str(&deadline_command(PHASE.as_secs() - 5, &reload));
+    script
+}
+
+fn edited_config(source: &ConfigSource) -> String {
+    apply_edits(
+        &source.content,
+        &source.edits.values().cloned().collect::<Vec<_>>(),
+    )
+}
+
 fn step_error(output: &ExecOutput, path: &str) -> String {
     let code = match output.exit {
         Some(73) => CHANGED,
@@ -576,7 +718,7 @@ fn step_error(output: &ExecOutput, path: &str) -> String {
     }
 }
 
-fn command_output(output: &ExecOutput) -> String {
+pub(super) fn command_output(output: &ExecOutput) -> String {
     let output = [&output.stdout[..], &output.stderr[..]].concat();
     crate::certs::view::escape_ui(String::from_utf8_lossy(&output).trim())
         .chars()
@@ -591,20 +733,10 @@ pub(super) async fn install<'a>(
     mut prepared: PreparedPlan,
     expected_backup_dir: &str,
 ) -> Result<InstallResult, String> {
-    // Only the timestamp from the review is used. It cannot change the backup root.
-    let format =
-        time::format_description::parse_borrowed::<2>("[year][month][day]-[hour][minute][second]")
-            .expect("static timestamp format");
-    let timestamp = expected_backup_dir
-        .strip_prefix("/var/backups/werkterm/")
-        .ok_or_else(|| error(CHANGED))?;
-    let time = time::PrimitiveDateTime::parse(timestamp, &format).map_err(|_| error(CHANGED))?;
-    let dir = backup_dir(time.assume_utc())?;
-    if dir != expected_backup_dir {
-        return Err(error(CHANGED));
-    }
+    let dir = parse_backup_dir(expected_backup_dir).ok_or_else(|| error(CHANGED))?;
     prepared.plan.backup_dir = dir;
     let plan = &prepared.plan;
+    let revert_commands = revert_commands(plan);
     let steps =
         plan.create_folders.len() + plan.config_changes.len() + plan.symlink_changes.len() + 5;
     let mut transaction = Transaction {
@@ -637,6 +769,7 @@ pub(super) async fn install<'a>(
             .collect(),
         configtest,
         key_check: KeyCheck { ok: true },
+        revert_commands,
     })
 }
 

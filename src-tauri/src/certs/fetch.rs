@@ -36,22 +36,22 @@ pub struct FetchResult {
     port: u16,
     address: String,
     #[serde(flatten)]
-    peer: Peer,
+    pub(crate) peer: Peer,
 }
 
 #[derive(Debug, Serialize)]
-struct Peer {
+pub(crate) struct Peer {
     tls_version: Option<&'static str>,
     cipher_suite: Option<String>,
-    handshake_error: Option<String>,
-    certificates: Vec<CertInfo>,
-    host_match: HostMatch,
+    pub(crate) handshake_error: Option<String>,
+    pub(crate) certificates: Vec<CertInfo>,
+    pub(crate) host_match: HostMatch,
     chain_ordered: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum HostMatch {
+pub(crate) enum HostMatch {
     San,
     CommonNameOnly,
     None,
@@ -108,7 +108,7 @@ impl ServerCertVerifier for Recorder {
     }
 }
 
-fn validate<'a>(
+pub(crate) fn validate<'a>(
     host: &'a str,
     port: u16,
     server_name: Option<&str>,
@@ -384,6 +384,15 @@ pub async fn cert_fetch_chain(
     server_name: Option<String>,
 ) -> Result<FetchResult, String> {
     let (lookup_host, name) = validate(&host, port, server_name.as_deref())?;
+    fetch_chain(&host, lookup_host, port, name).await
+}
+
+pub(crate) async fn fetch_chain(
+    host: &str,
+    lookup_host: &str,
+    port: u16,
+    name: ServerName<'static>,
+) -> Result<FetchResult, String> {
     let deadline = Instant::now() + FETCH_DEADLINE;
     // Tokio runs DNS resolution on its blocking pool. The system resolver may
     // finish later, but fetching stops at the deadline.
@@ -395,6 +404,7 @@ pub async fn cert_fetch_chain(
     .map_err(|_| TIMEOUT)?
     .map_err(|_| RESOLVE)?
     .collect();
+    let host = host.to_owned();
     tauri::async_runtime::spawn_blocking(move || fetch(host, port, name, addresses, deadline))
         .await
         .map_err(|_| super::FAILED)?
