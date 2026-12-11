@@ -1,6 +1,12 @@
 import { currentLocale, t, tp } from "../i18n";
 export const decimal = (n: number, digits = 0) => n.toLocaleString(currentLocale(), { minimumFractionDigits: digits, maximumFractionDigits: digits });
-export function size(n: number) { const units = ["B", "kB", "MB", "GB", "TB"]; let i = 0; while (n >= 1000 && i < 4) { n /= 1000; i++; } return `${decimal(n, i ? 1 : 0)} ${units[i]}`; }
+/** Decimal size with at most three digits before the separator: a value that rounds up to 1000 moves to the next unit (#99). */
+export function size(n: number) {
+  const units = ["B", "kB", "MB", "GB", "TB"]; let i = 0;
+  const rounded = () => { const factor = i ? 10 : 1; return Math.round(n * factor) / factor; };
+  while (rounded() >= 1000 && i < 4) { n /= 1000; i++; }
+  return `${decimal(n, i ? 1 : 0)} ${units[i]}`;
+}
 export const rate = (n: number | null) => n === null ? "–" : `${size(n)}/s`;
 export function uptime(n: number, full = false) { const d = Math.floor(n / 86400), h = Math.floor(n / 3600) % 24, m = Math.floor(n / 60) % 60; return full ? t("monitor.uptimeFull", { days: tp("unit.day", d), hours: h, minutes: m, seconds: tp("monitor.seconds", n) }) : d ? tp("unit.day", d) : h ? `${h} h` : `${m} min`; }
 export function users(lines: string[]) {
