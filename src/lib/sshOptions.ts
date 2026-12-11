@@ -7,7 +7,7 @@ const keys = ["kexalgorithms", "hostkeyalgorithms", "pubkeyacceptedalgorithms", 
   "ciphers", "macs", "connecttimeout", "serveraliveinterval", "serveralivecountmax"];
 const listKeys = new Set(["kexalgorithms", "hostkeyalgorithms", "pubkeyacceptedalgorithms", "ciphers", "macs"]);
 const weak = new Set(["diffie-hellman-group1-sha1", "diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1",
-  "ssh-rsa", "aes128-cbc", "aes192-cbc", "aes256-cbc", "3des-cbc", "hmac-sha1", "hmac-sha1-etm@openssh.com"]);
+  "ssh-rsa", "ssh-dss", "aes128-cbc", "aes192-cbc", "aes256-cbc", "3des-cbc", "hmac-sha1", "hmac-sha1-etm@openssh.com"]);
 
 export type SshOptionProblem =
   | { kind: "tooLong" }

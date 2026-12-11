@@ -24,6 +24,8 @@ describe("SSH option text", () => {
     expect(legacySshAlgorithms("KexAlgorithms +diffie-hellman-group1-sha1,curve25519-sha256\nHostKeyAlgorithms ^ssh-rsa\nCiphers 3des-cbc,AES128-CBC\nMACs hmac-sha1"))
       .toEqual(["diffie-hellman-group1-sha1", "ssh-rsa", "3des-cbc", "aes128-cbc", "hmac-sha1"]);
     expect(legacySshAlgorithms("HostKeyAlgorithms -ssh-rsa\nCiphers +aes256-ctr")).toEqual([]);
+    // DSA for very old servers (#100): host keys and own user keys.
+    expect(legacySshAlgorithms("HostKeyAlgorithms +ssh-dss\nPubkeyAcceptedAlgorithms +ssh-dss")).toEqual(["ssh-dss"]);
   });
 });
 

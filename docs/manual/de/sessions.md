@@ -30,7 +30,7 @@ Unter **Erweitert**:
 | **Sprungserver** | Andere gespeicherte SSH-Sitzung als Zwischenstation, wie `ssh -J`; Ketten bis 5 Stationen |
 | **Intervall (Sekunden)** | Keepalive, 0 bis 3600; 0 schaltet ihn aus |
 | **Unbeantwortete Keepalives** | 1 bis 100 |
-| **Erweiterte SSH-Optionen** | Eine Option je Zeile als `Option=Wert`; unterstützt: `KexAlgorithms`, `HostKeyAlgorithms`, `PubkeyAcceptedAlgorithms`, `Ciphers`, `MACs`, `ConnectTimeout`, `ServerAliveInterval`, `ServerAliveCountMax` |
+| **Erweiterte SSH-Optionen** | Eine Option je Zeile als `Option=Wert`; unterstützt: `KexAlgorithms`, `HostKeyAlgorithms`, `PubkeyAcceptedAlgorithms`, `Ciphers`, `MACs`, `ConnectTimeout`, `ServerAliveInterval`, `ServerAliveCountMax`. Sehr alte Server, die nur DSA anbieten: `HostKeyAlgorithms=+ssh-dss`, für einen eigenen DSA-Schlüssel zusätzlich `PubkeyAcceptedAlgorithms=+ssh-dss`. Werkterm warnt dann vor schwachen Algorithmen |
 
 `ServerAliveInterval` und `ServerAliveCountMax` in den SSH-Optionen gehen den Keepalive-Feldern vor. Werkterm warnt, wenn die Optionen schwache Algorithmen aktivieren; das nur für alte Server nutzen. Die Optionen gelten nicht für den Sprungserver.
 

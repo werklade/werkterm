@@ -30,7 +30,7 @@ Under **Advanced**:
 | **Jump host** | Another saved SSH session as an intermediate hop, like `ssh -J`; chains of up to 5 hops |
 | **Interval (seconds)** | Keepalive, 0 to 3600; 0 turns it off |
 | **Unanswered keepalives** | 1 to 100 |
-| **Advanced SSH options** | One option per line as `Option=Value`; supported: `KexAlgorithms`, `HostKeyAlgorithms`, `PubkeyAcceptedAlgorithms`, `Ciphers`, `MACs`, `ConnectTimeout`, `ServerAliveInterval`, `ServerAliveCountMax` |
+| **Advanced SSH options** | One option per line as `Option=Value`; supported: `KexAlgorithms`, `HostKeyAlgorithms`, `PubkeyAcceptedAlgorithms`, `Ciphers`, `MACs`, `ConnectTimeout`, `ServerAliveInterval`, `ServerAliveCountMax`. Very old servers that only offer DSA: `HostKeyAlgorithms=+ssh-dss`, for an own DSA key also `PubkeyAcceptedAlgorithms=+ssh-dss`. Werkterm then warns about weak algorithms |
 
 `ServerAliveInterval` and `ServerAliveCountMax` in the SSH options take precedence over the keepalive fields. Werkterm warns when the options enable weak algorithms; use that only for old servers. The options do not apply to the jump host.
 

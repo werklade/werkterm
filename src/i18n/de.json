@@ -1346,7 +1346,7 @@
   "session.validate.port": "Port muss zwischen 1 und 65535 liegen",
   "session.validate.keyPath": "Schlüsselpfad darf nicht leer sein",
   "session.sshOptions": "Erweiterte SSH-Optionen",
-  "session.sshOptions.hint": "Eine Option pro Zeile wie bei ssh -o, z. B. KexAlgorithms=+diffie-hellman-group14-sha1. Unterstützt: KexAlgorithms, HostKeyAlgorithms, PubkeyAcceptedAlgorithms, Ciphers, MACs, ConnectTimeout, ServerAliveInterval, ServerAliveCountMax. Gruppenaustausch (diffie-hellman-group-exchange-*) nimmt Gruppen ab 2048 Bit, 1024-Bit-Gruppen werden nicht unterstützt. Gilt nur für diese Sitzung, nicht für ihren Sprungserver.",
+  "session.sshOptions.hint": "Eine Option pro Zeile wie bei ssh -o, z. B. KexAlgorithms=+diffie-hellman-group14-sha1. Unterstützt: KexAlgorithms, HostKeyAlgorithms, PubkeyAcceptedAlgorithms, Ciphers, MACs, ConnectTimeout, ServerAliveInterval, ServerAliveCountMax. Gruppenaustausch (diffie-hellman-group-exchange-*) nimmt Gruppen ab 2048 Bit, 1024-Bit-Gruppen werden nicht unterstützt. Sehr alte Server mit DSA-Schlüsseln: HostKeyAlgorithms=+ssh-dss, für einen eigenen DSA-Schlüssel zusätzlich PubkeyAcceptedAlgorithms=+ssh-dss. Gilt nur für diese Sitzung, nicht für ihren Sprungserver.",
   "session.sshOptions.legacy": "Schwache Algorithmen aktiv: {names}. Nur für alte Server nutzen, die nichts anderes anbieten.",
   "session.validate.sshOptions.malformed": "SSH-Optionen, Zeile {line}: erwartet Option=Wert",
   "session.validate.sshOptions.unknown": "SSH-Optionen, Zeile {line}: Option „{key}“ wird nicht unterstützt",
