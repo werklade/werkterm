@@ -609,3 +609,29 @@ describe("overview: assignments follow archive, restore and move", () => {
     expect(o.onAssignmentMove).toHaveBeenCalledOnce();
   });
 });
+
+describe("overview: folder hint (#89)", () => {
+  const overview = (guide: typeof defaultOverviewView.guide, onViewChange: (view: typeof defaultOverviewView) => void = noop) => render(() => CertificateOverview({
+    folder: "/certs", active: true, view: { ...defaultOverviewView, guide }, npmConnections: [], serverConnections: [], onServerChange: noop,
+    sessions: [], npmPromptChannel: vi.fn(), onChooseFolder: noop, onView: noop, onViewChange, onCopy: async () => true,
+    onNpmChange: noop, profiles: [], onProfilesChange: noop, assignments: {}, onAssign: noop, onAssignmentMove: noop, onAssignmentsDrop: noop,
+  }));
+  const hint = (tree: ReactNode) => find(tree, element => element.props.id === "cert-overview-guide");
+  const toggle = (tree: ReactNode) => find(tree, element => element.type === "button" && element.props["aria-controls"] === "cert-overview-guide")!;
+  it("follows the stored choice and stores the next one", () => {
+    const onViewChange = vi.fn();
+    const open = overview("open", onViewChange);
+    expect(hint(open)).toBeDefined();
+    expect(toggle(open).props["aria-expanded"]).toBe(true);
+    (toggle(open).props.onClick as () => void)();
+    expect(onViewChange).toHaveBeenLastCalledWith({ ...defaultOverviewView, guide: "closed" });
+
+    const closed = overview("closed", onViewChange);
+    expect(hint(closed)).toBeUndefined();
+    (toggle(closed).props.onClick as () => void)();
+    expect(onViewChange).toHaveBeenLastCalledWith({ ...defaultOverviewView, guide: "open" });
+  });
+  it("keeps the hint closed in auto mode until the folder is known to be empty", () => {
+    expect(hint(overview("auto"))).toBeUndefined();
+  });
+});
