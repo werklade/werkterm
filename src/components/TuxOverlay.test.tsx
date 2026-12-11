@@ -10,7 +10,7 @@ vi.mock("react", async original => ({
 }));
 import { TuxOverlay } from "./TuxOverlay";
 
-const context = { clearRect: vi.fn(), setTransform: vi.fn(), imageSmoothingEnabled: true };
+const context = { clearRect: vi.fn(), setTransform: vi.fn(), save: vi.fn(), restore: vi.fn(), imageSmoothingEnabled: true };
 const observed: unknown[] = [];
 let surface: { getContext(): typeof context; style: Record<string, string>; width: number; height: number };
 beforeEach(() => {

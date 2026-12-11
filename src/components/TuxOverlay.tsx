@@ -4,7 +4,8 @@ import { createTux, TUX_COLORS, MARGIN, DIG_TIME, digSpan, IdleClock, LEAVE, pla
 import { helmet, palette, sprites } from "../lib/tux/sprites";
 import { retroIdForDesign } from "../lib/tux/retroSprites";
 import { createRetroSim, type RetroSim } from "../lib/tux/retroSim";
-import { drawRetro } from "../lib/tux/retroDraw";
+import { drawRetroCover, drawRetroScene, retroCoverKey } from "../lib/tux/retroDraw";
+import { clearDamage, DamageTracker, trackedContext, type Rect } from "../lib/tux/damage";
 import type { RetroStage } from "../lib/tux/retroGrid";
 import { uiScaleEvent } from "../lib/uiScale";
 
@@ -17,14 +18,19 @@ export const tuxTestEvent = "werkterm:tux-test";
 const EXIT_GRACE = 250, EXIT_MAX = 1000;
 export function TuxOverlay({ terminal, enabled, minutes, count, visible, active, design }: { terminal: Terminal | null; enabled: boolean; minutes: number; count: number; visible: boolean; active: boolean; design: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  // Retro designs: the text cover sits on its own layer below and is only repainted when it changes (#90).
+  const backdrop = useRef<HTMLCanvasElement>(null);
   // Only the retro id restarts the overlay; switching between other designs keeps running tuxes.
   const retro = retroIdForDesign(design);
   useEffect(() => {
     const target = terminal?.element;
-    const surface = canvas.current;
-    if (!terminal || !target || !surface) return;
-    const context = surface.getContext("2d");
-    if (!context) return;
+    const surface = canvas.current, under = backdrop.current;
+    if (!terminal || !target || !surface || !under) return;
+    const context = surface.getContext("2d"), coverContext = under.getContext("2d");
+    if (!context || !coverContext) return;
+    // Retro scenes redraw only what moved: the areas of the previous frame are cleared, the rest stays (#90).
+    const tracker = new DamageTracker(), tracked = trackedContext(context, tracker);
+    let damage: Rect[] | null = null, coverKey = "";
     const clock = new IdleClock(performance.now());
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -45,20 +51,28 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
     let lines: string[] = [];
     let width = 0, height = 0, cellWidth = 0, cellHeight = 0;
     const available = () => visible && document.visibilityState === "visible" && target.getClientRects().length > 0 && target.clientWidth > 0 && target.clientHeight > 0;
-    const clear = () => { running = false; retroSim = null; stage = null; exitSince = 0; cancelAnimationFrame(frame); clearTimeout(timer); clearTimeout(exitTimer); context.clearRect(0, 0, surface.width, surface.height); };
+    const clear = () => { running = false; retroSim = null; stage = null; exitSince = 0; cancelAnimationFrame(frame); clearTimeout(timer); clearTimeout(exitTimer); clearDamage(context, null, surface.width, surface.height); clearDamage(coverContext, null, under.width, under.height); damage = null; coverKey = ""; };
     const draw = (now: number) => {
       if (!running || !available()) { clear(); return; }
       if (now - last < 1000 / 30) { frame = requestAnimationFrame(draw); return; }
       const dt = Math.min((now - last) / 1000, .1); last = now;
-      context.clearRect(0, 0, width, height);
       const ground = terminal.options.theme?.background ?? "#000000";
       if (retroSim && stage) {
         // Retro design: its own simulation draws everything; it ends by itself after the idle limit or the exit on activity.
         retroSim.update(dt);
-        context.save(); context.scale(stage.scale, stage.scale); drawRetro(context, retroSim, ground); context.restore();
+        const key = retroCoverKey(retroSim, ground);
+        if (key !== coverKey) {
+          coverKey = key;
+          clearDamage(coverContext, null, under.width, under.height);
+          coverContext.save(); coverContext.scale(stage.scale, stage.scale); drawRetroCover(coverContext, retroSim, ground); coverContext.restore();
+        }
+        clearDamage(context, damage, surface.width, surface.height);
+        tracked.save(); tracked.scale(stage.scale, stage.scale); drawRetroScene(tracked, retroSim); tracked.restore();
+        damage = tracker.take();
         if (retroSim.done || (exitSince > 0 && now - exitSince > EXIT_MAX)) clear(); else frame = requestAnimationFrame(draw);
         return;
       }
+      context.clearRect(0, 0, width, height);
       // Dug holes hide the text beneath them with ragged, dirt-lined edges.
       const hole = (h: Hole, depth: number) => {
         const left = Math.max(0, h.start) * cellWidth, right = Math.min(terminal.cols, h.end) * cellWidth, top = h.row * cellHeight;
@@ -180,11 +194,15 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
       const screen = target.querySelector<HTMLElement>(".xterm-screen") ?? target;
       width = screen.clientWidth; height = screen.clientHeight;
       if (!width || !height) return;
-      surface.style.left = `${screen.offsetLeft}px`; surface.style.top = `${screen.offsetTop}px`;
-      surface.style.width = `${width}px`; surface.style.height = `${height}px`;
+      for (const layer of [under, surface]) {
+        layer.style.left = `${screen.offsetLeft}px`; layer.style.top = `${screen.offsetTop}px`;
+        layer.style.width = `${width}px`; layer.style.height = `${height}px`;
+      }
       const ratio = window.devicePixelRatio || 1;
-      surface.width = Math.round(width * ratio); surface.height = Math.round(height * ratio);
+      surface.width = under.width = Math.round(width * ratio); surface.height = under.height = Math.round(height * ratio);
       context.setTransform(ratio, 0, 0, ratio, 0, 0); context.imageSmoothingEnabled = false;
+      coverContext.setTransform(ratio, 0, 0, ratio, 0, 0); coverContext.imageSmoothingEnabled = false;
+      damage = null; coverKey = "";
       cellWidth = width / terminal.cols; cellHeight = height / terminal.rows;
       lines = Array.from({ length: terminal.rows }, (_, row) => terminal.buffer.active.getLine(terminal.buffer.active.viewportY + row)?.translateToString(false) ?? "");
       platforms = platformsFromLines(lines);
@@ -229,5 +247,8 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
     schedule();
     return () => { clear(); clearTimeout(startTimer); input.dispose(); output.dispose(); scroll.dispose(); grid.dispose(); resize.disconnect(); events.forEach(event => target.removeEventListener(event, activity, true)); document.removeEventListener("visibilitychange", reset); window.removeEventListener(tuxTestEvent, test); window.removeEventListener(uiScaleEvent, reset); motion.removeEventListener("change", reset); };
   }, [terminal, enabled, minutes, count, visible, active, retro]);
-  return <canvas ref={canvas} aria-hidden="true" style={{ position: "absolute", pointerEvents: "none", zIndex: 3 }} />;
+  return <>
+    <canvas ref={backdrop} aria-hidden="true" style={{ position: "absolute", pointerEvents: "none", zIndex: 3 }} />
+    <canvas ref={canvas} aria-hidden="true" style={{ position: "absolute", pointerEvents: "none", zIndex: 3 }} />
+  </>;
 }
