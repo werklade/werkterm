@@ -124,3 +124,11 @@ it("orders session management before imports and saved folders without a trailin
   const empty = createMenus({ savedSessions: [], settings: defaultSettings, hasWsl: false, activeId: 0, multiExec: false, isLinux: true }).find(menu => menu.id === "sessions")!.items;
   expect(empty[empty.length - 1]?.action).toBe("windterm");
 });
+
+it("shows the session bar entry as a checkbox that reflects whether the sessions section is open (#94)", () => {
+  const entry = (sessionsPanelOpen?: boolean) => createMenus({ savedSessions: [], settings: defaultSettings, hasWsl: false, activeId: 0, multiExec: false, isLinux: false, sessionsPanelOpen })
+    .find(menu => menu.id === "sessions")!.items.find(item => item.action === "sessions")!;
+  expect(entry().checked).toBe(false);
+  expect(entry(false).checked).toBe(false);
+  expect(entry(true).checked).toBe(true);
+});
