@@ -21,3 +21,6 @@
 .monitor-bar meter::-moz-meter-bar { background: var(--monitor-ok); }
 .monitor-bar meter.warn::-moz-meter-bar { background: var(--monitor-warn); }
 .monitor-bar meter.critical::-moz-meter-bar { background: var(--monitor-critical); }
+/* Changing numbers: equal-width digits, right-aligned in a minimum width (#99). */
+.monitor-bar { font-variant-numeric: tabular-nums; }
+.monitor-num { display: inline-block; text-align: right; }
