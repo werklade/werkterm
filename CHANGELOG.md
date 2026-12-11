@@ -5,6 +5,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- SSH: very old servers that only offer DSA host keys (`ssh-dss`) can be reached by explicit opt-in. In the session's advanced SSH options, `HostKeyAlgorithms=+ssh-dss` accepts a DSA host key and `PubkeyAcceptedAlgorithms=+ssh-dss` allows DSA user keys. `ssh-dss` is never used without the option and is listed as a weak algorithm in the terminal when active (issue #100).
+- Tux walker: Settings > Terminal > Tux walker > "Leistung" (Performance). "Sparsam" (Low) draws 15 instead of 30 frames per second and shows at most 2 Tuxes, also in the retro designs. The setting is kept per device (issue #90).
+
+### Changed
+
+- Tux walker: the retro designs only repaint what moves. The text cover (soil, bricks, girders) lives on its own layer that is redrawn only when it changes; in a 120×40 test scene about 6 % of the area is repainted per frame instead of all of it. This lowers the load on the desktop compositor. Frames now follow a fixed rate; before, 60 Hz displays got only about 20 frames per second (issue #90).
+
+### Fixed
+
+- Certificates: the hint about the main folder in the overview no longer opens again by itself. Opening and closing it is kept per device with the overview view (issue #89).
+- Design editor: "Änderungen verwerfen" (Discard changes) is only enabled when an own design differs from its state when the dialog opened, and "Standarddesign verwenden" (Use default design) switches back to Werklade Dunkel after a confirmation (issue #93).
+- View menu: "Sitzungen" (Sessions) shows whether the sessions panel is open and closes it on a second click; it also opens the sidebar when it is hidden or collapsed (issue #94).
+- Tux walker: a running scene ends when the terminal changes its columns or rows, and the next start measures the terminal again, so scenes no longer end in the wrong place after the window was enlarged (issue #91).
+- Tux walker: with line timestamps on, the scenes are no longer shifted left into the timestamp column (issue #90).
+- Monitoring bar: CPU, RAM, network rates and disk values keep a fixed width, so the bar no longer jumps while values change; sizes of 1000 or more switch to the next unit (issue #99).
+
 ## [1.8.0] – 2026-12-06
 
 ### Added
