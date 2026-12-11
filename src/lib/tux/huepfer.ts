@@ -41,6 +41,8 @@ export class HuepferSim extends SimBase {
   flagLv = 0;
   flagHold = 0;
   spawnT = 1;
+  /** Most Tuxes at once; the low performance mode lowers it (#90). */
+  maxTuxes = MAX_TUXES;
   /** True once the first Tux came in: bricks replace the characters of the brick rows until the overlay ends. */
   started = false;
   private readonly surfaces: Surfaces;
@@ -309,7 +311,7 @@ export class HuepferSim extends SimBase {
     this.flashes = this.flashes.filter(f => f.t < 0.15);
     if (!this.closing) {
       this.spawnT -= dt;
-      if (this.spawnT <= 0 && this.tuxes.length < MAX_TUXES) { this.spawn(); this.spawnT = rnd(this.rng, 2.5, 5); }
+      if (this.spawnT <= 0 && this.tuxes.length < this.maxTuxes) { this.spawn(); this.spawnT = rnd(this.rng, 2.5, 5); }
     }
     for (const t of this.tuxes) this.updateTux(t, dt);
     for (const it of this.items) this.updateItem(it, dt);

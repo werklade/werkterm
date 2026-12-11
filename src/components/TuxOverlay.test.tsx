@@ -8,9 +8,11 @@ vi.mock("react", async original => ({
   useRef: () => host.canvas,
   useEffect: (effect: () => void | (() => void)) => { const cleanup = effect(); if (cleanup) host.cleanups.push(cleanup); },
 }));
-import { TuxOverlay } from "./TuxOverlay";
+import { TUX_PERFORMANCE, TuxOverlay } from "./TuxOverlay";
 
-const context = { clearRect: vi.fn(), setTransform: vi.fn(), imageSmoothingEnabled: true };
+// Any other drawing call of the scene is a no-op mock.
+const contextBase: Record<string | symbol, unknown> = { clearRect: vi.fn(), setTransform: vi.fn(), save: vi.fn(), restore: vi.fn(), imageSmoothingEnabled: true, getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }) };
+const context = new Proxy(contextBase, { get: (target, key) => key in target ? target[key] : (target[key] = vi.fn()) }) as unknown as { clearRect: ReturnType<typeof vi.fn> };
 const observed: unknown[] = [];
 let surface: { getContext(): typeof context; style: Record<string, string>; width: number; height: number };
 beforeEach(() => {
@@ -62,4 +64,51 @@ it("ends a running scene when the terminal changes its columns or rows and measu
 
   host.cleanups.forEach(cleanup => cleanup()); host.cleanups = [];
   expect(dispose).toHaveBeenCalledTimes(1);
+});
+
+it("draws at half the frame rate in low performance mode (#90)", () => {
+  expect(TUX_PERFORMANCE.low).toEqual({ fps: 15, maxTuxes: 2 });
+  expect(TUX_PERFORMANCE.normal.fps).toBe(30);
+  const disposable = { dispose: vi.fn() };
+  const screen = { clientWidth: 800, clientHeight: 480, offsetLeft: 0, offsetTop: 0 };
+  const element = { addEventListener: vi.fn(), removeEventListener: vi.fn(), getClientRects: () => [{}], clientWidth: 800, clientHeight: 480, querySelector: () => screen };
+  const terminal = {
+    element, cols: 80, rows: 24, options: {},
+    buffer: { active: { viewportY: 0, getLine: () => ({ translateToString: () => "" }) } },
+    onData: () => disposable, onWriteParsed: () => disposable, onScroll: () => disposable, onResize: () => disposable,
+  } as unknown as Terminal;
+  const frames: Array<(now: number) => void> = [];
+  vi.stubGlobal("requestAnimationFrame", vi.fn((callback: (now: number) => void) => { frames.push(callback); return frames.length; }));
+  const run = (performanceMode: "normal" | "low", hz: number) => {
+    frames.length = 0; context.clearRect.mockClear(); host.cleanups.forEach(cleanup => cleanup()); host.cleanups = [];
+    TuxOverlay({ terminal, enabled: true, minutes: 1, count: 4, visible: true, active: true, design: "Werklade Dunkel", performanceMode });
+    vi.advanceTimersByTime(60_000);
+    const start = performance.now();
+    let drawn = 0;
+    // Ten seconds of display frames; every drawn frame clears the canvas once.
+    for (let i = 1; i <= hz * 10; i++) { const next = frames.pop(); context.clearRect.mockClear(); next?.(start + i * 1000 / hz); if (context.clearRect.mock.calls.length) drawn++; }
+    return drawn / 10;
+  };
+  for (const hz of [60, 120, 144, 165, 360]) {
+    const normal = run("normal", hz), low = run("low", hz);
+    expect(normal, `${hz} Hz normal`).toBeGreaterThanOrEqual(27); expect(normal, `${hz} Hz normal`).toBeLessThanOrEqual(30.5);
+    expect(low, `${hz} Hz low`).toBeGreaterThanOrEqual(13.5); expect(low, `${hz} Hz low`).toBeLessThanOrEqual(15.5);
+  }
+});
+
+it("places the layers over the terminal text, right of the line-timestamp column (#90)", () => {
+  const disposable = { dispose: vi.fn() };
+  // The terminal text starts 84 px right of the layers' container (timestamp column); offsetLeft is relative to .xterm.
+  const screen = { clientWidth: 800, clientHeight: 480, offsetLeft: 0, offsetTop: 0, getBoundingClientRect: () => ({ left: 184, top: 50 }) };
+  (surface as unknown as { parentElement: unknown }).parentElement = { clientLeft: 0, clientTop: 0, getBoundingClientRect: () => ({ left: 100, top: 50 }) };
+  const element = { addEventListener: vi.fn(), removeEventListener: vi.fn(), getClientRects: () => [{}], clientWidth: 900, clientHeight: 480, querySelector: () => screen };
+  const terminal = {
+    element, cols: 80, rows: 24, options: {},
+    buffer: { active: { viewportY: 0, getLine: () => ({ translateToString: () => "" }) } },
+    onData: () => disposable, onWriteParsed: () => disposable, onScroll: () => disposable, onResize: () => disposable,
+  } as unknown as Terminal;
+  TuxOverlay({ terminal, enabled: true, minutes: 1, count: 1, visible: true, active: true, design: "Werklade Dunkel" });
+  vi.advanceTimersByTime(60_000);
+  expect(surface.style.left).toBe("84px");
+  expect(surface.style.top).toBe("0px");
 });

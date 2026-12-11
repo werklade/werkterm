@@ -115,6 +115,17 @@ describe("stage", () => {
     expect(createRetroSim("huepfer", input(lines), seeded(1))!.sim).toBeInstanceOf(HuepferSim);
     expect(createRetroSim("geruest", input(["", "one row only"]), seeded(1))).toBeNull();
   });
+  it("never shows more Tuxes than the simulation's limit, which the low performance mode lowers (#90)", () => {
+    const lines = Array.from({ length: 16 }, (_, i) => (i > 2 && i < 9 ? "text ".repeat(12) : ""));
+    for (const id of ["lemminge", "huepfer", "geruest"] as RetroId[]) {
+      const sim = createRetroSim(id, input(lines), seeded(3))!.sim;
+      sim.maxTuxes = 2;
+      let most = 0;
+      for (let i = 0; i < 30 * 120; i++) { sim.update(1 / 30); most = Math.max(most, sim.tuxes.length); }
+      expect(most, id).toBeLessThanOrEqual(2);
+      expect(most, id).toBeGreaterThan(0);
+    }
+  });
   it("gives Retro Lemminge and Retro Hüpfer floors on every 2nd row from the ground, Retro Gerüst on every row", () => {
     const lines = Array.from({ length: 16 }, (_, i) => (i > 2 && i < 13 ? "text ".repeat(14) : ""));
     for (const id of ["lemminge", "huepfer"] as RetroId[]) {

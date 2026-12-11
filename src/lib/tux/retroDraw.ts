@@ -294,7 +294,22 @@ function drawHuepfer(ctx: Ctx, sim: HuepferSim): void {
 
 /** Paints one frame of a simulation; `ground` is the terminal background that hides destroyed characters. */
 export function drawRetro(ctx: Ctx, sim: RetroSim, ground: string): void {
-  if (sim.id === "lemminge") { cover(ctx, sim.grid, ground, lemmingeTiles(sim)); drawLemminge(ctx, sim); }
-  else if (sim.id === "geruest") { cover(ctx, sim.grid, ground); drawGeruest(ctx, sim, sim.time); }
-  else { cover(ctx, sim.grid, ground, huepferTiles(sim)); drawHuepfer(ctx, sim); }
+  drawRetroCover(ctx, sim, ground);
+  drawRetroScene(ctx, sim);
+}
+/** The text cover (destroyed cells, soil and brick rows); changes only with `retroCoverKey`, so it can live on its own layer (#90). */
+export function drawRetroCover(ctx: Ctx, sim: RetroSim, ground: string): void {
+  if (sim.id === "lemminge") cover(ctx, sim.grid, ground, lemmingeTiles(sim));
+  else if (sim.id === "geruest") cover(ctx, sim.grid, ground);
+  else cover(ctx, sim.grid, ground, huepferTiles(sim));
+}
+/** Changes whenever drawRetroCover would draw something different (scale aside). */
+export function retroCoverKey(sim: RetroSim, ground: string): string {
+  return `${sim.id}|${sim.grid.version}|${sim.grid.destroyed.size}|${ground}|${sim.id === "geruest" ? "" : sim.tiles}`;
+}
+/** Everything that moves: Tuxes, props, particles. */
+export function drawRetroScene(ctx: Ctx, sim: RetroSim): void {
+  if (sim.id === "lemminge") drawLemminge(ctx, sim);
+  else if (sim.id === "geruest") drawGeruest(ctx, sim, sim.time);
+  else drawHuepfer(ctx, sim);
 }
