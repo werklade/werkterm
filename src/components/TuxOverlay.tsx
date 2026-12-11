@@ -16,7 +16,9 @@ export const tuxTestEvent = "werkterm:tux-test";
  * later activity, resizing (element or columns/rows), a hidden tab or unmounting end the exit at once.
  */
 const EXIT_GRACE = 250, EXIT_MAX = 1000;
-export function TuxOverlay({ terminal, enabled, minutes, count, visible, active, design }: { terminal: Terminal | null; enabled: boolean; minutes: number; count: number; visible: boolean; active: boolean; design: string }) {
+/** Frames per second and the most Tuxes per performance mode (#90). */
+export const TUX_PERFORMANCE = { normal: { fps: 30, maxTuxes: 8 }, low: { fps: 15, maxTuxes: 2 } } as const;
+export function TuxOverlay({ terminal, enabled, minutes, count, visible, active, design, performanceMode = "normal" }: { terminal: Terminal | null; enabled: boolean; minutes: number; count: number; performanceMode?: keyof typeof TUX_PERFORMANCE; visible: boolean; active: boolean; design: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   // Retro designs: the text cover sits on its own layer below and is only repainted when it changes (#90).
   const backdrop = useRef<HTMLCanvasElement>(null);
@@ -31,6 +33,7 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
     // Retro scenes redraw only what moved: the areas of the previous frame are cleared, the rest stays (#90).
     const tracker = new DamageTracker(), tracked = trackedContext(context, tracker);
     let damage: Rect[] | null = null, coverKey = "";
+    const mode = TUX_PERFORMANCE[performanceMode] ?? TUX_PERFORMANCE.normal;
     const clock = new IdleClock(performance.now());
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -40,7 +43,7 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
     let exitTimer: ReturnType<typeof setTimeout> | undefined;
     let frame = 0;
     let running = false;
-    let last = 0;
+    let last = 0, due = 0;
     let tuxes = [createTux(0)];
     // Retro designs bring their own behaviour (lemminge.ts, geruest.ts, huepfer.ts); the normal simulation below is not used for them.
     const randomColor = () => TUX_COLORS[Math.floor(Math.random() * TUX_COLORS.length)];
@@ -54,7 +57,11 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
     const clear = () => { running = false; retroSim = null; stage = null; exitSince = 0; cancelAnimationFrame(frame); clearTimeout(timer); clearTimeout(exitTimer); clearDamage(context, null, surface.width, surface.height); clearDamage(coverContext, null, under.width, under.height); damage = null; coverKey = ""; };
     const draw = (now: number) => {
       if (!running || !available()) { clear(); return; }
-      if (now - last < 1000 / 30) { frame = requestAnimationFrame(draw); return; }
+      // Frames are due on a fixed grid of 1/fps; 3 ms slack, so at 60 Hz two display frames (33.3 ms) count as one
+      // 30-fps frame and not three. The grid advances by whole intervals, so the slack does not add up.
+      const interval = 1000 / mode.fps;
+      if (now < due - 3) { frame = requestAnimationFrame(draw); return; }
+      due = Math.max(due + interval, now - interval / 2);
       const dt = Math.min((now - last) / 1000, .1); last = now;
       const ground = terminal.options.theme?.background ?? "#000000";
       if (retroSim && stage) {
@@ -213,8 +220,8 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
         const made = createRetroSim(retro, { lines, rows: terminal.rows, cols: terminal.cols, cellWidth, cellHeight, pixel: pixelSize() }, Math.random);
         if (!made) return;
         retroSim = made.sim; stage = made.stage;
-      } else tuxes = Array.from({ length: motion.matches ? 1 : count }, (_, index) => createTux(MARGIN + Math.random() * Math.max(0, terminal.cols - 2 * MARGIN), Math.random() < .5 ? -1 : 1, index * (.6 + Math.random() * 1.2), index === 0 ? TUX_COLORS[0] : randomColor()));
-      running = true; last = performance.now(); frame = requestAnimationFrame(draw);
+      } else tuxes = Array.from({ length: motion.matches ? 1 : Math.min(count, mode.maxTuxes) }, (_, index) => createTux(MARGIN + Math.random() * Math.max(0, terminal.cols - 2 * MARGIN), Math.random() < .5 ? -1 : 1, index * (.6 + Math.random() * 1.2), index === 0 ? TUX_COLORS[0] : randomColor()));
+      running = true; last = due = performance.now(); frame = requestAnimationFrame(draw);
     };
     const schedule = () => { clearTimeout(startTimer); if (enabled && available()) startTimer = setTimeout(start, clock.remaining(performance.now(), minutes * 60000)); };
     // Activity: a running retro scene starts its short exit (input keeps flowing to the terminal); anything else clears at once.
@@ -246,7 +253,7 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
     motion.addEventListener("change", reset);
     schedule();
     return () => { clear(); clearTimeout(startTimer); input.dispose(); output.dispose(); scroll.dispose(); grid.dispose(); resize.disconnect(); events.forEach(event => target.removeEventListener(event, activity, true)); document.removeEventListener("visibilitychange", reset); window.removeEventListener(tuxTestEvent, test); window.removeEventListener(uiScaleEvent, reset); motion.removeEventListener("change", reset); };
-  }, [terminal, enabled, minutes, count, visible, active, retro]);
+  }, [terminal, enabled, minutes, count, visible, active, retro, performanceMode]);
   return <>
     <canvas ref={backdrop} aria-hidden="true" style={{ position: "absolute", pointerEvents: "none", zIndex: 3 }} />
     <canvas ref={canvas} aria-hidden="true" style={{ position: "absolute", pointerEvents: "none", zIndex: 3 }} />

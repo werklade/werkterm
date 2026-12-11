@@ -15,6 +15,8 @@ export interface Settings {
   design: string;
   iconSet: string;
   tuxEnabled: boolean; tuxIdleMinutes: number; tuxCount: number;
+  /** "low": 15 instead of 30 frames per second and at most 2 Tuxes, for weak graphics or busy compositors (#90). Per device (see localOnlyKeys): graphics differ between devices. */
+  tuxPerformance: "normal" | "low";
   logFolder: string; logAllSessions: boolean; logStripAnsi: boolean; pasteConfirm: import("./paste").PasteConfirm;
   pasteRemember: PasteRemember;
   copyOnSelect: boolean; rightClick: "menu" | "paste";
@@ -94,7 +96,7 @@ export const defaultSettings: Settings = {
   toolOpening: "tab",
   design: "Werklade Dunkel",
   iconSet: "Werklade",
-  tuxEnabled: true, tuxIdleMinutes: 10, tuxCount: 4,
+  tuxEnabled: true, tuxIdleMinutes: 10, tuxCount: 4, tuxPerformance: "normal",
   logFolder: "", logAllSessions: false, logStripAnsi: true, pasteConfirm: "multiline", pasteRemember: emptyPasteRemember(),
   copyOnSelect: true, rightClick: "menu",
   confirmCloseSsh: true,
@@ -129,6 +131,7 @@ export function normalizeSettings(input: unknown): Settings {
     const value = v[key]; if (typeof value === "number" && Number.isFinite(value)) result[key] = Math.max(min, Math.min(max, key === "lineHeight" ? value : Math.round(value)));
   }
   if (v.toolOpening === "window") result.toolOpening = v.toolOpening;
+  if (v.tuxPerformance === "normal" || v.tuxPerformance === "low") result.tuxPerformance = v.tuxPerformance;
   if (v.rightClick === "menu" || v.rightClick === "paste") result.rightClick = v.rightClick;
   if (typeof v.logFolder === "string") result.logFolder = v.logFolder;
   if (typeof v.certStoreFolder === "string") result.certStoreFolder = v.certStoreFolder.slice(0, 1024);
@@ -163,7 +166,7 @@ export function loadSettings(): Settings {
 /** Writes the localStorage cache only; the file write is done by SettingsSync. */
 export function saveSettings(settings: Settings): void { try { localStorage.setItem(storageKey, JSON.stringify(normalizeSettings(settings))); } catch { /* Session settings remain usable. */ } }
 /** Settings that describe this device (local paths, language, update channel, interface size). They live in localStorage only, never in settings.json. */
-export const localOnlyKeys = ["logFolder", "language", "updateChannel", "uiScale", "certStoreFolder", "certProfileAssignments", "certOverviewView", "npmConnections", "serverConnections"] as const;
+export const localOnlyKeys = ["logFolder", "language", "updateChannel", "uiScale", "certStoreFolder", "certProfileAssignments", "certOverviewView", "npmConnections", "serverConnections", "tuxPerformance"] as const;
 const isLocalKey = (key: string): boolean => (localOnlyKeys as readonly string[]).includes(key);
 /** JSON text of the shared settings file: normalized, without device-local keys. */
 export function serializeSettings(settings: Settings): string {
@@ -174,8 +177,8 @@ export function serializeSettings(settings: Settings): string {
 const localValues = (cacheText: string | null): Pick<Settings, typeof localOnlyKeys[number]> => {
   let settings = defaultSettings;
   try { settings = normalizeSettings(JSON.parse(cacheText ?? "null")); } catch { /* Use device defaults. */ }
-  const { logFolder, language, updateChannel, uiScale, certStoreFolder, certProfileAssignments, certOverviewView, npmConnections, serverConnections } = settings;
-  return { logFolder, language, updateChannel, uiScale, certStoreFolder, certProfileAssignments, certOverviewView, npmConnections, serverConnections };
+  const { logFolder, language, updateChannel, uiScale, certStoreFolder, certProfileAssignments, certOverviewView, npmConnections, serverConnections, tuxPerformance } = settings;
+  return { logFolder, language, updateChannel, uiScale, certStoreFolder, certProfileAssignments, certOverviewView, npmConnections, serverConnections, tuxPerformance };
 };
 
 const isPlainObject = (value: unknown): boolean => !!value && typeof value === "object" && !Array.isArray(value);
@@ -234,5 +237,5 @@ export function mergeSettings(base: Settings | null, mine: Settings, theirs: Set
     if (mineEntry === undefined) delete sessions[id]; else sessions[id] = mineEntry;
   }
   result.pasteRemember = { global, sessions };
-  return { ...normalizeSettings(result), logFolder: mine.logFolder, language: mine.language, updateChannel: mine.updateChannel, uiScale: mine.uiScale, certStoreFolder: mine.certStoreFolder, certProfileAssignments: mine.certProfileAssignments, certOverviewView: mine.certOverviewView, npmConnections: mine.npmConnections, serverConnections: mine.serverConnections };
+  return { ...normalizeSettings(result), logFolder: mine.logFolder, language: mine.language, updateChannel: mine.updateChannel, uiScale: mine.uiScale, certStoreFolder: mine.certStoreFolder, certProfileAssignments: mine.certProfileAssignments, certOverviewView: mine.certOverviewView, tuxPerformance: mine.tuxPerformance, npmConnections: mine.npmConnections, serverConnections: mine.serverConnections };
 }

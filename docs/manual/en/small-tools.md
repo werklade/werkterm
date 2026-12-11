@@ -55,7 +55,8 @@ Warning: all input in the tab takes effect with root rights.
 An idle animation: after a period without input, penguins walk across the window.
 
 - **Tools > Start Tux walker** starts the animation immediately.
-- Under **Settings > Terminal > Tux walker**: **Enable Tux walker**, **Idle time (minutes)** (1 to 120), **Number of Tuxes** (1 to 8) and **Test now**.
+- Under **Settings > Terminal > Tux walker**: **Enable Tux walker**, **Idle time (minutes)** (1 to 120), **Number of Tuxes** (1 to 8), **Performance** and **Test now**.
+- **Performance**: **Normal** draws 30 frames per second. **Low** draws 15 frames per second and shows at most 2 Tuxes; this eases weak graphics and the desktop. Retro designs have a fixed number of Tuxes; there only the frame rate drops.
 
 ## Fix serial permissions on Linux
 
