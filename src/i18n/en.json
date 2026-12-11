@@ -1611,7 +1611,7 @@
   "settings.tux.performance": "Performance",
   "settings.tux.performance.normal": "Normal (30 frames/s)",
   "settings.tux.performance.low": "Low (15 frames/s, at most 2 Tuxes)",
-  "settings.tux.performance.note": "Low eases weak graphics and the desktop. Retro designs bring a fixed number of Tuxes; there only the frame rate drops.",
+  "settings.tux.performance.note": "Low eases weak graphics and the desktop.",
   "settings.tux.test": "Test now",
   "settings.pasteConfirm": "Confirm paste",
   "settings.pasteConfirm.multiline": "For multiple lines",

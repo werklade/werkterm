@@ -201,8 +201,13 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
       const screen = target.querySelector<HTMLElement>(".xterm-screen") ?? target;
       width = screen.clientWidth; height = screen.clientHeight;
       if (!width || !height) return;
+      // Position relative to the layers' own container: offsetLeft would be relative to .xterm and miss the
+      // line-timestamp column left of the terminal (#90).
+      const host = surface.parentElement, box = screen.getBoundingClientRect?.(), hostBox = host?.getBoundingClientRect?.();
+      const left = box && hostBox ? box.left - hostBox.left - (host?.clientLeft ?? 0) : screen.offsetLeft;
+      const top = box && hostBox ? box.top - hostBox.top - (host?.clientTop ?? 0) : screen.offsetTop;
       for (const layer of [under, surface]) {
-        layer.style.left = `${screen.offsetLeft}px`; layer.style.top = `${screen.offsetTop}px`;
+        layer.style.left = `${left}px`; layer.style.top = `${top}px`;
         layer.style.width = `${width}px`; layer.style.height = `${height}px`;
       }
       const ratio = window.devicePixelRatio || 1;
@@ -220,6 +225,7 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
         const made = createRetroSim(retro, { lines, rows: terminal.rows, cols: terminal.cols, cellWidth, cellHeight, pixel: pixelSize() }, Math.random);
         if (!made) return;
         retroSim = made.sim; stage = made.stage;
+        retroSim.maxTuxes = Math.min(retroSim.maxTuxes, mode.maxTuxes);
       } else tuxes = Array.from({ length: motion.matches ? 1 : Math.min(count, mode.maxTuxes) }, (_, index) => createTux(MARGIN + Math.random() * Math.max(0, terminal.cols - 2 * MARGIN), Math.random() < .5 ? -1 : 1, index * (.6 + Math.random() * 1.2), index === 0 ? TUX_COLORS[0] : randomColor()));
       running = true; last = due = performance.now(); frame = requestAnimationFrame(draw);
     };

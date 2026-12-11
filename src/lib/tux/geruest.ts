@@ -41,6 +41,8 @@ export class GeruestSim extends SimBase {
   shake = 0;
   stats = { goal: 0, hit: 0, crumbled: 0 };
   spawnT = 1;
+  /** Most Tuxes at once; the low performance mode lowers it (#90). */
+  maxTuxes = MAX_TUXES;
   private readonly margin: number;
   constructor(grid: Grid, rng: Rng, leaveAfter?: number) {
     super(grid, rng, leaveAfter);
@@ -279,7 +281,7 @@ export class GeruestSim extends SimBase {
     if (this.shake > 0) this.shake -= dt;
     if (!this.closing) {
       this.spawnT -= dt;
-      if (this.spawnT <= 0 && this.tuxes.length < MAX_TUXES) { this.spawn(); this.spawnT = rnd(this.rng, 4, 7); }
+      if (this.spawnT <= 0 && this.tuxes.length < this.maxTuxes) { this.spawn(); this.spawnT = rnd(this.rng, 4, 7); }
     }
     for (const t of this.tuxes) this.updateTux(t, dt);
     for (const b of this.barrels) this.updateBarrel(b, dt);

@@ -40,6 +40,8 @@ export class LemmingeSim extends SimBase {
   readonly doorX: number;
   doorT = 0;
   spawnT = 1;
+  /** Most Tuxes at once; the low performance mode lowers it (#90). */
+  maxTuxes = MAX_TUXES;
   /** True once the first Tux came in: soil and steel replace the text of the soil rows until the overlay ends. */
   started = false;
   private umbrellaIn: number;
@@ -275,7 +277,7 @@ export class LemmingeSim extends SimBase {
     this.steps = this.steps.filter(s => s.age < 15);
     if (!this.closing) {
       this.spawnT -= dt;
-      if (this.spawnT <= 0 && this.tuxes.length < MAX_TUXES) { this.spawn(); this.spawnT = rnd(this.rng, 2.2, 4.5); }
+      if (this.spawnT <= 0 && this.tuxes.length < this.maxTuxes) { this.spawn(); this.spawnT = rnd(this.rng, 2.2, 4.5); }
     }
     for (const t of this.tuxes) this.updateTux(t, dt);
     this.tuxes = this.tuxes.filter(t => !t.dead);

@@ -95,3 +95,20 @@ it("draws at half the frame rate in low performance mode (#90)", () => {
     expect(low, `${hz} Hz low`).toBeGreaterThanOrEqual(13.5); expect(low, `${hz} Hz low`).toBeLessThanOrEqual(15.5);
   }
 });
+
+it("places the layers over the terminal text, right of the line-timestamp column (#90)", () => {
+  const disposable = { dispose: vi.fn() };
+  // The terminal text starts 84 px right of the layers' container (timestamp column); offsetLeft is relative to .xterm.
+  const screen = { clientWidth: 800, clientHeight: 480, offsetLeft: 0, offsetTop: 0, getBoundingClientRect: () => ({ left: 184, top: 50 }) };
+  (surface as unknown as { parentElement: unknown }).parentElement = { clientLeft: 0, clientTop: 0, getBoundingClientRect: () => ({ left: 100, top: 50 }) };
+  const element = { addEventListener: vi.fn(), removeEventListener: vi.fn(), getClientRects: () => [{}], clientWidth: 900, clientHeight: 480, querySelector: () => screen };
+  const terminal = {
+    element, cols: 80, rows: 24, options: {},
+    buffer: { active: { viewportY: 0, getLine: () => ({ translateToString: () => "" }) } },
+    onData: () => disposable, onWriteParsed: () => disposable, onScroll: () => disposable, onResize: () => disposable,
+  } as unknown as Terminal;
+  TuxOverlay({ terminal, enabled: true, minutes: 1, count: 1, visible: true, active: true, design: "Werklade Dunkel" });
+  vi.advanceTimersByTime(60_000);
+  expect(surface.style.left).toBe("84px");
+  expect(surface.style.top).toBe("0px");
+});

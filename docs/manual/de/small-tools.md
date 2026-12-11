@@ -56,7 +56,7 @@ Eine Leerlauf-Animation: Nach einer Zeit ohne Eingabe laufen Pinguine über das 
 
 - **Werkzeuge > Tux-Wanderer starten** startet die Animation sofort.
 - Unter **Einstellungen > Terminal > Tux-Wanderer**: **Tux-Wanderer aktivieren**, **Inaktivität (Minuten)** (1 bis 120), **Anzahl Tuxe** (1 bis 8), **Leistung** und **Jetzt testen**.
-- **Leistung**: **Normal** zeichnet 30 Bilder pro Sekunde. **Sparsam** zeichnet 15 Bilder pro Sekunde und zeigt höchstens 2 Tuxe; das entlastet schwache Grafik und den Desktop. Retro-Designs haben eine feste Anzahl Tuxe, dort sinkt nur die Bildrate.
+- **Leistung**: **Normal** zeichnet 30 Bilder pro Sekunde. **Sparsam** zeichnet 15 Bilder pro Sekunde und zeigt höchstens 2 Tuxe; das entlastet schwache Grafik und den Desktop.
 
 ## Serielle Rechte unter Linux
 
