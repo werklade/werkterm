@@ -23,7 +23,7 @@ const KEX_EXTENSIONS: [kex::Name; 4] = [
 ];
 
 /// Host key and user key algorithms russh 0.65 can verify/sign with the enabled features.
-const KEY_ALGORITHMS: [&str; 7] = [
+const KEY_ALGORITHMS: [&str; 8] = [
     "ssh-ed25519",
     "ecdsa-sha2-nistp256",
     "ecdsa-sha2-nistp384",
@@ -31,6 +31,8 @@ const KEY_ALGORITHMS: [&str; 7] = [
     "rsa-sha2-512",
     "rsa-sha2-256",
     "ssh-rsa",
+    // DSA (#100): never in the russh defaults, only by explicit opt-in.
+    "ssh-dss",
 ];
 
 /// Supported option keys, lower case (`PubkeyAcceptedKeyTypes` is mapped to its new name).
@@ -61,11 +63,12 @@ const GEX_ALGORITHMS: [&str; 2] = [
 const GEX_MIN_EXPLICIT: usize = 2048;
 
 /// Algorithms that are only reachable via explicit opt-in and are considered weak.
-const WEAK: [&str; 10] = [
+const WEAK: [&str; 11] = [
     "diffie-hellman-group1-sha1",
     "diffie-hellman-group14-sha1",
     "diffie-hellman-group-exchange-sha1",
     "ssh-rsa",
+    "ssh-dss",
     "aes128-cbc",
     "aes192-cbc",
     "aes256-cbc",
@@ -401,6 +404,7 @@ fn key_algorithm(name: &str) -> Option<Algorithm> {
             hash: Some(HashAlg::Sha256),
         },
         "ssh-rsa" => Algorithm::Rsa { hash: None },
+        "ssh-dss" => Algorithm::Dsa,
         _ => return None,
     })
 }
@@ -484,7 +488,8 @@ impl SshOptions {
     /// Whether a user key of this type may be offered under PubkeyAcceptedAlgorithms.
     pub fn accepts_key(&self, algorithm: &Algorithm) -> bool {
         match &self.pubkey {
-            None => true,
+            // DSA user keys need an explicit PubkeyAcceptedAlgorithms entry, like in OpenSSH.
+            None => !matches!(algorithm, Algorithm::Dsa),
             Some(_) if matches!(algorithm, Algorithm::Rsa { .. }) => self.rsa_hash(None).is_some(),
             Some(list) => result_contains(list, algorithm.as_str()),
         }
@@ -608,7 +613,7 @@ mod tests {
         assert_eq!(code("MACs none"), "SSH_OPTION_UNKNOWN_ALGORITHM");
         assert_eq!(code("KexAlgorithms none"), "SSH_OPTION_UNKNOWN_ALGORITHM");
         assert_eq!(
-            code("HostKeyAlgorithms ssh-dss"),
+            code("HostKeyAlgorithms x509v3-sign-rsa"),
             "SSH_OPTION_UNKNOWN_ALGORITHM"
         );
         assert_eq!(
@@ -668,6 +673,8 @@ mod tests {
             (ListKind::Cipher, "3des-cbc"),
             (ListKind::Mac, "hmac-sha1"),
             (ListKind::HostKey, "ssh-rsa"),
+            (ListKind::HostKey, "ssh-dss"),
+            (ListKind::Pubkey, "ssh-dss"),
         ] {
             assert!(kind.supported().contains(&name), "{name}");
         }
@@ -803,5 +810,22 @@ mod tests {
             sha2.rsa_hash(Some(HashAlg::Sha256)),
             Some(Some(HashAlg::Sha256))
         );
+    }
+
+    #[test]
+    fn ssh_dss_only_by_explicit_opt_in_and_flagged_as_weak() {
+        // Not part of the defaults: without options neither host keys nor user keys use DSA.
+        assert!(!ListKind::HostKey.defaults().contains(&"ssh-dss".to_owned()));
+        assert!(!ListKind::Pubkey.defaults().contains(&"ssh-dss".to_owned()));
+        assert!(!SshOptions::default().accepts_key(&Algorithm::Dsa));
+        let host = parse("HostKeyAlgorithms +ssh-dss").unwrap();
+        assert_eq!(host.preferred().key.last(), Some(&Algorithm::Dsa));
+        assert_eq!(host.legacy, ["ssh-dss"]);
+        assert!(!host.accepts_key(&Algorithm::Dsa));
+        let user = parse("PubkeyAcceptedAlgorithms +ssh-dss").unwrap();
+        assert!(user.accepts_key(&Algorithm::Dsa));
+        assert!(user.accepts_key(&Algorithm::Ed25519));
+        assert_eq!(user.legacy, ["ssh-dss"]);
+        assert_eq!(Algorithm::Dsa.as_str(), "ssh-dss");
     }
 }
