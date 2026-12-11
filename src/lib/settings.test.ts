@@ -351,14 +351,14 @@ describe("certificate profile assignments setting", () => {
 });
 
 describe("certificate overview view setting", () => {
-  const custom = { sort: "expiry", direction: "desc", group: "project", onlyProblems: true } as const;
+  const custom = { sort: "expiry", direction: "desc", group: "project", onlyProblems: true, guide: "closed" } as const;
   it("defaults to the attention order without grouping or filter", () => {
-    expect(defaultSettings.certOverviewView).toEqual({ sort: "attention", direction: "asc", group: "none", onlyProblems: false });
+    expect(defaultSettings.certOverviewView).toEqual({ sort: "attention", direction: "asc", group: "none", onlyProblems: false, guide: "auto" });
     expect(normalizeSettings({}).certOverviewView).toEqual(defaultSettings.certOverviewView);
   });
   it("accepts valid values and replaces invalid parts one by one", () => {
     expect(normalizeSettings({ certOverviewView: custom }).certOverviewView).toEqual(custom);
-    expect(normalizeSettings({ certOverviewView: { sort: "nope", direction: "up", group: 3, onlyProblems: "yes" } }).certOverviewView).toEqual(defaultSettings.certOverviewView);
+    expect(normalizeSettings({ certOverviewView: { sort: "nope", direction: "up", group: 3, onlyProblems: "yes", guide: "hidden" } }).certOverviewView).toEqual(defaultSettings.certOverviewView);
     expect(normalizeSettings({ certOverviewView: { ...custom, sort: "bogus" } }).certOverviewView).toEqual({ ...custom, sort: "attention" });
     for (const certOverviewView of [null, "x", 5, [], true]) expect(normalizeSettings({ certOverviewView }).certOverviewView).toEqual(defaultSettings.certOverviewView);
   });

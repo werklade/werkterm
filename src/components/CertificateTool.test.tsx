@@ -316,7 +316,7 @@ describe("overview toolbar, summary and sections", () => {
     expect(html).not.toContain("cert-primary");
   });
   it("reflects the stored view and the copied state", () => {
-    const html = toolbar({ sort: "expiry", direction: "desc", group: "project", onlyProblems: true }, true);
+    const html = toolbar({ sort: "expiry", direction: "desc", group: "project", onlyProblems: true, guide: "auto" }, true);
     expect(html).toMatch(/<button(?=[^>]*aria-pressed="true")[^>]*>Absteigend<\/button>/);
     expect(html).toMatch(/<option(?=[^>]*value="expiry")(?=[^>]*selected="")[^>]*>/);
     expect(html).toMatch(/<option(?=[^>]*value="project")(?=[^>]*selected="")[^>]*>/);

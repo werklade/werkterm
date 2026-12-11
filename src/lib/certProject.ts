@@ -59,10 +59,13 @@ export const GROUP_MODES = ["none", "project", "expiryMonth", "state"] as const;
 export type SortKey = typeof SORT_KEYS[number];
 export type SortDirection = typeof SORT_DIRECTIONS[number];
 export type GroupMode = typeof GROUP_MODES[number];
+/** Folder hint: "auto" opens it for an empty main folder; "open"/"closed" is the user's last choice. */
+export const GUIDE_MODES = ["auto", "open", "closed"] as const;
+export type GuideMode = typeof GUIDE_MODES[number];
 
 /** View choices of the overview; stored per device. */
-export interface CertOverviewView { sort: SortKey; direction: SortDirection; group: GroupMode; onlyProblems: boolean }
-export const defaultOverviewView: CertOverviewView = { sort: "attention", direction: "asc", group: "none", onlyProblems: false };
+export interface CertOverviewView { sort: SortKey; direction: SortDirection; group: GroupMode; onlyProblems: boolean; guide: GuideMode }
+export const defaultOverviewView: CertOverviewView = { sort: "attention", direction: "asc", group: "none", onlyProblems: false, guide: "auto" };
 
 /** Unknown or malformed parts fall back to the defaults, one by one. */
 export function normalizeOverviewView(input: unknown): CertOverviewView {
@@ -73,5 +76,6 @@ export function normalizeOverviewView(input: unknown): CertOverviewView {
     direction: pick(SORT_DIRECTIONS, v.direction, defaultOverviewView.direction),
     group: pick(GROUP_MODES, v.group, defaultOverviewView.group),
     onlyProblems: typeof v.onlyProblems === "boolean" ? v.onlyProblems : defaultOverviewView.onlyProblems,
+    guide: pick(GUIDE_MODES, v.guide, defaultOverviewView.guide),
   };
 }

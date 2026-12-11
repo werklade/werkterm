@@ -25,6 +25,10 @@ describe("trimming", () => {
 
 describe("overview view", () => {
   it("falls back per part", () => {
-    expect(normalizeOverviewView({ sort: "domain", direction: "x" })).toEqual({ sort: "domain", direction: "asc", group: "none", onlyProblems: false });
+    expect(normalizeOverviewView({ sort: "domain", direction: "x" })).toEqual({ sort: "domain", direction: "asc", group: "none", onlyProblems: false, guide: "auto" });
+  });
+  it("keeps the folder hint choice and falls back to auto for old or invalid values", () => {
+    for (const guide of ["auto", "open", "closed"] as const) expect(normalizeOverviewView({ guide }).guide).toBe(guide);
+    for (const guide of [undefined, true, false, "hidden", 1]) expect(normalizeOverviewView({ guide }).guide).toBe("auto");
   });
 });
