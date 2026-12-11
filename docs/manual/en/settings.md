@@ -57,7 +57,12 @@ Included: **Werkterm Dark**, **Werklade Dark**, **Werklade Light**, **Retro Lemm
 2. Change colors with the color picker or a hex value. For an included design, Werkterm automatically creates a copy of its own (**(copy)**).
 3. The display **contrast n:1 (recommended 4.5:1)** warns about hard-to-read color pairs.
 
-More actions: **Duplicate**, **Rename**, **Delete** (with confirmation), **Export…**, **Import…** and **Reset**. Designs are stored in the data folder under `designs/`. Werkterm does not reload external changes to designs.
+More actions: **Duplicate**, **Rename**, **Delete** (with confirmation), **Export…** and **Import…**. Designs are stored in the data folder under `designs/`. Werkterm does not reload external changes to designs.
+
+Back to the starting point:
+
+- **Discard changes** restores the colors an own design had when the settings were opened. For a copy that was just created, these are the colors of the included design.
+- **Use default design** switches to **Werklade Dark** after a confirmation. The own design is kept and can be selected again or removed with **Delete**. If the terminal color scheme is set to **From design**, the terminal shows the default colors again too.
 
 ### Use icon sets
 

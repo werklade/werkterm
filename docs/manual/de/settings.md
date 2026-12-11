@@ -57,7 +57,12 @@ Mitgeliefert: **Werkterm Dunkel**, **Werklade Dunkel**, **Werklade Hell**, **Ret
 2. Farben ändern: Farbwähler oder Hex-Wert. Bei einem mitgelieferten Design legt Werkterm automatisch eine eigene Kopie an (**(Kopie)**).
 3. Die Anzeige **Kontrast n:1 (empfohlen 4,5:1)** warnt bei schwer lesbaren Farbpaaren.
 
-Weitere Aktionen: **Duplizieren**, **Umbenennen**, **Löschen** (mit Rückfrage), **Exportieren…**, **Importieren…** und **Zurücksetzen**. Designs liegen im Datenordner unter `designs/`. Externe Änderungen an Designs lädt Werkterm nicht neu.
+Weitere Aktionen: **Duplizieren**, **Umbenennen**, **Löschen** (mit Rückfrage), **Exportieren…** und **Importieren…**. Designs liegen im Datenordner unter `designs/`. Externe Änderungen an Designs lädt Werkterm nicht neu.
+
+Zurück zum Ausgangszustand:
+
+- **Änderungen verwerfen** stellt bei einem eigenen Design die Farben wieder her, die es beim Öffnen der Einstellungen hatte. Bei einer gerade angelegten Kopie sind das die Farben des mitgelieferten Designs.
+- **Standarddesign verwenden** wechselt nach Rückfrage zu **Werklade Dunkel**. Das eigene Design bleibt erhalten und lässt sich wieder auswählen oder mit **Löschen** entfernen. Steht das Terminal-Farbschema auf **Aus Design**, zeigt auch das Terminal wieder die Standardfarben.
 
 ### Icon-Sets verwenden
 
