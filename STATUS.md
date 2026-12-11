@@ -300,7 +300,7 @@ Hier nur, was nicht öffentlich geführt wird:
   Icon-Änderung.
 
 ## Nächster Schritt
-- Testbuild 1.8.1 (#89, #90, #91, #93, #94, #99, #100); #91 nach Antwort des Testers weiter verfolgen.
+- Testbuild 1.8.1 veröffentlicht (2026-12-11, Kanal test, APT test, Pre-release test-1.8.1, Branch test/1.8.1): Rückmeldungen der Tester abwarten (#90 Last unter Linux, #91); Live-Tests #89, #93, #94, #99 offen.
 - 1.9.0: #82 (Symlink-Aliase im Servermodus), #84 (Neuladen bei `httpd`), #85 (Rückbau-Ausgabe bei geändertem Server), #87, #88, #92, #96, #97, #98. #95 ohne Milestone (Grundsatzfrage Designsprache).
 - Danach 2.0.0: #47 (RDP/VNC); #46 ohne Milestone im Backlog.
 - Release-Ablauf: `docs/release.md`.
