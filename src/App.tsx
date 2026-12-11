@@ -1120,7 +1120,9 @@ export default function App() {
   const offerSave = quickTarget && sessionsLoaded && !savedSessions.some(session => session.host.toLowerCase() === quickTarget.host.toLowerCase() && session.port === quickTarget.port && session.user === quickTarget.user);
   const dismissSave = (tabId: number) => setTabs(current => current.map(tab => tab.id === tabId ? { ...tab, saveDismissed: true } : tab));
 
-  const showPanel = (index: number) => { setSidebarVisible(true); setSidebarPanel(index); };
+  /** Shows a sidebar section; a collapsed sidebar is expanded, otherwise nothing visible would change (#94). */
+  const showPanel = (index: number) => { setSidebarVisible(true); collapseSidebar(false); setSidebarPanel(index); };
+  const sessionsPanelOpen = sidebarVisible && !sidebarCollapsed && sidebarPanel === 0;
   const toggleMultiExec = () => {
     if (multiExec) {
       setMultiExec(false);
@@ -1179,7 +1181,7 @@ export default function App() {
       case "close": if (activeId !== null) closeTab(activeId); break;
       case "quit": void closeRequest.current(); break;
       case "newSession": setSessionDialog({}); break;
-      case "sessions": showPanel(0); break;
+      case "sessions": if (sessionsPanelOpen) collapseSidebar(true); else showPanel(0); break;
       case "exportSessions": void chooseSessionExport([], reportStatus); break;
       case "werkterm": case "mobaxterm": case "windterm": setImportSource(name); break;
       case "sidebar": setSidebarVisible(value => !value); break;
@@ -1225,7 +1227,7 @@ export default function App() {
   };
   const gridVisible = multiExec && activeId !== 0 && (!activeTab || isTerminalTab(activeTab));
   const macroRecipients = terminals.map(tab => ({ id: tab.id, exited: tab.exited || !terminalWriters.has(tab.id), checked: !unchecked.has(tab.id) }));
-  const macros = useMacros({ activeId, recipients: macroRecipients, multiExec: gridVisible, report: setStatus, enabled: dataReady, showPanel: () => { showPanel(2); collapseSidebar(false); } });
+  const macros = useMacros({ activeId, recipients: macroRecipients, multiExec: gridVisible, report: setStatus, enabled: dataReady, showPanel: () => showPanel(2) });
   // Changes made outside (another device via the cloud folder): compare file fingerprints when the window gets focus.
   const lastFingerprintCheck = useRef(0);
   const checkingFingerprint = useRef(false);
@@ -1331,7 +1333,7 @@ export default function App() {
     targets.forEach(id => terminalWriters.get(id)?.(data, pasted));
   };
   const connectedTerminal = !!activeTab && activeTab.kind !== "tool" && isTerminalTab(activeTab) && !activeTab.exited && activeTab.sessionId !== undefined;
-  const menus = createMenus({ macros: macros.items, recording: macros.recording, savedSessions, settings, hasWsl, profiles: shellProfiles, adminHint, activeId, multiExec, updateVersion, logging: !!(activeId && logPaths[activeId]), canLog: connectedTerminal, canPaste: connectedTerminal, isLinux: isLinuxDesktop() });
+  const menus = createMenus({ macros: macros.items, recording: macros.recording, savedSessions, settings, hasWsl, profiles: shellProfiles, adminHint, activeId, multiExec, updateVersion, logging: !!(activeId && logPaths[activeId]), canLog: connectedTerminal, canPaste: connectedTerminal, isLinux: isLinuxDesktop(), sessionsPanelOpen });
   const restoreTabs = () => setRestoreQueue([...lastTabs]);
   /** Switch from the settings dialog: same prompts as "Beenden", then data_dir_set and restart. Rejects with the error shown in the dialog. */
   const restartWithDataDir = async (path: string | null, copy: boolean) => { await closeRequest.current({ kind: "dataDir", path, copy }); };

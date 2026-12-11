@@ -20,10 +20,12 @@ export const menuMnemonics: Record<Language, Record<MenuId, number>> = {
   en: { edit: 0, terminal: 0, sessions: 0, macros: 0, view: 0, split: 1, tools: 1, settings: 4, help: 0 },
 };
 
-export function createMenus({ macros = [], recording = false, savedSessions, settings, hasWsl, profiles = [], adminHint = false, activeId, multiExec, logging = false, canLog = !!activeId, canPaste = !!activeId, isLinux, updateVersion = null }: {
+export function createMenus({ macros = [], recording = false, savedSessions, settings, hasWsl, profiles = [], adminHint = false, activeId, multiExec, logging = false, canLog = !!activeId, canPaste = !!activeId, isLinux, updateVersion = null, sessionsPanelOpen = false }: {
   macros?: Macro[]; recording?: boolean; savedSessions: SavedSession[]; settings: Settings; hasWsl: boolean; /** Installed shells; listed in the Terminal menu when there is more than one. */ profiles?: ShellProfile[]; /** Explain missing administrator entries (per-user install). */ adminHint?: boolean; activeId: number | null; multiExec: boolean; logging?: boolean; canLog?: boolean; canPaste?: boolean; isLinux: boolean;
   /** Version found by the start check; marks the update entry in the Help menu. */
   updateVersion?: string | null;
+  /** The sidebar is shown, expanded and on the sessions section; the menu entry toggles it (#94). */
+  sessionsPanelOpen?: boolean;
 }): AppMenu[] {
   const sidebarVisible = settings.sidebarVisible;
   const mnemonic = (id: MenuId) => menuMnemonics[getLanguage()][id];
@@ -44,7 +46,7 @@ export function createMenus({ macros = [], recording = false, savedSessions, set
       { label: t("menu.terminal.quick"), action: "quick" }, { label: t("menu.terminal.close"), action: "close", shortcut: ctrlShift("W"), disabled: activeId === 0 }, { label: t("menu.terminal.quit"), action: "quit" },
     ] },
     { id: "sessions", label: t("menu.sessions"), mnemonic: mnemonic("sessions"), items: [
-      { label: t("menu.sessions.new"), action: "newSession" }, { label: t("menu.sessions.panel"), action: "sessions" },
+      { label: t("menu.sessions.new"), action: "newSession" }, { label: t("menu.sessions.panel"), action: "sessions", checked: sessionsPanelOpen },
       { label: "", action: "sessions-transfer-separator", separator: true },
       { label: t("menu.sessions.export"), action: "exportSessions" }, { label: t("menu.sessions.importWerkterm"), action: "werkterm" },
       { label: t("menu.sessions.importMobaxterm"), action: "mobaxterm" }, { label: t("menu.sessions.importWindterm"), action: "windterm" },
