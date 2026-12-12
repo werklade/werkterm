@@ -25,7 +25,7 @@ import { guardSelectionDrag } from "../lib/selectionDrag";
 import { createLineMarks } from "../lib/terminalLineMarks.controller";
 
 import { selectedTheme, type Settings } from "../lib/settings";
-import { ensureFontLoaded, fontsChangedEvent } from "../lib/fonts";
+import { ensureFontLoaded, ensureSymbolFontLoaded, fontsChangedEvent } from "../lib/fonts";
 import { uiScaleEvent } from "../lib/uiScale";
 import { emojiFallback } from "../lib/terminalThemes";
 
@@ -158,6 +158,8 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
       terminal.open(element);
       const cleanupSelectionDrag = guardSelectionDrag(element);
       runtime.current = { terminal, fit };
+      // The preferences effect ran before the terminal existed: load the bundled symbols now and redraw once they are there.
+      void ensureSymbolFontLoaded().then(() => { if (!cancelled && runtime.current?.terminal === terminal) terminal.refresh(0, terminal.rows - 1); });
       if (gutter.current) lineMarks.current = createLineMarks(terminal, gutter.current, { highlight: initial.promptHighlight, timestamps: initial.lineTimestamps, theme: selectedTheme(initial) });
       setTuxTerminal(terminal);
       const permissionShell = kind === "local" && serialFixCommands.has(id);
@@ -437,7 +439,7 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
     if (shownRef.current) current.fit.fit();
     // The face may have been registered just now: measure again once it is loaded. A failed load keeps the fallback.
     let stale = false;
-    void ensureFontLoaded(preferences.fontFamily).then(() => {
+    void Promise.all([ensureFontLoaded(preferences.fontFamily), ensureSymbolFontLoaded()]).then(() => {
       if (stale || runtime.current !== current) return;
       // xterm ignores setting an identical value (no change event, no new cell measurement):
       // switch to another family first so the char size service measures the loaded face.

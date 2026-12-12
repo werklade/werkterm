@@ -4,4 +4,5 @@
 *.png binary
 *.ico binary
 *.icns binary
+*.ttf binary
 tests/fixtures/eol/** -text

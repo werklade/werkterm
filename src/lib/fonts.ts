@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { defaultSettings } from "./settings";
+import { symbolFontFamily } from "./terminalThemes";
 
 export type FontStyle = "normal" | "italic" | "oblique";
 export interface SystemFont { family: string; monospaced: boolean }
@@ -137,4 +138,10 @@ export async function ensureFontLoaded(value: string): Promise<void> {
   const family = firstFontFamily(value);
   if (!family) return;
   try { await document.fonts.load(`14px "${family}"`); } catch { /* Fallback font stays in use. */ }
+}
+
+/** Loads the bundled Nerd Font symbols (they only load on demand because of unicode-range); failure never blocks. */
+export async function ensureSymbolFontLoaded(): Promise<void> {
+  if (!document.fonts) return;
+  try { await document.fonts.load(`14px "${symbolFontFamily}"`, "\uf115"); } catch { /* Fallback font stays in use. */ }
 }

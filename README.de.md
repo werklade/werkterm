@@ -264,6 +264,8 @@ GPL-3.0-or-later; siehe [LICENSE](LICENSE).
 
 Drittanbieter-Grafiken: Tabler Icons (MIT; [Lizenz](src/assets/icons/LICENSE-tabler-icons.txt)); Debian Open Use Logo, Copyright Software in the Public Interest, Inc., unter LGPL-3.0-or-later oder CC BY-SA 3.0. Debian ist eine eingetragene Marke von SPI. Werkterm steht in keiner Verbindung zum Debian-Projekt; das Logo kennzeichnet ausschließlich Debian-Hosts. Siehe [Grafiknachweise](src/assets/icons/README.md).
 
+Drittanbieter-Schrift: Symbols Nerd Font Mono 3.5.1 aus [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts), unverändert als Ersatzschrift für Terminalsymbole mitgeliefert (MIT; [Lizenz](src/assets/fonts/nerd-fonts/LICENSE-nerd-fonts.txt)). Die enthaltenen Symbolsätze behalten ihre eigenen Lizenzen (MIT, Apache-2.0, CC BY 4.0, SIL OFL 1.1, Unlicense); die Liste mit Quellen steht in [den Nerd-Fonts-Hinweisen](src/assets/fonts/nerd-fonts/README-nerd-fonts.md). Font Awesome und Codicons werden unter CC BY 4.0 genutzt. Logos von Betriebssystemen und anderen Marken in der Schrift gehören ihren Inhabern und erscheinen nur, wenn ein Programm sie ausgibt.
+
 Wichtige Bibliotheken sind Tauri, russh, russh-sftp, xterm.js, CodeMirror (einschließlich `@codemirror/merge`), portable-pty, keyring und serialport. Für diese Komponenten gelten ihre jeweiligen Lizenzen.
 
 ## Herkunft

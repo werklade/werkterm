@@ -18,4 +18,6 @@ const themeLabels: Record<string, TextKey> = { "Werkterm Dunkel": "theme.werkter
 export function themeLabel(id: string): string {
   return Object.prototype.hasOwnProperty.call(themeLabels, id) ? t(themeLabels[id]) : id;
 }
-export const emojiFallback = ', "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji", "Twemoji Mozilla"';
+export const symbolFontFamily = "Werkterm Symbols";
+// Glyph fallback appended after the user's font: emoji first (they stay in colour), then the bundled Nerd Font symbols.
+export const emojiFallback = `, "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji", "Twemoji Mozilla", "${symbolFontFamily}"`;

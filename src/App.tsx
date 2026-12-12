@@ -82,6 +82,7 @@ import type { EditorHandle } from "./components/EditorView";
 import { parentPath } from "./lib/paths";
 import { browserForEditor, editorFileKey, sourceForEditorOpen } from "./lib/tabSources";
 import { ModalScope, useModal } from "./components/useModal";
+import "./styles/fonts.css";
 import "./styles/theme.css";
 import "./App.css";
 import { PasteDialog } from "./components/PasteDialog";

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { ansiKeys, terminalThemes } from "./terminalThemes";
+import { ansiKeys, emojiFallback, terminalThemes } from "./terminalThemes";
 describe("terminal themes", () => {
+  it("ends the glyph fallback with the Nerd Font symbols after the emoji fonts", () => {
+    expect(emojiFallback.startsWith(', "Noto Color Emoji"')).toBe(true);
+    expect(emojiFallback.endsWith(', "Werkterm Symbols"')).toBe(true);
+  });
   it("defines all 16 ANSI colors and readable foreground/background pairs", () => {
     expect(Object.keys(terminalThemes)).toHaveLength(4);
     expect(ansiKeys).toHaveLength(16);

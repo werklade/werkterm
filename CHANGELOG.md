@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Terminal and editor: Nerd Font symbols (for example from `lsd`, `eza --icons` or Starship) no longer show as boxes. Werkterm ships Symbols Nerd Font Mono 3.5.1 unmodified as a fallback that only fills in characters the selected font lacks; the package grows by about 2.6 MB (issue #92).
 - Certificates: the hint about the main folder in the overview no longer opens again by itself. Opening and closing it is kept per device with the overview view (issue #89).
 - Design editor: "Änderungen verwerfen" (Discard changes) is only enabled when an own design differs from its state when the dialog opened, and "Standarddesign verwenden" (Use default design) switches back to Werklade Dunkel after a confirmation (issue #93).
 - View menu: "Sitzungen" (Sessions) shows whether the sessions panel is open and closes it on a second click; it also opens the sidebar when it is hidden or collapsed (issue #94).
