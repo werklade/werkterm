@@ -61,6 +61,8 @@ Right-click in the terminal: **Copy**, **Paste**, **Select all**, **Copy all**, 
 
 **Ctrl+Shift+Plus**, **Ctrl+Shift+Minus** and **Ctrl+Shift+0** (default), or **Ctrl** + mouse wheel, or two-finger zoom on the touchpad. The menu items are under **View**.
 
+Werkterm shows Nerd Font symbols (for example from `lsd`, `eza --icons` or Starship) with every terminal font: the font "Symbols Nerd Font Mono" is built in and only fills in characters the selected font lacks. No Nerd Font needs to be installed.
+
 ## Log a session
 
 - One terminal: tab context menu or **Terminal > Start logging** / **Stop logging**.

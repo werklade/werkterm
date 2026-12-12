@@ -74,6 +74,9 @@
         }
       }
     },
+    "resources": {
+      "../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md"
+    },
     "license": "GPL-3.0-or-later",
     "licenseFile": "../LICENSE",
     "copyright": "Copyright (C) 2026 Marc-Andre Kolski"

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { buildFontFamily, firstFontFamily, fontFamilyMatches, groupImportedFonts, importedFontsSnapshot, isDefaultFontFamily, isKnownFontFamily, loadImportedFonts, registerImportedFont, unregisterImportedFont, visibleSystemFonts, type ImportedFont } from "./fonts";
+import { buildFontFamily, ensureSymbolFontLoaded, firstFontFamily, fontFamilyMatches, groupImportedFonts, importedFontsSnapshot, isDefaultFontFamily, isKnownFontFamily, loadImportedFonts, registerImportedFont, unregisterImportedFont, visibleSystemFonts, type ImportedFont } from "./fonts";
 import { defaultSettings } from "./settings";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -77,6 +77,25 @@ describe("imported font registration", () => {
   it("rejects when listing fails", async () => {
     vi.mocked(invoke).mockRejectedValue("FONT_READ_FAILED");
     await expect(loadImportedFonts()).rejects.toBe("FONT_READ_FAILED");
+  });
+});
+
+describe("symbol font loading", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("loads the symbol font with a private-use glyph", async () => {
+    const load = vi.fn().mockResolvedValue([]);
+    vi.stubGlobal("document", { fonts: { load } });
+    await ensureSymbolFontLoaded();
+    expect(load).toHaveBeenCalledWith('14px "Werkterm Symbols"', "\uF115");
+  });
+  it("resolves when the font load fails", async () => {
+    vi.stubGlobal("document", { fonts: { load: vi.fn().mockRejectedValue(new Error("bad")) } });
+    await expect(ensureSymbolFontLoaded()).resolves.toBeUndefined();
+  });
+  it("resolves when document.fonts is missing", async () => {
+    vi.stubGlobal("document", {});
+    await expect(ensureSymbolFontLoaded()).resolves.toBeUndefined();
   });
 });
 

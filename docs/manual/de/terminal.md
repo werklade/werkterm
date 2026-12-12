@@ -61,6 +61,8 @@ Rechtsklick im Terminal: **Kopieren**, **Einfügen**, **Alles auswählen**, **Al
 
 **Strg+Umschalt+Plus**, **Strg+Umschalt+Minus** und **Strg+Umschalt+0** (Standard), oder **Strg** + Mausrad, oder Zwei-Finger-Zoom auf dem Touchpad. Die Menüeinträge stehen unter **Ansicht**.
 
+Symbole aus Nerd Fonts (z. B. von `lsd`, `eza --icons` oder Starship) zeigt Werkterm mit jeder Terminalschrift an: Die Schrift „Symbols Nerd Font Mono“ ist eingebaut und springt nur für Zeichen ein, die der eingestellten Schrift fehlen. Eine eigene Nerd Font muss dafür nicht installiert sein.
+
 ## Sitzung protokollieren
 
 - Ein Terminal: Tab-Kontextmenü oder **Terminal > Protokoll starten** / **Protokoll stoppen**.
