@@ -1,6 +1,6 @@
 # Third-party notices
 
-Werkterm is licensed under GPL-3.0-or-later (see `LICENSE`). This file lists graphics and fonts shipped with Werkterm and the notices their licenses require. Libraries compiled into the application or bundled into its user interface are listed with their license texts in `THIRD-PARTY-LIBRARIES.md`.
+Werkterm is licensed under GPL-3.0-or-later (see `LICENSE`). This file lists graphics and fonts shipped with Werkterm and the notices their licenses require. Libraries compiled into the application or bundled into its user interface are listed with their license texts in `THIRD-PARTY-LIBRARIES.md`. The AppImage additionally contains system libraries of Ubuntu 24.04 (GTK, WebKitGTK, GStreamer and others); they are listed with their license texts and the location of their source code in `THIRD-PARTY-APPIMAGE.md`, which only the AppImage contains.
 
 ## Tabler Icons 3.50.0
 

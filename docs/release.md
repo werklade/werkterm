@@ -110,6 +110,7 @@ Inhalt von `werkterm-<version>`:
 | `release-<v>.tar` | Eingabe für `release`/`release-test` |
 | `github/SHA256SUMS` | Prüfsummen aller vier Pakete inkl. .deb, für den GitHub-Release |
 | `github/RELEASE-TEXT.md` | Release-Text (Added/Changed/Fixed, Downloads, Hinweis APT/Updater) |
+| `github/Werkterm-appimage-sources-<hash>.tar` | Nur wenn neu: Quellcode der (L)GPL-Bibliotheken im AppImage (#103), steht mit in `github/SHA256SUMS` |
 
 ```bash
 # Git Bash, im Repo; <run-id> aus der Actions-Seite oder "gh run list --workflow release.yml"
@@ -123,13 +124,22 @@ Die Pakete stichprobenartig installieren (Windows: NSIS-Installer; Linux in WSL:
 ## 4. GitHub-Release
 
 Per `gh` nach der Veröffentlichung in `stable`: Tag `v<version>`, Titel `Werkterm <version>`, Text aus
-`github/RELEASE-TEXT.md`, als „Latest“. Anhänge: die vier Pakete und `github/SHA256SUMS` (als `SHA256SUMS`). Das
-APT-Setup-Skript liegt im Repo (`install/werklade-apt-setup.sh`), nicht am Release.
+`github/RELEASE-TEXT.md`, als „Latest“. Anhänge: die vier Pakete, `github/SHA256SUMS` (als `SHA256SUMS`) und, falls
+vorhanden, `github/Werkterm-appimage-sources-<hash>.tar`. Das APT-Setup-Skript liegt im Repo
+(`install/werklade-apt-setup.sh`), nicht am Release.
 
 ```bash
 cd ../werkterm-release-<version>
-gh release create v<version> --repo werklade/werkterm --verify-tag --latest   --title "Werkterm <version>" --notes-file github/RELEASE-TEXT.md   Werkterm_<version>_amd64.AppImage Werkterm_<version>_amd64.deb Werkterm_<version>_x64-setup.exe   Werkterm_<version>_x64_en-US.msi github/SHA256SUMS
+gh release create v<version> --repo werklade/werkterm --verify-tag --latest   --title "Werkterm <version>" --notes-file github/RELEASE-TEXT.md   Werkterm_<version>_amd64.AppImage Werkterm_<version>_amd64.deb Werkterm_<version>_x64-setup.exe   Werkterm_<version>_x64_en-US.msi github/SHA256SUMS $(ls github/Werkterm-appimage-sources-*.tar 2>/dev/null)
 ```
+
+**AppImage-Quellarchiv (#103).** Das AppImage enthält `usr/lib/Werkterm/THIRD-PARTY-APPIMAGE.md` mit der URL des
+Quellarchivs der (L)GPL-Bibliotheken. Der Release-Workflow baut ein neues Archiv nur, wenn sich die Versionen
+geändert haben; sonst zeigt die URL auf den Release, an dem das Archiv schon hängt. Ein neues Archiv muss deshalb an
+genau den Release, dessen Tag in der URL steht (`v<version>` beim Tag-Lauf, `test-<version>` bei `test/<version>`).
+Prüfen: `grep -m1 releases/download squashfs-root/usr/lib/Werkterm/THIRD-PARTY-APPIMAGE.md` nach
+`./Werkterm_<v>_amd64.AppImage --appimage-extract`. Ein Release mit Quellarchiv wird nicht gelöscht, solange ein
+veröffentlichtes AppImage darauf verweist; bei alten Testbuilds dann nur die Pakete entfernen, das Archiv bleibt.
 
 Testbuilds (seit 1.3.5) bekommen ebenfalls einen GitHub-Release, als Pre-release. Anders als der stabile Release
 wird er seit 1.3.6 nach der Veröffentlichung im Testkanal per `gh` angelegt, nicht von Hand:
@@ -141,13 +151,15 @@ wird er seit 1.3.6 nach der Veröffentlichung im Testkanal per `gh` angelegt, ni
 - Anhänge: die vier Pakete und `github/SHA256SUMS`. Das `SHA256SUMS` des Artefakts deckt das `.deb` nicht ab, deshalb
   im Release-Ordner neu erzeugen:
   `sha256sum Werkterm_<v>_amd64.AppImage Werkterm_<v>_amd64.deb Werkterm_<v>_x64-setup.exe Werkterm_<v>_x64_en-US.msi | sed 's/ \*/  /' > github/SHA256SUMS`
+  Liegt ein Quellarchiv `github/Werkterm-appimage-sources-<hash>.tar` vor, danach anhängen:
+  `(cd github && sha256sum Werkterm-appimage-sources-*.tar) >> github/SHA256SUMS`
 
 ```bash
 cd ../werkterm-release-<version>
 gh release create test-<version> --repo werklade/werkterm --target test/<version> --prerelease \
   --title "Werkterm <version> (test build)" --notes-file github/RELEASE-TEXT-prerelease.md \
   Werkterm_<version>_amd64.AppImage Werkterm_<version>_amd64.deb Werkterm_<version>_x64-setup.exe \
-  Werkterm_<version>_x64_en-US.msi github/SHA256SUMS
+  Werkterm_<version>_x64_en-US.msi github/SHA256SUMS $(ls github/Werkterm-appimage-sources-*.tar 2>/dev/null)
 gh release list --limit 3   # Pre-release markiert, „Latest“ bleibt der stabile Release
 ```
 

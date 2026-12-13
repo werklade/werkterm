@@ -157,8 +157,9 @@ jobs:
         with:
           toolchain: stable
 
-      # bundleMediaFramework copies everything in /usr/lib/x86_64-linux-gnu/gstreamer-1.0 into the
-      # AppImage, so only the plugins WebKitGTK needs are installed (base: appsink; good; gl).
+      # bundleMediaFramework copies every plugin of GSTREAMER_PLUGINS_DIR (step "Select GStreamer
+      # plugins") into the AppImage, so only the plugins WebKitGTK needs are installed (base: appsink;
+      # good; gl).
       - name: Install Linux packages
         run: |
           sudo apt-get update
@@ -166,6 +167,33 @@ jobs:
             libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev \
             libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils libdbus-1-dev pkg-config \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-gl
+
+      # The AppImage source archive (#103) is built with "apt-get source"; only this runner's apt
+      # sources change.
+      - name: Enable source packages
+        run: |
+          set -euo pipefail
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          grep -q '^Types: deb deb-src$' /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get update
+
+      # aasink and cacasink (ASCII-art video sinks of plugins-good) pull in the GPL libraries libgpm
+      # and libslang and are not used by WebKitGTK (#103). linuxdeploy-plugin-gstreamer copies the
+      # files of GSTREAMER_PLUGINS_DIR and follows the links.
+      - name: Select GStreamer plugins
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/gstreamer-plugins"
+          mkdir -p "$dir"
+          for f in /usr/lib/x86_64-linux-gnu/gstreamer-1.0/*; do
+            [ -f "$f" ] || continue
+            case "$(basename "$f")" in
+              libgstaasink.so | libgstcacasink.so) continue ;;
+            esac
+            ln -s "$f" "$dir/"
+          done
+          echo "GStreamer-Plugins für das AppImage: $(ls "$dir" | wc -l)"
+          echo "GSTREAMER_PLUGINS_DIR=$dir" >> "$GITHUB_ENV"
 
       # Read-only: the signing job never writes caches (the check job saves this one).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -198,6 +226,69 @@ jobs:
           # NO_STRIP: true
         run: npm run tauri build
 
+      # THIRD-PARTY-APPIMAGE.md lists what linuxdeploy put into the AppDir, so it can only be written
+      # after a first build (#103). The source archive is reused while the versions stay the same:
+      # then the URL points to the release that already carries it.
+      - name: Write AppImage license list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          dir=src-tauri/target/release/bundle/appimage
+          appdir="$dir/Werkterm.AppDir"
+          runtime=$("$dir/Werkterm_${VERSION}_amd64.AppImage" --appimage-version 2>&1 || true)
+          commit=$(sed -n 's#.*type2-runtime/commit/\([0-9a-f]\{7,40\}\).*#\1#p' <<<"$runtime" | head -n1)
+          if [ -z "$commit" ]; then
+            echo "::error::Version der AppImage-Runtime nicht lesbar: $runtime"
+            exit 1
+          fi
+          manifest=$(node scripts/appimage-libraries.mjs manifest --appdir "$appdir" --runtime-commit "$commit")
+          archive=$(jq -r .archive <<<"$manifest")
+          if [ "$REF_TYPE" = tag ]; then
+            tag="$REF_NAME"
+          elif [[ "$REF_NAME" == test/* ]]; then
+            tag="test-${REF_NAME#test/}"
+          else
+            tag="v$VERSION"
+            echo "::warning::Weder Tag noch test/-Branch: die Quell-URL zeigt auf $tag"
+          fi
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.assets | any(.name == \"$archive\")) | .tag_name")
+          existing=${tags%%$'\n'*}
+          if [ -n "$existing" ]; then
+            echo "Quellarchiv $archive hängt schon am Release $existing"
+            tag="$existing"
+          else
+            out="$RUNNER_TEMP/appimage-sources"
+            node scripts/appimage-libraries.mjs sources --appdir "$appdir" --out-dir "$out" --runtime-commit "$commit"
+            size=$(stat -c %s "$out/$archive")
+            echo "Neues Quellarchiv $archive: $((size / 1024 / 1024)) MiB"
+            # GitHub release assets must be smaller than 2 GiB.
+            if [ "$size" -ge 2147483648 ]; then
+              echo "::error::$archive ist größer als 2 GiB und passt nicht an einen GitHub-Release"
+              exit 1
+            fi
+          fi
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$archive"
+          notice="$RUNNER_TEMP/THIRD-PARTY-APPIMAGE.md"
+          node scripts/appimage-libraries.mjs generate --appdir "$appdir" --out "$notice" \
+            --sources-url "$url" --runtime-commit "$commit"
+          jq -n --arg src "$notice" '{bundle: {linux: {appimage: {files: {"/usr/lib/Werkterm/THIRD-PARTY-APPIMAGE.md": $src}}}}}' \
+            > "$RUNNER_TEMP/appimage-files.json"
+          { echo "APPIMAGE_RUNTIME_COMMIT=$commit"; echo "APPIMAGE_SOURCES_URL=$url"; } >> "$GITHUB_ENV"
+
+      # Second run: only the AppImage, now with THIRD-PARTY-APPIMAGE.md (and a new updater signature).
+      - name: Pack AppImage with license list
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          rm -rf src-tauri/target/release/bundle/appimage
+          npm run tauri build -- --bundles appimage --config "$RUNNER_TEMP/appimage-files.json"
+
       - name: Check release binary for build paths
         run: npm run check-paths
 
@@ -222,12 +313,23 @@ jobs:
           work=$(mktemp -d)
           (cd "$work" && "$appimage" --appimage-extract >/dev/null)
           for f in usr/lib/gstreamer-1.0/libgstapp.so usr/lib/gstreamer-1.0/libgstopengl.so \
-              apprun-hooks/linuxdeploy-plugin-gstreamer.sh; do
+              apprun-hooks/linuxdeploy-plugin-gstreamer.sh usr/lib/Werkterm/THIRD-PARTY-APPIMAGE.md; do
             if [ ! -e "$work/squashfs-root/$f" ]; then
               echo "::error::$f fehlt im AppImage"
               exit 1
             fi
           done
+          for f in usr/lib/gstreamer-1.0/libgstaasink.so usr/lib/gstreamer-1.0/libgstcacasink.so \
+              usr/lib/libgpm.so.2 usr/lib/libslang.so.2; do
+            if [ -e "$work/squashfs-root/$f" ]; then
+              echo "::error::$f darf nicht im AppImage liegen (#103)"
+              exit 1
+            fi
+          done
+          # The license list must match the files of the final AppImage.
+          node scripts/appimage-libraries.mjs check --appdir "$work/squashfs-root" \
+            --file "$work/squashfs-root/usr/lib/Werkterm/THIRD-PARTY-APPIMAGE.md" \
+            --sources-url "$APPIMAGE_SOURCES_URL" --runtime-commit "$APPIMAGE_RUNTIME_COMMIT"
           echo "GStreamer-Plugins im AppImage: $(ls "$work/squashfs-root/usr/lib/gstreamer-1.0" | wc -l)"
           echo "gst-plugin-scanner: $(cd "$work/squashfs-root" && find . -name gst-plugin-scanner -print)"
           du -sh "$appimage" "$work/squashfs-root/usr/lib/gstreamer-1.0"
@@ -252,6 +354,10 @@ jobs:
           collect appimage '*.AppImage' "Werkterm_${VERSION}_amd64.AppImage"
           collect appimage '*.AppImage.sig' "Werkterm_${VERSION}_amd64.AppImage.sig"
           collect deb '*.deb' "Werkterm_${VERSION}_amd64.deb"
+          # Only when this build made a new AppImage source archive (#103).
+          for f in "$RUNNER_TEMP"/appimage-sources/Werkterm-appimage-sources-*.tar; do
+            cp -- "$f" release-out/
+          done
           if [ "$failed" -ne 0 ]; then
             find "$bundle" -maxdepth 2 -type f -print
             exit 1

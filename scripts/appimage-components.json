@@ -1,0 +1,100 @@
+{
+  "comment": "Components of the AppImage that do not come from Ubuntu packages. runtimeCommit is the AppImage type2-runtime the bundler embeds (Werkterm_<v>_amd64.AppImage --appimage-version); the versions of libfuse and squashfuse are taken from its scripts/common/install-dependencies.sh. If the build reports another runtime commit, check that script again and update this file.",
+  "runtimeCommit": "fedfad51acc2860b2916a1eef32ba4a500ff31ef",
+  "components": [
+    {
+      "name": "AppImage type2-runtime",
+      "version": "fedfad5",
+      "license": "MIT",
+      "source": "https://github.com/AppImage/type2-runtime/tree/fedfad51acc2860b2916a1eef32ba4a500ff31ef",
+      "licenseTexts": ["appimage-type2-runtime-LICENSE"],
+      "copyleft": false,
+      "archive": [
+        {
+          "url": "https://github.com/AppImage/type2-runtime/archive/fedfad51acc2860b2916a1eef32ba4a500ff31ef.tar.gz",
+          "file": "type2-runtime-fedfad51acc2860b2916a1eef32ba4a500ff31ef.tar.gz"
+        }
+      ]
+    },
+    {
+      "name": "libfuse (statically linked into the AppImage runtime, with the patch patches/libfuse/mount.c.diff of type2-runtime)",
+      "version": "3.15.0",
+      "license": "LGPL-2.1",
+      "source": "https://github.com/libfuse/libfuse/releases/tag/fuse-3.15.0",
+      "licenseTexts": [],
+      "commonLicenses": ["LGPL-2.1"],
+      "copyleft": true,
+      "archive": [
+        {
+          "url": "https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz",
+          "file": "fuse-3.15.0.tar.xz",
+          "sha256": "70589cfd5e1cff7ccd6ac91c86c01be340b227285c5e200baa284e401eea2ca0"
+        }
+      ]
+    },
+    {
+      "name": "squashfuse (statically linked into the AppImage runtime)",
+      "version": "0.5.2",
+      "license": "BSD-2-Clause",
+      "source": "https://github.com/vasi/squashfuse/releases/tag/0.5.2",
+      "licenseTexts": ["squashfuse-LICENSE"],
+      "copyleft": false
+    },
+    {
+      "name": "musl libc (statically linked into the AppImage runtime, Alpine Linux 3.21)",
+      "version": "Alpine 3.21",
+      "license": "MIT",
+      "source": "https://musl.libc.org/",
+      "licenseTexts": ["musl-COPYRIGHT"],
+      "copyleft": false
+    },
+    {
+      "name": "Zstandard (statically linked into the AppImage runtime, Alpine Linux 3.21)",
+      "version": "Alpine 3.21",
+      "license": "BSD-3-Clause",
+      "source": "https://github.com/facebook/zstd",
+      "licenseTexts": ["zstd-LICENSE"],
+      "copyleft": false
+    },
+    {
+      "name": "zlib (statically linked into the AppImage runtime, Alpine Linux 3.21)",
+      "version": "Alpine 3.21",
+      "license": "Zlib",
+      "source": "https://zlib.net/",
+      "licenseTexts": ["zlib-LICENSE"],
+      "copyleft": false
+    },
+    {
+      "name": "AppRun of AppImageKit (AppRun.wrapped)",
+      "version": "",
+      "license": "MIT",
+      "source": "https://github.com/AppImage/AppImageKit",
+      "licenseTexts": ["appimagekit-LICENSE"],
+      "copyleft": false
+    },
+    {
+      "name": "linuxdeploy and linuxdeploy-plugin-appimage (AppRun script)",
+      "version": "",
+      "license": "MIT",
+      "source": "https://github.com/linuxdeploy/linuxdeploy",
+      "licenseTexts": ["linuxdeploy-LICENSE", "linuxdeploy-plugin-appimage-LICENSE"],
+      "copyleft": false
+    },
+    {
+      "name": "linuxdeploy-plugin-gtk (apprun-hooks/linuxdeploy-plugin-gtk.sh)",
+      "version": "",
+      "license": "MIT",
+      "source": "https://github.com/linuxdeploy/linuxdeploy-plugin-gtk",
+      "licenseTexts": ["linuxdeploy-plugin-gtk-LICENSE"],
+      "copyleft": false
+    },
+    {
+      "name": "linuxdeploy-plugin-gstreamer (apprun-hooks/linuxdeploy-plugin-gstreamer.sh)",
+      "version": "",
+      "license": "no license stated by upstream",
+      "source": "https://github.com/linuxdeploy/linuxdeploy-plugin-gstreamer",
+      "licenseTexts": [],
+      "copyleft": false
+    }
+  ]
+}

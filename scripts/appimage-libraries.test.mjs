@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildManifest, checkNotice, collectLibraries, commonLicenseNames, fenced, isCopyleft,
-  licenseNames, renderNotice, resolveComponents, tableCell, writeSources,
+  licenseNames, renderNotice, runCli, tableCell, writeSources,
 } from "./appimage-libraries.mjs";
 
 const ELF = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
@@ -119,10 +119,23 @@ describe("licenses and notice", () => {
     expect(fenced("start\r\n`````\r\nend")).toBe("``````\nstart\n`````\nend\n``````");
   });
 
-  it("requires a runtime commit when a fixed component references one", () => {
-    const components = [{ name: "runtime", source: "https://example.invalid/{runtimeCommit}" }];
-    expect(() => resolveComponents(components)).toThrow(/--runtime-commit/);
-    expect(resolveComponents(components, "1234567")[0].source).toBe("https://example.invalid/1234567");
+  it("renders component versions, archives, and license texts", () => {
+    const source = "https://example.invalid/src";
+    const notice = renderNotice({
+      packages: [], sourcesUrl: "https://example.invalid/x.tar",
+      components: [
+        { name: "Library", version: "2", source, license: "GPL-3", copyleft: true,
+          licenseTexts: [], commonLicenses: ["GPL-3"], archive: [{ file: "lib.tar", url: source }] },
+        { name: "Tool", version: "", source, license: "none", copyleft: false, licenseTexts: [] },
+        { name: "Runtime", version: "1", source, license: "MIT", copyleft: false, licenseTexts: ["LICENSE"] },
+      ],
+      readCommonLicense: name => `Text of ${name}`,
+      readLicenseText: name => `Text of ${name}`,
+    });
+    expect(notice).toContain(`### Library\n\n- Version: 2\n- License: GPL-3\n- Source: ${source}\n- Copyleft: yes\n- Source archive: contained in the archive above\n\n### Tool`);
+    expect(notice).toContain(`### Tool\n\n- License: none\n- Source: ${source}\n- Copyleft: no\n\nNo license text is stated by upstream.`);
+    expect(notice).toContain("Text of LICENSE");
+    expect(notice).toContain("### GPL-3\n\n```\nText of GPL-3");
   });
 
   it("renders reproducible LF output and reports discrepancies", () => {
@@ -159,15 +172,26 @@ it("hashes sorted and deduplicated copyleft source versions", () => {
   expect(manifest.sources).toEqual([{ source: "a", version: "3" }, { source: "z", version: "1" }]);
   expect(manifest.archive).toBe(`Werkterm-appimage-sources-${manifest.hash}.tar`);
   expect(manifest.hash).toMatch(/^[a-f0-9]{12}$/);
-  expect(buildManifest(packages, "1234567").hash).toBe(
-    createHash("sha256").update("a 3\nz 1\ntype2-runtime 1234567\n").digest("hex").slice(0, 12),
+  const file = "example.tar";
+  const url = "https://example.invalid/example.tar";
+  const sha256 = "a".repeat(64);
+  const components = [{ name: "Example", archive: [{ file, url, sha256 }, { file: "other.tar", url }] }];
+  const withArchives = buildManifest(packages, components);
+  expect(withArchives.components).toEqual([{ name: "Example", file, url }, { name: "Example", file: "other.tar", url }]);
+  expect(withArchives.hash).toBe(
+    createHash("sha256").update(`a 3\ncomponent ${file} ${sha256}\ncomponent other.tar ${url}\nz 1\n`).digest("hex").slice(0, 12),
   );
+  components[0].archive[0].sha256 = "b".repeat(64);
+  expect(buildManifest(packages, components).hash).not.toBe(withArchives.hash);
 });
 
 it("stages flat source archive entries and their inventory using injected downloads", async () => {
   const { dir } = fixture();
-  const runtimeCommit = "1234567";
-  const manifest = buildManifest([{ name: "libfoo", source: "foo", sourceVersion: "1:2", copyleft: true }], runtimeCommit);
+  const url = "https://example.invalid/runtime.tar.gz";
+  const components = [{ name: "Runtime", version: "1234567", archive: [{
+    file: "runtime.tar.gz", url, sha256: createHash("sha256").update("runtime").digest("hex"),
+  }, { file: "extra.tar.gz", url: "https://example.invalid/extra.tar.gz" }] }];
+  const manifest = buildManifest([{ name: "libfoo", source: "foo", sourceVersion: "1:2", copyleft: true }], components);
   const run = vi.fn((command, args, cwd) => {
     if (command === "apt-get") {
       expect(args).toEqual(["source", "--download-only", "foo=1:2"]);
@@ -176,16 +200,57 @@ it("stages flat source archive entries and their inventory using injected downlo
     } else {
       expect(command).toBe("tar");
       expect(args.slice(2)).toEqual(["--owner=0", "--group=0", "--numeric-owner", "--mtime=@0", "--mode=644",
-        "--", "SOURCES.txt", "foo_2.dsc", "foo_2.orig.tar.gz", "type2-runtime-1234567.tar.gz"]);
+        "--", "SOURCES.txt", "extra.tar.gz", "foo_2.dsc", "foo_2.orig.tar.gz", "runtime.tar.gz"]);
       expect(readFileSync(join(cwd, "SOURCES.txt"), "utf8")).toBe(
-        "foo 1:2\n  foo_2.dsc\n  foo_2.orig.tar.gz\n\ntype2-runtime 1234567\n  type2-runtime-1234567.tar.gz\n",
+        "foo 1:2\n  foo_2.dsc\n  foo_2.orig.tar.gz\n\ncomponent Runtime 1234567\n  runtime.tar.gz\n  extra.tar.gz\n",
       );
+      expect(readFileSync(join(cwd, "runtime.tar.gz"), "utf8")).toBe("runtime");
       writeFileSync(args[1], "archive");
     }
   });
-  const fetchRuntime = vi.fn(async () => ({ ok: true, arrayBuffer: async () => new Uint8Array([0]) }));
+  const fetch = vi.fn(async () => ({ ok: true, arrayBuffer: async () => new TextEncoder().encode("runtime").buffer }));
   const outDir = join(dir, "out");
-  expect(await writeSources({ manifest, outDir, runtimeCommit, run, fetchRuntime, tempRoot: dir }))
+  expect(await writeSources({ manifest, outDir, components, run, fetch, tempRoot: dir }))
     .toBe(join(outDir, manifest.archive));
-  expect(fetchRuntime).toHaveBeenCalledExactlyOnceWith("https://github.com/AppImage/type2-runtime/archive/1234567.tar.gz");
+  expect(fetch.mock.calls).toEqual([[url], ["https://example.invalid/extra.tar.gz"]]);
+});
+
+it.each([
+  [{ ok: true, arrayBuffer: async () => new ArrayBuffer(0) }, /SHA-256 mismatch for example.tar/],
+  [{ ok: false, status: 404 }, /HTTP 404/],
+])("rejects a failed component download (%j)", async (response, error) => {
+  const { dir } = fixture();
+  const components = [{ name: "Example", version: "1", archive: [{
+    url: "https://example.invalid/example.tar", file: "example.tar", sha256: "a".repeat(64),
+  }] }];
+  const run = vi.fn();
+  await expect(writeSources({
+    manifest: buildManifest([], components), outDir: join(dir, "out"), components, run,
+    fetch: async () => response, tempRoot: dir,
+  })).rejects.toThrow(error);
+  expect(run).not.toHaveBeenCalled();
+});
+
+describe("runtime commit validation", () => {
+  const runtimeCommit = "fedfad51acc2860b2916a1eef32ba4a500ff31ef";
+  function cli() {
+    const { dir, root, appDir } = fixture();
+    mkdirSync(appDir);
+    writeFileSync(join(dir, "appimage-components.json"), JSON.stringify({ runtimeCommit, components: [] }));
+    return (command, ...args) => runCli([command, "--appdir", appDir, ...args], { scriptsDir: dir, root, run: vi.fn() });
+  }
+
+  it.each(["manifest", "generate", "check", "sources"])("requires --runtime-commit for %s", async command => {
+    await expect(cli()(command)).rejects.toThrow("--runtime-commit is required");
+  });
+
+  it.each([runtimeCommit, "fedfad5"])("accepts %s", async commit => {
+    expect(JSON.parse(await cli()("manifest", "--runtime-commit", commit))).toEqual(buildManifest([]));
+  });
+
+  it.each(["abcdef0", "fedfad"])("rejects %s with instructions to update the component metadata", async commit => {
+    await expect(cli()("manifest", "--runtime-commit", commit)).rejects.toThrow(
+      `The AppImage uses type2-runtime ${commit}, scripts/appimage-components.json was checked for ${runtimeCommit}. Check scripts/common/install-dependencies.sh of that runtime commit for the libfuse/squashfuse versions and update the file.`,
+    );
+  });
 });
