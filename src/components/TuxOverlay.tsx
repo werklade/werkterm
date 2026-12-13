@@ -1,3 +1,4 @@
+import { defaultTuxTuning, type TuxTuning } from "../lib/tux/tuning";
 import { useEffect, useRef } from "react";
 import type { Terminal } from "@xterm/xterm";
 import { createTux, TUX_COLORS, MARGIN, DIG_TIME, digSpan, IdleClock, LEAVE, platformsFromLines, stepTux, type Hole } from "../lib/tux/simulation";
@@ -18,11 +19,12 @@ export const tuxTestEvent = "werkterm:tux-test";
 const EXIT_GRACE = 250, EXIT_MAX = 1000;
 /** Frames per second and the most Tuxes per performance mode (#90). */
 export const TUX_PERFORMANCE = { normal: { fps: 30, maxTuxes: 8 }, low: { fps: 15, maxTuxes: 2 } } as const;
-export function TuxOverlay({ terminal, enabled, minutes, count, visible, active, design, performanceMode = "normal" }: { terminal: Terminal | null; enabled: boolean; minutes: number; count: number; performanceMode?: keyof typeof TUX_PERFORMANCE; visible: boolean; active: boolean; design: string }) {
+export function TuxOverlay({ terminal, enabled, minutes, count, visible, active, design, tuning = defaultTuxTuning, performanceMode = "normal" }: { terminal: Terminal | null; enabled: boolean; minutes: number; count: number; tuning?: TuxTuning; performanceMode?: keyof typeof TUX_PERFORMANCE; visible: boolean; active: boolean; design: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   // Retro designs: the text cover sits on its own layer below and is only repainted when it changes (#90).
   const backdrop = useRef<HTMLCanvasElement>(null);
   // Only the retro id restarts the overlay; switching between other designs keeps running tuxes.
+  const { speed, fall, dig } = tuning;
   const retro = retroIdForDesign(design);
   useEffect(() => {
     const target = terminal?.element;
@@ -33,6 +35,7 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
     // Retro scenes redraw only what moved: the areas of the previous frame are cleared, the rest stays (#90).
     const tracker = new DamageTracker(), tracked = trackedContext(context, tracker);
     let damage: Rect[] | null = null, coverKey = "";
+    const tuning = { speed, fall, dig };
     const mode = TUX_PERFORMANCE[performanceMode] ?? TUX_PERFORMANCE.normal;
     const clock = new IdleClock(performance.now());
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -97,7 +100,7 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
       for (let i = 0; i < tuxes.length; i++) {
         const tux = tuxes[i];
         if (motion.matches) { tux.x = terminal.cols / 2; tux.y = terminal.rows; tux.state = "walk"; }
-        else stepTux(tux, dt, platforms, terminal.rows, Math.random, holes, terminal.cols);
+        else stepTux(tux, dt, platforms, terminal.rows, Math.random, holes, terminal.cols, tuning);
         if (tux.wait > 0) continue;
         const pixel = pixelSize();
         const size = pixel * 16;
@@ -222,7 +225,7 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
       if (retro) {
         // Reduced motion: nothing runs. A terminal that is too small (or Retro Gerüst with fewer than two text rows) shows nothing either.
         if (motion.matches) return;
-        const made = createRetroSim(retro, { lines, rows: terminal.rows, cols: terminal.cols, cellWidth, cellHeight, pixel: pixelSize() }, Math.random);
+        const made = createRetroSim(retro, { lines, rows: terminal.rows, cols: terminal.cols, cellWidth, cellHeight, pixel: pixelSize() }, Math.random, undefined, tuning);
         if (!made) return;
         retroSim = made.sim; stage = made.stage;
         retroSim.maxTuxes = Math.min(retroSim.maxTuxes, mode.maxTuxes);
@@ -259,7 +262,7 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
     motion.addEventListener("change", reset);
     schedule();
     return () => { clear(); clearTimeout(startTimer); input.dispose(); output.dispose(); scroll.dispose(); grid.dispose(); resize.disconnect(); events.forEach(event => target.removeEventListener(event, activity, true)); document.removeEventListener("visibilitychange", reset); window.removeEventListener(tuxTestEvent, test); window.removeEventListener(uiScaleEvent, reset); motion.removeEventListener("change", reset); };
-  }, [terminal, enabled, minutes, count, visible, active, retro, performanceMode]);
+  }, [terminal, enabled, minutes, count, visible, active, retro, performanceMode, speed, fall, dig]);
   return <>
     <canvas ref={backdrop} aria-hidden="true" style={{ position: "absolute", pointerEvents: "none", zIndex: 3 }} />
     <canvas ref={canvas} aria-hidden="true" style={{ position: "absolute", pointerEvents: "none", zIndex: 3 }} />

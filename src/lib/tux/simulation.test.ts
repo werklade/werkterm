@@ -1,3 +1,4 @@
+import { defaultTuxTuning } from "./tuning";
 import { expect, it } from "vitest";
 import { groundAhead, MAX_FALL, TUX_COLORS, createTux, IdleClock, platformsFromLines, stepTux } from "./simulation";
 import { sprites } from "./sprites";
@@ -95,4 +96,33 @@ it("uses only dark body colours that differ from belly, beak, helmet and tools",
     expect(Math.max(r, g, b) - Math.min(r, g, b) > 20 || color === TUX_COLORS[0]).toBe(true); // not grey like the jackhammer
     expect(r > g && g > b && r - b > 40).toBe(false);                      // not brown/orange like shovel, dirt or helmet
   }
+});
+it("never digs with digging off even when the seeded walker would dig", () => {
+  const platforms = platformsFromLines(["abcdefghij"]);
+  const walk = (dig: number) => {
+    let seed = 1;
+    const random = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    const tux = createTux(4);
+    Object.assign(tux, { state: "walk", y: 0, floor: 0, age: 3 });
+    for (let i = 0; i < 100 && tux.state === "walk"; i++) {
+      stepTux(tux, .1, platforms, 10, random, [], 10, { ...defaultTuxTuning, dig });
+    }
+    return tux.state;
+  };
+  expect(walk(1)).toBe("dig");
+  expect(walk(0)).toBe("walk");
+});
+it.each([.6, 1.6])("scales the classic fall speed cap by %s", fall => {
+  const tux = createTux(4);
+  for (let i = 0; i < 10; i++) stepTux(tux, .1, [], 30, Math.random, [], 10, { ...defaultTuxTuning, fall });
+  expect(tux.vy).toBe(MAX_FALL * fall);
+});
+it("advances at double speed with bounded steps and lands on the floor", () => {
+  const platforms = platformsFromLines(["abcdefghij"]);
+  const fast = createTux(4), normal = createTux(4);
+  fast.y = normal.y = -.25;
+  stepTux(fast, .1, platforms, 10, () => 1, [], 10, { ...defaultTuxTuning, speed: 2 });
+  for (let i = 0; i < 2; i++) stepTux(normal, .1, platforms, 10, () => 1, [], 10);
+  expect(fast).toEqual(normal);
+  expect(fast).toMatchObject({ state: "walk", floor: 0 });
 });

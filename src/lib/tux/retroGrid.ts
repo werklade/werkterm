@@ -1,3 +1,4 @@
+import { defaultTuxTuning, type TuxTuning } from "./tuning";
 import type { RetroId } from "./retroSprites";
 // Shared pieces of the three retro simulations: text grid, particles, floors, idle-time limit.
 // Everything works in virtual pixels where one sprite pixel is PX (= 2) pixels; a Tux is 32 pixels high.
@@ -200,7 +201,7 @@ export abstract class SimBase {
   exiting = false;
   readonly parts = new Particles();
   protected nextId = 1;
-  constructor(readonly grid: Grid, protected readonly rng: Rng, readonly leaveAfter: number = LEAVE_AFTER) {}
+  constructor(readonly grid: Grid, protected readonly rng: Rng, readonly leaveAfter: number = LEAVE_AFTER, protected readonly tuning: TuxTuning = defaultTuxTuning) {}
   /** Closing and nothing left on stage: the overlay may stop. */
   abstract get done(): boolean;
   protected abstract step(dt: number): void;
@@ -216,7 +217,9 @@ export abstract class SimBase {
     this.startExit();
   }
   update(dt: number): void {
-    const total = clamp(dt, 0, 0.1), n = Math.max(1, Math.ceil(total * 45)), h = total / n;
+    // The exit after user input must finish within the overlay's real-time budget (EXIT_MAX), so it never runs slowed down.
+    const speed = this.exiting ? Math.max(1, this.tuning.speed) : this.tuning.speed;
+    const total = clamp(dt, 0, 0.1) * speed, n = Math.max(1, Math.ceil(total * 45)), h = total / n;
     for (let i = 0; i < n; i++) {
       this.time += h;
       if (!this.closing && this.time > this.leaveAfter) this.closing = true;

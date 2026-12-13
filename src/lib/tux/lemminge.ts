@@ -1,3 +1,4 @@
+import { defaultTuxTuning, type TuxTuning } from "./tuning";
 import { flip, pick, rint, rnd, clamp, SimBase, Surfaces, type Dir, type Grid, type Plank, type Rng } from "./retroGrid";
 // Retro Lemminge: Tuxes drop out of a hatch and walk on soil. Only every 2nd row (counted from the ground) is soil;
 // the rows in between stay readable text without floor, so one level is two rows. Words of digits and paths are
@@ -47,8 +48,8 @@ export class LemmingeSim extends SimBase {
   private umbrellaIn: number;
   private climbIn: number;
   private readonly surfaces: Surfaces;
-  constructor(grid: Grid, readonly groundRow: number, rng: Rng, leaveAfter?: number) {
-    super(grid, rng, leaveAfter);
+  constructor(grid: Grid, readonly groundRow: number, rng: Rng, leaveAfter?: number, tuning: TuxTuning = defaultTuxTuning) {
+    super(grid, rng, leaveAfter, tuning);
     this.doorX = grid.width - 70;
     this.umbrellaIn = rint(rng, 3, 4);
     this.climbIn = rint(rng, 4, 5);
@@ -110,7 +111,7 @@ export class LemmingeSim extends SimBase {
   begin(t: LemmingeTux, kind: LemmingeRole): boolean {
     if (t.state !== "walk") return false;
     if (kind === "dig" || kind === "tunnel" || kind === "diag") {
-      if (t.row < 0 || t.row >= this.groundRow) return false;
+      if (this.tuning.dig === 0 || t.row < 0 || t.row >= this.groundRow) return false;
       const c = this.grid.colOf(t.x), st = this.digStatus(kind, t.row, c, t.dir);
       if (st === "no") return false;
       t.x = (c + 0.5) * this.grid.cw;
@@ -207,9 +208,10 @@ export class LemmingeSim extends SimBase {
   private fall(t: LemmingeTux, dt: number): void {
     if (t.state === "fall" && t.umbrella && t.y - t.fallStart > 18) { t.state = "float"; t.t = 0; this.stats.floated++; }
     if (t.state === "float") {
-      t.vy = t.vy > FLOAT_V ? Math.max(FLOAT_V, t.vy - 1800 * dt) : Math.min(FLOAT_V, t.vy + 400 * dt);
+      const floatV = FLOAT_V * this.tuning.fall;
+      t.vy = t.vy > floatV ? Math.max(floatV, t.vy - 1800 * dt * this.tuning.fall) : Math.min(floatV, t.vy + 400 * dt * this.tuning.fall);
       t.x = clamp(t.x + Math.sin(t.t * 3 + t.id) * 9 * dt, 12, this.grid.width - 12);
-    } else t.vy += GRAV * dt;
+    } else t.vy += GRAV * dt * this.tuning.fall;
     const ny = t.y + t.vy * dt, s = this.surfaces.landing(t.x, t.y, ny);
     if (s) { this.land(t, s); return; }
     t.y = ny;
@@ -227,9 +229,12 @@ export class LemmingeSim extends SimBase {
     }
     if (t.row !== this.groundRow && t.cool <= 0 && t.t > 1.2 && !this.closing) {
       const r = this.rng();
-      if (t.row >= 0 && r < 0.06 * dt) this.begin(t, r < 0.025 * dt ? "dig" : r < 0.045 * dt ? "tunnel" : "diag");
-      else if (r < 0.09 * dt) this.begin(t, "build");
-      else if (r < 0.105 * dt) this.begin(t, "stop");
+      const dig = t.row >= 0 ? this.tuning.dig : 1;
+      // Shift the build and stop bands by the change in digging probability, keeping their widths.
+      const shift = 0.06 * (dig - 1);
+      if (t.row >= 0 && r < 0.06 * dt * dig) this.begin(t, r < 0.025 * dt * dig ? "dig" : r < 0.045 * dt * dig ? "tunnel" : "diag");
+      else if (r < (0.09 + shift) * dt) this.begin(t, "build");
+      else if (r < (0.105 + shift) * dt) this.begin(t, "stop");
       if (t.state !== "walk") return;
     }
     const nx = t.x + t.dir * WALK * dt;

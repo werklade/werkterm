@@ -1,6 +1,7 @@
+import { defaultTuxTuning } from "./tuning";
 import { describe, expect, it } from "vitest";
 import { Grid } from "./retroGrid";
-import { LemmingeSim, POP_GAP, POP_TIME, RISE, STEPS, type LemmingeTux } from "./lemminge";
+import { FLOAT_V, GRAV, LemmingeSim, POP_GAP, POP_TIME, RISE, STEPS, type LemmingeTux } from "./lemminge";
 
 function seeded(seed: number) { let s = seed; return () => { s = (s * 1664525 + 1013904223) % 4294967296; return s / 4294967296; }; }
 const full = "x".repeat(80);
@@ -8,9 +9,9 @@ const full = "x".repeat(80);
  * 16 x 80 terminal, cells 9 x 20, ground in row 9 unless given: soil rows are 9, 7, 5, 3, 1 (every 2nd row from the
  * ground), the rows in between are text without floor.
  */
-function make(textRows: Record<number, string>, seed = 1, ground = 9): LemmingeSim {
+function make(textRows: Record<number, string>, seed = 1, ground = 9, tuning = defaultTuxTuning): LemmingeSim {
   const lines = Array.from({ length: 16 }, (_, r) => textRows[r] ?? "");
-  const sim = new LemmingeSim(new Grid(lines, 16, 80, 9, 20, 2, { bottom: ground, steel: true }), ground, seeded(seed));
+  const sim = new LemmingeSim(new Grid(lines, 16, 80, 9, 20, 2, { bottom: ground, steel: true }), ground, seeded(seed), undefined, tuning);
   sim.spawnT = 1e9;
   return sim;
 }
@@ -192,4 +193,37 @@ describe("Retro Lemminge exit on activity", () => {
     expect(Math.min(POP_GAP, 0.5 / xs.length) * (xs.length - 1) + POP_TIME).toBeLessThanOrEqual(0.75);
     expect(sim.stats.died).toBe(0);
   });
+});
+
+it.each([[.01, "dig", "build"], [.035, "tunnel", "stop"], [.051, "diag", "walk"]])("skips the digging role at roll %s when digging is off", (roll, normal, off) => {
+  const walk = (dig: number) => {
+    const grid = new Grid(Array.from({ length: 16 }, (_, r) => r === 5 ? full : ""), 16, 80, 9, 20, 2, { bottom: 9, steel: true });
+    const sim = new LemmingeSim(grid, 9, () => roll * .02, undefined, { ...defaultTuxTuning, dig });
+    sim.spawnT = 1e9;
+    const tux = walker(sim, 5, 10);
+    tux.cool = 0; tux.t = 2;
+    sim.update(.02);
+    return tux.state;
+  };
+  expect(walk(1)).toBe(normal);
+  expect(walk(0)).toBe(off);
+});
+
+it.each([.6, 1.6])("scales gravity and float speed by %s while keeping safe fall distances", fall => {
+  const sim = make({ 5: full }, 1, 9, { ...defaultTuxTuning, fall });
+  const safe = walker(sim, 5, 10); dropFrom(sim, safe, 3);
+  sim.update(.02);
+  expect(safe.vy).toBeCloseTo(GRAV * .02 * fall);
+  run(sim, 3, () => safe.state !== "fall");
+  expect(safe.state).toBe("walk");
+
+  const unsafe = walker(sim, 5, 30); dropFrom(sim, unsafe, 1);
+  run(sim, 3, () => unsafe.state !== "fall");
+  expect(unsafe.state).toBe("die");
+
+  const floating = walker(sim, 5, 50, 1, { umbrella: true }); dropFrom(sim, floating, 1);
+  run(sim, 3, () => floating.state === "float" && floating.vy === FLOAT_V * fall);
+  expect(floating.vy).toBe(FLOAT_V * fall);
+  run(sim, 6, () => floating.state === "walk");
+  expect(floating.state).toBe("walk");
 });

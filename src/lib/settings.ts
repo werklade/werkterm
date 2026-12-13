@@ -16,6 +16,7 @@ export interface Settings {
   design: string;
   iconSet: string;
   tuxEnabled: boolean; tuxIdleMinutes: number; tuxCount: number;
+  tuxSpeed: "slow" | "normal" | "fast" | "faster"; tuxFall: "slow" | "normal" | "fast"; tuxDig: "off" | "low" | "normal" | "high";
   /** "low": 15 instead of 30 frames per second and at most 2 Tuxes, for weak graphics or busy compositors (#90). Per device (see localOnlyKeys): graphics differ between devices. */
   tuxPerformance: "normal" | "low";
   logFolder: string; logAllSessions: boolean; logStripAnsi: boolean; pasteConfirm: import("./paste").PasteConfirm;
@@ -100,7 +101,7 @@ export const defaultSettings: Settings = {
   toolOpening: "tab",
   design: "Werklade Dunkel",
   iconSet: "Werklade",
-  tuxEnabled: true, tuxIdleMinutes: 10, tuxCount: 4, tuxPerformance: "normal",
+  tuxEnabled: true, tuxIdleMinutes: 10, tuxCount: 4, tuxSpeed: "normal", tuxFall: "normal", tuxDig: "normal", tuxPerformance: "normal",
   logFolder: "", logAllSessions: false, logStripAnsi: true, pasteConfirm: "multiline", pasteRemember: emptyPasteRemember(),
   copyOnSelect: true, rightClick: "menu",
   confirmCloseSsh: true,
@@ -136,6 +137,9 @@ export function normalizeSettings(input: unknown): Settings {
   }
   result.lineTimeFormat = normalizeLineTimePattern(v.lineTimeFormat);
   if (v.toolOpening === "window") result.toolOpening = v.toolOpening;
+  if (v.tuxSpeed === "slow" || v.tuxSpeed === "normal" || v.tuxSpeed === "fast" || v.tuxSpeed === "faster") result.tuxSpeed = v.tuxSpeed;
+  if (v.tuxFall === "slow" || v.tuxFall === "normal" || v.tuxFall === "fast") result.tuxFall = v.tuxFall;
+  if (v.tuxDig === "off" || v.tuxDig === "low" || v.tuxDig === "normal" || v.tuxDig === "high") result.tuxDig = v.tuxDig;
   if (v.tuxPerformance === "normal" || v.tuxPerformance === "low") result.tuxPerformance = v.tuxPerformance;
   if (v.rightClick === "menu" || v.rightClick === "paste") result.rightClick = v.rightClick;
   if (typeof v.logFolder === "string") result.logFolder = v.logFolder;
