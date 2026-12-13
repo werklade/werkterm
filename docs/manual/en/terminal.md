@@ -10,7 +10,7 @@ Tabs, split views, MultiExec, pasting, logging and the monitoring bar. This page
 
 - **+** in the tab bar opens a local terminal (**Ctrl+Shift+T**). The menu next to it (**Choose shell**) offers more shells.
 - On Windows, PowerShell 7, Windows PowerShell 5.1, **Command Prompt** and every WSL distribution (**WSL: <name>**) appear. Entries with **(Administrator)** start with elevated rights; they exist only with an MSI installation for all users, see [docs/elevate.md](../../elevate.md).
-- Local shell tabs are named `user@computer` like SSH tabs, so it is clear which computer the shell runs on; the shell (for example PowerShell) is in the tooltip. WSL and tool tabs keep their names, a custom tab name wins. Turn it off: **Settings > Terminal > Show user and computer in local shell tabs**.
+- Local shell tabs are named `user@computer` like SSH tabs, so it is clear which computer the shell runs on; the shell (for example PowerShell) is in the tooltip. WSL and tool tabs keep their names, a custom tab name wins. Turn it off: **Settings > Terminal > Show user and computer in local shell tabs**. Under **Settings > Terminal > Show user and host instead of the session name in saved session tabs**, saved SSH tabs can show `user@host` (or just the host if there is no user) and Telnet tabs can show the host.
 - With many tabs, use the arrows **Scroll tabs left/right**, the mouse wheel and **Show open tabs**.
 - Right-click a tab: **Rename tab**, **Use original name**, start/stop logging, open log folder, close tab. The name applies only to the open session.
 - **Ctrl+Shift+W** closes the active tab.

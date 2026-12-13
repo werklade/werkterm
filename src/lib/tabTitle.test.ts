@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { cleanTabTitle, displayTitle, localTabTitle } from "./tabTitle";
+import { cleanTabTitle, displayTitle, localTabTitle, sessionTabTitle } from "./tabTitle";
+import { sessionTarget, type SavedSession } from "./sessions";
 
 it("removes C0, DEL and C1 controls and collapses whitespace", () => {
   expect(cleanTabTitle("  A\x00\x1bB\t\n\r  C\x7f\x80\x9f D  ")).toBe("AB C D");
@@ -57,4 +58,60 @@ it("uses the identity for an administrator shell profile and restores it after a
   expect(named.tooltip).toBe("PowerShell (Administrator) – marc@WS-01");
   expect(displayTitle(named)).toBe("Custom");
   expect(displayTitle({ ...named, customTitle: undefined })).toBe("marc@WS-01");
+});
+
+const savedSession: SavedSession = {
+  kind: "ssh", id: "production", name: "Production", folder: "", host: "server.test",
+  port: 2200, user: "alice", auth: { type: "default" }, source: null,
+};
+const savedTab = { kind: "ssh", title: savedSession.name, tooltip: "Production – via Gateway" } as const;
+
+it.each([
+  [savedSession, undefined, "alice@server.test"],
+  [{ ...savedSession, user: null }, undefined, "server.test"],
+  [savedSession, "bob", "bob@server.test"],
+  [{ ...savedSession, host: "2001:db8::1" }, undefined, "alice@[2001:db8::1]"],
+] as const)("uses the actual SSH target without the port (%j, override %s)", (session, override, title) => {
+  expect(sessionTabTitle({ ...savedTab, target: sessionTarget(session, override) }, true, session)).toEqual({
+    title, tooltip: `Production – ${title} – via Gateway`,
+  });
+});
+
+it("falls back to the saved SSH user and host when the target is missing", () => {
+  expect(sessionTabTitle(savedTab, true, savedSession).title).toBe("alice@server.test");
+  expect(sessionTabTitle(savedTab, true, { ...savedSession, user: null }).title).toBe("server.test");
+});
+
+it("shows only the host for a saved Telnet tab", () => {
+  const session = { ...savedSession, kind: "telnet", port: 23 };
+  expect(sessionTabTitle({ ...savedTab, kind: "telnet", target: sessionTarget(session), tooltip: session.name }, true, session))
+    .toEqual({ title: "server.test", tooltip: "Production – server.test" });
+});
+
+it("preserves the title and tooltip when disabled, unsaved or serial", () => {
+  const previous = { title: savedTab.title, tooltip: savedTab.tooltip };
+  expect(sessionTabTitle(savedTab, false, savedSession)).toEqual(previous);
+  expect(sessionTabTitle(savedTab, true, undefined)).toEqual(previous);
+  expect(sessionTabTitle({ ...savedTab, kind: "serial" }, true, { ...savedSession, kind: "serial" })).toEqual(previous);
+});
+
+it("keeps the current session name in the tooltip after the session was renamed", () => {
+  const openedAsIdentity = { title: "alice@server.test", tooltip: "alice@server.test – via Gateway" };
+  expect(sessionTabTitle({ ...savedTab, ...openedAsIdentity }, true, savedSession))
+    .toEqual({ title: "alice@server.test", tooltip: "Production – alice@server.test – via Gateway" });
+  expect(sessionTabTitle(savedTab, true, { ...savedSession, name: "alice@server.test" }))
+    .toEqual({ title: "alice@server.test", tooltip: "alice@server.test – via Gateway" });
+});
+
+it("names telnet tabs after the connected host, not an edited session", () => {
+  expect(sessionTabTitle({ ...savedTab, kind: "telnet", target: "telnet://old.test:23" }, true, { ...savedSession, kind: "telnet", host: "new.test" }).title)
+    .toBe("old.test");
+  expect(sessionTabTitle({ ...savedTab, kind: "telnet", target: "telnet://[2001:db8::1]:23" }, true, { ...savedSession, kind: "telnet" }).title)
+    .toBe("[2001:db8::1]");
+});
+
+it("displays the custom name until it is reset", () => {
+  const tab = sessionTabTitle(savedTab, true, savedSession);
+  expect(displayTitle({ ...tab, customTitle: "Custom" })).toBe("Custom");
+  expect(displayTitle({ ...tab, customTitle: undefined })).toBe("alice@server.test");
 });
