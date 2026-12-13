@@ -1,8 +1,8 @@
 //! Read-only lookup of renewals prepared on the server, for the certificate scan.
 //!
 //! A prepared renewal is a period folder newer than the certificate's current period that
-//! holds a key and/or CSR but no certificate yet. Only listings are used; files are never read.
-use super::{Layout, Store, basename};
+//! holds a key and/or CSR but no certificate yet. File contents are never read.
+use super::{Layout, Store, basename, install::PathCache};
 use crate::certs::server::{
     ServerConfig,
     discovery::{Discovery, ReadError, child_path},
@@ -33,10 +33,11 @@ pub(in crate::certs::server) struct PreparedPeriods {
 
 type Listing = Vec<(String, FileKind)>;
 
-/// Caches listings for one scan so shared folders are listed once.
+/// Caches listings and alias resolution metadata for one scan.
 #[derive(Default)]
 pub(in crate::certs::server) struct PreparedLookup {
     listings: HashMap<String, Result<Listing, ReadError>>,
+    paths: PathCache,
 }
 
 /// Orders periods by end, then start month.
@@ -146,8 +147,8 @@ impl<R: RemoteWrite> Discovery<'_, R> {
         }
     }
 
-    /// Lists renewals prepared next to `certificate`. Certificates outside the configured store
-    /// layout cost no remote calls.
+    /// Lists renewals prepared next to `certificate`. Paths outside the scheme folder cost no
+    /// remote calls.
     pub(in crate::certs::server) async fn prepared_periods(
         &mut self,
         lookup: &mut PreparedLookup,
@@ -158,10 +159,15 @@ impl<R: RemoteWrite> Discovery<'_, R> {
         if validate_write_path(certificate).is_err() {
             return Ok(PreparedPeriods::default());
         }
-        let Ok(Some(store)) = Store::locate(config, certificate) else {
+        let Ok(store_path) =
+            Store::certificate_path(self, &mut lookup.paths, config, certificate).await
+        else {
             return Ok(PreparedPeriods::default());
         };
-        let certificate_name = basename(certificate);
+        let Ok(Some(store)) = Store::locate(config, &store_path) else {
+            return Ok(PreparedPeriods::default());
+        };
+        let certificate_name = basename(&store_path);
         let default_key = format!("{}.key", store.domain);
         let preferred_key = key
             .filter(|key| validate_write_path(key).is_ok())

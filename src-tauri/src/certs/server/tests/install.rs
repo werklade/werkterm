@@ -56,12 +56,11 @@ fn fixture(nested: bool) -> Fixture {
     let new_chain = format!("{cert}/issuer chain.pem");
     let key_pair = KeyPair::generate().unwrap();
     let old_pem = certificate(&[HOST, "shop.example.test"], 4, &key_pair);
-    let csr_der = CertificateParams::new(vec![HOST.into()])
-        .unwrap()
-        .serialize_request(&key_pair)
-        .unwrap()
-        .der()
-        .to_vec();
+    let mut csr_params =
+        CertificateParams::new(vec![HOST.into(), "shop.example.test".into()]).unwrap();
+    csr_params.distinguished_name.push(DnType::CommonName, HOST);
+    let signed_csr = csr_params.serialize_request(&key_pair).unwrap();
+    let csr_der = signed_csr.der().to_vec();
     let old_der = parse_x509_pem(old_pem.as_bytes()).unwrap().1.contents;
     let fingerprint = crate::certs::view::view_bytes(old_pem.as_bytes(), None, NOW)
         .unwrap()
@@ -73,6 +72,8 @@ fn fixture(nested: bool) -> Fixture {
         install_includes: format!("Included configuration files:\n  (*) {CONF}\n"),
         nopasswd: true,
         install_public: Some((old_der, csr_der)),
+        generated_csr: signed_csr.pem().unwrap(),
+        openssl_path: Some("/usr/bin/openssl\n".into()),
         ..FakeRemote::default()
     };
     for (path, mode) in [
@@ -87,6 +88,7 @@ fn fixture(nested: bool) -> Fixture {
     }
     remote.tree.get_mut(&old_certificate).unwrap().meta.uid = Some(42);
     remote.tree.get_mut(&old_certificate).unwrap().meta.gid = Some(43);
+    remote.file(&old_certificate, old_pem, false);
     let mut config = config();
     config.sudo = true;
     if nested {
@@ -113,6 +115,14 @@ fn fixture(nested: bool) -> Fixture {
 }
 
 impl Fixture {
+    fn use_certificate_alias(&mut self, alias: &str) -> Value {
+        // Fake file reads do not traverse the metadata tree.
+        let contents = self.remote.files[&self.old_certificate].clone();
+        self.remote.files.insert(alias.into(), contents);
+        self.config_file(Some(alias), false);
+        json!({"certificatePath": alias, "fingerprintSha256": self.fingerprint})
+    }
+
     fn config_file(&mut self, cert_alias: Option<&str>, unresolved: bool) {
         let certificate = cert_alias.unwrap_or(&self.old_certificate);
         let include = if unresolved {
@@ -177,6 +187,151 @@ impl Fixture {
             OffsetDateTime::from_unix_timestamp(NOW).unwrap(),
         )
         .await
+    }
+}
+
+#[tokio::test]
+async fn prepares_and_plans_install_through_certificate_aliases() {
+    for (nested, file_link, absolute) in [
+        (false, false, false),
+        (false, false, true),
+        (true, false, false),
+        (false, true, true),
+    ] {
+        let mut f = fixture(nested);
+        let (link, alias, old, new) = if file_link {
+            let link = "/certs/current.crt".to_owned();
+            (
+                link.clone(),
+                link,
+                f.old_certificate.clone(),
+                f.new_certificate.clone(),
+            )
+        } else {
+            let old_dir = f.old_certificate.strip_suffix("/site.crt").unwrap();
+            let new_dir = f.new_certificate.strip_suffix("/site.crt").unwrap();
+            let (parent, old_name) = old_dir.rsplit_once('/').unwrap();
+            let new_name = new_dir.rsplit_once('/').unwrap().1;
+            let link = format!("{parent}/{HOST}-current");
+            let alias = format!("{link}/site.crt");
+            let (old, new) = if absolute {
+                (old_dir, new_dir)
+            } else {
+                (old_name, new_name)
+            };
+            (link, alias, old.to_owned(), new.to_owned())
+        };
+        f.link(&link, &old);
+        let target = f.use_certificate_alias(&alias);
+        let install_public = f.remote.install_public.take();
+        let period = json!({"from":[2026,7],"to":[2027,1]});
+        let expected_key = f.key.clone();
+        f.remote.tree.remove(&f.key);
+        f.remote.tree.remove(&f.csr);
+        for path in [&f.key, &f.csr] {
+            f.remote.tree.remove(path.rsplit_once('/').unwrap().0);
+        }
+        let plan = renewal_plan_with_period(
+            &mut f.remote,
+            &f.config,
+            target.clone(),
+            Some(period.clone()),
+        )
+        .await
+        .unwrap();
+        let previous = f.old_certificate.rsplit('/').nth(1).unwrap();
+        assert_eq!(plan["previousPeriod"], previous);
+        assert_eq!(plan["previousFiles"]["certificate"], alias);
+        assert_eq!(plan["keyPath"], expected_key);
+        if nested {
+            f.csr = format!("/requests/{HOST}/{NEW}/{HOST}.csr");
+        } else {
+            f.csr = format!("/certs/{HOST}-{NEW}/{HOST}.csr");
+        }
+        assert_eq!(plan["csrPath"], f.csr);
+        let expect = json!({
+            "periodName": NEW,
+            "keyPath": plan["keyPath"],
+            "csrPath": plan["csrPath"],
+            "names": plan["names"],
+            "create": plan["create"].as_array().unwrap().iter().map(|entry| &entry["path"]).collect::<Vec<_>>(),
+        });
+        f.remote.key_to_generate.clone_from(&f.key);
+        let temp = tempfile::tempdir().unwrap();
+        let prepared = renewal::prepare::prepare(
+            &mut f.remote,
+            &f.config,
+            &|| Box::pin(async { Ok(None) }),
+            &mut SudoStatus::Nopasswd,
+            renewal::prepare::Options {
+                target: serde_json::from_value(target.clone()).unwrap(),
+                expect: serde_json::from_value(expect).unwrap(),
+                period: Some(serde_json::from_value(period).unwrap()),
+                key: serde_json::from_value(json!({"kind":"ec", "curve":"P-256"})).unwrap(),
+                subject_org: None,
+                store: serde_json::from_value(json!({"base": temp.path()})).unwrap(),
+            },
+            OffsetDateTime::now_utc(),
+        )
+        .await
+        .unwrap();
+        let prepared = serde_json::to_value(prepared).unwrap();
+        assert_eq!(prepared["keyPath"], f.key);
+        assert_eq!(prepared["csrPath"], f.csr);
+        let scanned = scan(&mut f.remote, &f.config, None).await;
+        let summary = &scanned["vhosts"][0]["certificates"][0];
+        assert_eq!(summary["path"], alias);
+        assert_eq!(
+            summary["preparedPeriods"],
+            json!([
+                {"period": NEW, "keyPath": f.key, "csrPath": f.csr}
+            ])
+        );
+        f.remote.install_public = install_public;
+        let mut options = f.options(false);
+        options.target = serde_json::from_value(target).unwrap();
+        let install = serde_json::to_value(f.plan(options).await.unwrap()).unwrap();
+        assert_eq!(install["certificate"]["path"], f.new_certificate);
+        assert_eq!(install["checks"]["keyMatchesCertificate"], true);
+        assert_eq!(
+            install["symlinkChanges"],
+            json!([
+                {"link": link, "currentTarget": old, "newTarget": new}
+            ])
+        );
+        assert!(f.remote.file_reads.contains(&alias));
+        assert!(!f.remote.file_reads.contains(&f.old_certificate));
+    }
+}
+
+#[tokio::test]
+async fn invalid_certificate_aliases_keep_renewal_local() {
+    let link = "/certs/current";
+    let alias = "/certs/current/site.crt";
+    for target in ["/outside", "current", "missing", "hop-0"] {
+        let mut f = fixture(false);
+        f.link(link, target);
+        let old_dir = f.old_certificate.rsplit_once('/').unwrap().0.to_owned();
+        // A chain that leaves the scheme and comes back is also rejected.
+        f.link("/outside", &old_dir);
+        for i in 0..8 {
+            let next = if i == 7 {
+                old_dir.clone()
+            } else {
+                format!("hop-{}", i + 1)
+            };
+            f.link(&format!("/certs/hop-{i}"), &next);
+        }
+        let target = f.use_certificate_alias(alias);
+        let plan = renewal_plan(&mut f.remote, &f.config, target)
+            .await
+            .unwrap();
+        assert_eq!(plan["layout"], "none");
+        assert_eq!(plan["create"], json!([]));
+        let scanned = scan(&mut f.remote, &f.config, None).await;
+        let summary = &scanned["vhosts"][0]["certificates"][0];
+        assert_eq!(summary["path"], alias);
+        assert_eq!(summary["preparedPeriods"], json!([]));
     }
 }
 

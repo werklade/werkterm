@@ -166,8 +166,8 @@ For a server certificate, Werkterm creates a key and a CSR for the next period. 
 
 Where key and CSR are created depends on the server:
 
-- **With a scheme folder:** Werkterm creates key and CSR with `openssl` on the server, in a new period folder next to the current one (owner root, key 0600, CSR 0644). Werkterm never reads the private key; it only checks the returned CSR (signature, names). sudo works as for the query. If a step fails, Werkterm removes what it created.
-- **Without a scheme folder**, or for a certificate outside the scheme (for example a `-current` folder that is a symlink): key and CSR are created locally in a request folder in the main folder. Optionally a passphrase protects the key.
+- **With a scheme folder:** Werkterm creates key and CSR with `openssl` on the server, in a new period folder next to the current one (owner root, key 0600, CSR 0644). Werkterm never reads the private key; it only checks the returned CSR (signature, names). sudo works as for the query. If a step fails, Werkterm removes what it created. Werkterm follows symlinks such as `<domain>-current` to certificates within the scheme folder. Installation retargets the links to the new period.
+- **Without a scheme folder**, or for a certificate outside the scheme: key and CSR are created locally in a request folder in the main folder. Optionally a passphrase protects the key.
 
 Renewals in server mode appear only in the section of their server, not in the local list:
 
@@ -225,7 +225,7 @@ Revert after a successful installation (rollback):
 
 Limits:
 
-- Certificates outside the scheme, for example a `-current` folder that is a symlink, cannot yet be prepared in server mode (see above) and therefore cannot be installed this way.
+- Certificates outside the scheme can only be prepared locally and cannot be installed this way.
 - Werkterm never changes the file behind `SSLCACertificateFile`.
 - Reloading works only with the `apache2` service as on Debian/Ubuntu. With other layouts (for example `httpd` on RHEL) Werkterm reports that Apache is not running; reload Apache by hand then.
 - Werkterm changes the configuration only if it can be adjusted unambiguously. With `Include`, macros, variables or shared symlinks it refuses (**The Apache configuration cannot be adjusted unambiguously …**); change the configuration by hand then.
