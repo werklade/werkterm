@@ -189,7 +189,7 @@ Voraussetzungen:
 - Das ausgestellte Zertifikat ist importiert. Ist es schon das ausgelieferte, bietet Werkterm die Installation nicht an.
 - Der Server ist abgefragt, die Karte des vhosts ist sichtbar.
 - sudo ist für den Server aktiviert (**Schlüssel und geschützte Konfiguration mit sudo lesen**): entweder `NOPASSWD` oder ein im Schlüsselbund gespeichertes **sudo-Passwort**. Ohne sudo ist die Installation gesperrt.
-- Das Neuladen erwartet den Dienst `apache2` wie unter Debian/Ubuntu (systemd-Unit `apache2` bzw. PID-Datei `/var/run/apache2/apache2.pid` oder `/run/apache2/apache2.pid`).
+- Neuladen unterstützt `apache2` (Debian/Ubuntu) und `httpd` (RHEL/Rocky/Alma/Fedora).
 
 Warnung: Die Installation ändert Dateien auf dem Server (neue Dateien und Ordner, Zeilen der Apache-Konfiguration, ggf. Symlinks). Vorher die Vorschau lesen. Nicht gegen einen produktiven Server ausführen, dessen Rückweg man nicht geprüft hat.
 
@@ -204,7 +204,7 @@ Warnung: Die Installation ändert Dateien auf dem Server (neue Dateien und Ordne
 4. **Auf Server installieren** klicken. Werkterm führt genau den Plan aus, den die Vorschau zeigt. Hat sich die Serverkonfiguration seitdem geändert, installiert es nichts und meldet das; dann **Vorschau neu laden** wählen.
    Ablauf auf dem Server: Sicherung der Originale samt `revert.sh` anlegen, Ordner und Zertifikatsdatei anlegen, Schlüsselprüfung auf dem Server (`openssl`, öffentlicher Schlüssel von Zertifikat und Schlüssel), danach Kettendatei, Konfigurationszeilen und Symlinks ändern und mit `apache2ctl configtest` (bzw. `apachectl configtest`) prüfen. Die Schlüsselprüfung läuft, bevor Konfiguration oder Symlinks geändert werden. Apache läuft in dieser Zeit unverändert weiter.
 5. Das Ergebnis lesen (**Installiert**): Konfigurationstest und Schlüsselprüfung, geänderte Dateien und Symlinks, Sicherungsordner und die Befehle zum **Zurücksetzen**. Mit **Befehle kopieren** übernehmen. Der Hinweis **Apache nutzt noch die alte Konfiguration.** bleibt, bis Apache neu geladen ist.
-6. **Apache neu laden** wählen und mit **Jetzt neu laden** bestätigen. Werkterm führt zuerst den Konfigurationstest aus. Ist systemd auf dem Server vorhanden, lädt es mit `systemctl reload apache2` (Methode: systemctl reload); sonst sendet es das Signal USR1 an den über die PID-Datei gefundenen und geprüften Apache-Hauptprozess (Methode: graceful). Offene Verbindungen bleiben bestehen. Werkterm startet einen gestoppten Apache nie; ist er nicht aktiv, meldet es **Apache läuft nicht. Den Dienst starten und erneut laden.**
+6. **Apache neu laden** wählen und mit **Jetzt neu laden** bestätigen. Werkterm führt zuerst den Konfigurationstest aus. Ist systemd auf dem Server vorhanden, lädt es den ersten aktiven Dienst aus `apache2` und `httpd` mit `systemctl reload` neu (Methode: systemctl reload); sonst sendet es das Signal USR1 an den über Apaches konfigurierte PID-Datei oder einen Standardpfad gefundenen und geprüften Apache-Hauptprozess (Methode: graceful). Offene Verbindungen bleiben bestehen. Werkterm startet einen gestoppten Apache nie; ist er nicht aktiv, meldet es **Apache läuft nicht. Den Dienst starten und erneut laden.**
 7. Im Abschnitt **Ausgeliefertes Zertifikat prüfen** je Name **Prüfen** (oder **Alle prüfen**) klicken, bevor man den Dialog schließt. Werkterm öffnet eine TLS-Verbindung zum Host der gespeicherten SSH-Sitzung des Servers (nur dorthin, nur auf Klick) mit dem Namen des vhosts und vergleicht den Fingerabdruck des ausgelieferten Zertifikats mit dem importierten. Ergebnis: **Neues Zertifikat wird ausgeliefert**, **Noch das bisherige Zertifikat**, **Ein anderes Zertifikat wird ausgeliefert** oder **Prüfung fehlgeschlagen**. Die Prüfliste steht nur in diesem Dialog, nicht auf der Karte.
 8. **Schließen**. Die Karte zeigt **Installiert am … auf …**; die Erneuerung gilt nicht mehr als offen und steht in der Gruppe **Weitere Erneuerungen (n)** des Servers.
 
@@ -227,7 +227,6 @@ Grenzen:
 
 - Zertifikate außerhalb des Schemas, z. B. ein Ordner `-current` als Symlink, lassen sich im Servermodus noch nicht vorbereiten (siehe oben) und daher auch nicht auf diesem Weg installieren.
 - Die Datei hinter `SSLCACertificateFile` ändert Werkterm nie.
-- Das Neuladen funktioniert nur mit dem Dienst `apache2` wie unter Debian/Ubuntu. Bei anderen Layouts (z. B. `httpd` unter RHEL) meldet Werkterm, dass Apache nicht läuft; dann Apache von Hand neu laden.
 - Werkterm ändert die Konfiguration nur, wenn sie sich eindeutig anpassen lässt. Bei `Include`, Makros, Variablen oder gemeinsam genutzten Symlinks lehnt es ab (**Die Apache-Konfiguration lässt sich nicht eindeutig anpassen …**); dann die Konfiguration von Hand ändern.
 
 #### Erneuerung verwerfen
