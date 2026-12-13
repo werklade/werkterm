@@ -16,8 +16,10 @@ import { DataDirSection } from "./DataDirForm";
 import { channelNotes, updateStartNote, type UpdateInfo } from "../lib/updateState";
 import { updateInfo } from "../lib/update";
 import { nextTabIndex } from "../lib/tabKeys";
-import { useT, type LanguageSetting, type TextKey } from "../i18n";
+import { formatLineTime, maxLineTimePatternLength } from "../lib/lineTimes";
+import { t, useLanguage, type LanguageSetting, type TextKey } from "../i18n";
 type SettingsTab = "general" | "terminal" | "editor" | "log" | "design" | "updates" | "dataDir";
+const lineTimePresets = ["HH:mm:ss", "HH:mm", "h:mm:ss tt", "dd.MM. HH:mm:ss", "dd.MM.yyyy HH:mm", "ddd HH:mm:ss"];
 const tabs: { id: SettingsTab; label: TextKey }[] = [
   { id: "general", label: "settings.tab.general" }, { id: "terminal", label: "settings.tab.terminal" }, { id: "editor", label: "settings.tab.editor" },
   { id: "log", label: "settings.tab.log" }, { id: "design", label: "settings.tab.design" }, { id: "updates", label: "settings.tab.updates" }, { id: "dataDir", label: "settings.tab.dataDir" },
@@ -37,7 +39,7 @@ function NumberSetting({ label, value, min, max, step, onValue }: { label: strin
 }
 export function SettingsDialog({ settings, onChange, onClose, onClearRecents, tabPasteCount = 0, onResetTabPaste, onChangeDataDir, onDefaultDataDir }: { settings: Settings; onChange(settings: Settings): void; onClose(): void; onClearRecents(): void; tabPasteCount?: number; onResetTabPaste?(): void; onChangeDataDir?(status: DataDirStatus): void; onDefaultDataDir?(status: DataDirStatus): void }) {
   const dialog = useModal();
-  const t = useT();
+  const language = useLanguage();
   const [tab, setTab] = useState<SettingsTab>("general");
   // Local (no network): install kind for the .deb hint and whether WERKTERM_UPDATE_CHANNEL overrides the setting.
   const [channelInfo, setChannelInfo] = useState<UpdateInfo | null>(null);
@@ -51,6 +53,9 @@ export function SettingsDialog({ settings, onChange, onClose, onClearRecents, ta
   const [dataDir, setDataDir] = useState<DataDirStatus | null>(null);
   const [dataDirError, setDataDirError] = useState("");
   useEffect(() => { void dataDirStatus().then(setDataDir).catch(reason => setDataDirError(errorText(reason))); }, []);
+  const [lineTimeDraft, setLineTimeDraft] = useState<string | null>(null);
+  const customLineTime = lineTimeDraft !== null || !lineTimePresets.includes(settings.lineTimeFormat);
+  const previewTime = new Date();
   const [busy, setBusy] = useState(false);
   const current = useRef(settings); current.current = settings;
   const change = (patch: Partial<Settings>) => onChange(normalizeSettings({ ...current.current, ...patch }));
@@ -165,11 +170,21 @@ export function SettingsDialog({ settings, onChange, onClose, onClearRecents, ta
       {check(t("settings.confirmCloseSsh"), "confirmCloseSsh")}
       {check(t("settings.copyOnSelect"), "copyOnSelect")}<label>{t("settings.rightClick")}<select value={settings.rightClick} onChange={e => change({ rightClick: e.target.value as "menu" | "paste" })}><option value="menu">{t("settings.rightClick.menu")}</option><option value="paste">{t("settings.rightClick.paste")}</option></select></label>
       {check(t("settings.cursorBlink"), "cursorBlink")}{number(t("settings.scrollback"), "scrollback", 1000, 100000)}
-      {check(t("settings.promptHighlight"), "promptHighlight")}{check(t("settings.lineTimestamps"), "lineTimestamps")}{check(t("settings.localHostTitle"), "localHostTitle")}{check(t("settings.sessionHostTitle"), "sessionHostTitle")}
+      {check(t("settings.promptHighlight"), "promptHighlight")}{check(t("settings.lineTimestamps"), "lineTimestamps")}
+      <label>{t("settings.lineTimeFormat")}<select disabled={!settings.lineTimestamps} value={customLineTime ? "" : settings.lineTimeFormat} onChange={e => {
+        const pattern = e.target.value;
+        setLineTimeDraft(pattern === "" ? settings.lineTimeFormat : null);
+        if (pattern !== "") change({ lineTimeFormat: pattern });
+      }}>{lineTimePresets.map(pattern => <option key={pattern} value={pattern}>{formatLineTime(previewTime, pattern, language)}</option>)}<option value="">{t("settings.lineTimeFormat.custom")}</option></select></label>
+      {customLineTime && <><input type="text" aria-label={t("settings.lineTimeFormat.input")} aria-describedby="line-time-format-hint" disabled={!settings.lineTimestamps} maxLength={maxLineTimePatternLength} value={lineTimeDraft ?? settings.lineTimeFormat} onChange={e => {
+        setLineTimeDraft(e.target.value);
+        change({ lineTimeFormat: e.target.value });
+      }} onBlur={() => setLineTimeDraft(null)} /><p>{t("settings.lineTimeFormat.preview", { time: formatLineTime(previewTime, settings.lineTimeFormat, language) })}</p><p id="line-time-format-hint">{t("settings.lineTimeFormat.hint")}</p></>}
+      {check(t("settings.localHostTitle"), "localHostTitle")}{check(t("settings.sessionHostTitle"), "sessionHostTitle")}
       <label>{t("settings.colorScheme")}<select value={settings.theme} onChange={e => change({ theme: e.target.value })}><option value="design">{t("settings.colorScheme.design")}</option>{[...Object.keys(terminalThemes), ...(settings.importedTheme ? [importedThemeId] : [])].map(name => <option key={name} value={name}>{themeLabel(name)}</option>)}</select></label>
       <div className="theme-preview" style={{ background: theme.background, color: theme.foreground }}><p>{t("settings.preview")}</p><div>{ansiKeys.map(key => <span key={key} title={`${key}: ${theme[key]}`} style={{ background: theme[key] }} />)}</div></div>
       <button disabled={busy} onClick={() => void importColors()}>{t("settings.importColors")}</button>
     </> : tab === "log" ? <><label>{t("settings.log.folder")}<input value={settings.logFolder} onChange={e => change({ logFolder: e.target.value })} /></label><button onClick={() => { void open({ directory: true, multiple: false, title: t("settings.log.chooseTitle") }).then(path => { if (typeof path === "string") change({ logFolder: path }); }).catch(reason => setError(errorText(reason))); }}>{t("settings.log.choose")}</button>{check(t("settings.log.all"), "logAllSessions")}{check(t("settings.log.strip"), "logStripAnsi")}<p>{t("settings.log.note")}</p></> : tab === "updates" ? <><label className="settings-check"><input type="checkbox" aria-describedby="update-start-note" checked={settings.updateCheckOnStart} onChange={e => change({ updateCheckOnStart: e.target.checked })} />{t("settings.updates.onStart")}</label><p id="update-start-note">{updateStartNote()}</p><label>{t("settings.updates.channel")}<select aria-describedby="update-channel-note" value={settings.updateChannel} onChange={e => change({ updateChannel: e.target.value === "test" ? "test" : "stable" })}><option value="stable">{t("settings.updates.channel.stable")}</option><option value="test">{t("settings.updates.channel.test")}</option></select></label><p id="update-channel-note">{t("settings.updates.channel.note")}</p>{channelNotes(channelInfo).map(note => <p key={note}>{note}</p>)}</> : tab === "dataDir" ? <DataDirSection status={dataDir} error={dataDirError} onChange={() => { if (dataDir) onChangeDataDir?.(dataDir); }} onDefault={() => { if (dataDir) onDefaultDataDir?.(dataDir); }} /> : tab === "design" ? null : <>{number(t("settings.fontSize"), "editorFontSize", 8, 32)}{check(t("settings.editor.wrap"), "editorWrap")}{check(t("settings.editor.confirmRemoteSave"), "confirmRemoteSave")}<label>{t("settings.editor.tabSize")}<select value={settings.editorTabSize} onChange={e => change({ editorTabSize: Number(e.target.value) as 2 | 4 | 8 })}>{[2, 4, 8].map(n => <option key={n}>{n}</option>)}</select></label></>}<div hidden={tab !== "design"}><DesignEditor name={settings.design} onChange={design => change({ design })} /><IconSetEditor value={settings.iconSet} onChange={iconSet => change({ iconSet })} /></div></div></div>
-    <div className="settings-footer">{error && <p role="alert">{error}</p>}<p>{t("settings.autoApply")}</p><div className="dialog-actions"><button hidden={tab === "general" || tab === "design" || tab === "dataDir" || tab === "updates"} onClick={() => change(tab === "terminal" ? { tuxEnabled: true, tuxIdleMinutes: 10, tuxCount: 4, tuxPerformance: "normal", copyOnSelect: true, rightClick: "menu", pasteConfirm: defaultSettings.pasteConfirm, fontFamily: defaultSettings.fontFamily, fontSize: 14, lineHeight: 1, cursorStyle: "block", cursorBlink: true, scrollback: 1000, promptHighlight: true, localHostTitle: defaultSettings.localHostTitle, sessionHostTitle: defaultSettings.sessionHostTitle, lineTimestamps: false, theme: defaultSettings.theme } : tab === "log" ? { logFolder: "", logAllSessions: false, logStripAnsi: true } : { editorFontSize: 14, editorWrap: false, editorTabSize: 4, confirmRemoteSave: defaultSettings.confirmRemoteSave })}>{t("settings.reset")}</button><button autoFocus onClick={onClose}>{t("common.close")}</button></div></div>
+    <div className="settings-footer">{error && <p role="alert">{error}</p>}<p>{t("settings.autoApply")}</p><div className="dialog-actions"><button hidden={tab === "general" || tab === "design" || tab === "dataDir" || tab === "updates"} onClick={() => { setLineTimeDraft(null); change(tab === "terminal" ? { tuxEnabled: true, tuxIdleMinutes: 10, tuxCount: 4, tuxPerformance: "normal", copyOnSelect: true, rightClick: "menu", pasteConfirm: defaultSettings.pasteConfirm, fontFamily: defaultSettings.fontFamily, fontSize: 14, lineHeight: 1, cursorStyle: "block", cursorBlink: true, scrollback: 1000, promptHighlight: true, localHostTitle: defaultSettings.localHostTitle, sessionHostTitle: defaultSettings.sessionHostTitle, lineTimestamps: false, lineTimeFormat: defaultSettings.lineTimeFormat, theme: defaultSettings.theme } : tab === "log" ? { logFolder: "", logAllSessions: false, logStripAnsi: true } : { editorFontSize: 14, editorWrap: false, editorTabSize: 4, confirmRemoteSave: defaultSettings.confirmRemoteSave }); }}>{t("settings.reset")}</button><button autoFocus onClick={onClose}>{t("common.close")}</button></div></div>
   </dialog>;
 }

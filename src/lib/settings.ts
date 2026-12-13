@@ -3,6 +3,7 @@ import { normalizeNpmConnections, type NpmConnection } from "./npm";
 import { getDesign } from "./designs";
 import { ansiKeys, importedThemeId, terminalThemes, type TerminalTheme } from "./terminalThemes";
 import { emptyPasteRemember, normalizePasteRemember, type PasteRemember } from "./paste";
+import { defaultLineTimePattern, normalizeLineTimePattern } from "./lineTimes";
 import { t, type LanguageSetting } from "../i18n";
 import { defaultOverviewView, normalizeOverviewView, normalizeProjectName, validateProjectName, type CertOverviewView } from "./certProject";
 export type UpdateChannelSetting = "stable" | "test";
@@ -33,6 +34,7 @@ export interface Settings {
   sessionHostTitle: boolean;
   /** Shows the arrival time of each terminal line in a column left of the terminal. */
   lineTimestamps: boolean;
+  lineTimeFormat: string;
   theme: string; importedTheme?: TerminalTheme;
   editorFontSize: number; editorWrap: boolean; editorTabSize: 2 | 4 | 8; confirmRemoteSave: boolean;
   /** One update check at program start (only pkg.werklade.de, no data sent). On by default since #69; a stored false stays off. */
@@ -106,7 +108,7 @@ export const defaultSettings: Settings = {
   bars: "both", toolbarSize: "labels", compact: false, sidebarVisible: true, sidebarRight: false, tabNumbers: false, tabClose: true,
   followTerminalFolder: true, shellIntegration: true, sshPromptCommand: true, monitoring: true,
   fontFamily: '"Cascadia Mono", "DejaVu Sans Mono", monospace', fontSize: 14, lineHeight: 1,
-  cursorStyle: "block", cursorBlink: true, scrollback: 1000, promptHighlight: true, localHostTitle: true, sessionHostTitle: false, lineTimestamps: false, theme: "design",
+  cursorStyle: "block", cursorBlink: true, scrollback: 1000, promptHighlight: true, localHostTitle: true, sessionHostTitle: false, lineTimestamps: false, lineTimeFormat: defaultLineTimePattern, theme: "design",
   editorFontSize: 14, editorWrap: false, editorTabSize: 4, confirmRemoteSave: true,
   updateCheckOnStart: true,
   updateChannel: "stable",
@@ -132,6 +134,7 @@ export function normalizeSettings(input: unknown): Settings {
   for (const [key, min, max] of [["tuxIdleMinutes", 1, 120], ["tuxCount", 1, 8], ["fontSize", 8, 32], ["editorFontSize", 8, 32], ["lineHeight", 1, 2], ["scrollback", 1000, 100000]] as const) {
     const value = v[key]; if (typeof value === "number" && Number.isFinite(value)) result[key] = Math.max(min, Math.min(max, key === "lineHeight" ? value : Math.round(value)));
   }
+  result.lineTimeFormat = normalizeLineTimePattern(v.lineTimeFormat);
   if (v.toolOpening === "window") result.toolOpening = v.toolOpening;
   if (v.tuxPerformance === "normal" || v.tuxPerformance === "low") result.tuxPerformance = v.tuxPerformance;
   if (v.rightClick === "menu" || v.rightClick === "paste") result.rightClick = v.rightClick;
