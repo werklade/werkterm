@@ -149,6 +149,8 @@
   "quick.label": "Quick connect",
   "quick.placeholder": "Quick connect…",
   "quick.error": "Invalid address. Expected: [-o Option=Value …] [user@]host[:port], IPv6 in […], port 1–65535.",
+  "quick.resize": "Quick connect width",
+  "quick.resetWidth": "Reset width",
   "settings.tab.general": "General",
   "settings.tab.terminal": "Terminal",
   "settings.tab.editor": "Editor",

@@ -11,3 +11,21 @@ export function storeWidth(key: string, value: number) {
 export function clampPanel(width: number, windowWidth: number) {
   return Math.max(260, Math.min(windowWidth * .6, width));
 }
+
+export const QUICK_CONNECT_MIN_WIDTH = 160;
+export const QUICK_CONNECT_WIDTH_KEY = "werkterm.quickConnect.width";
+
+export function clampQuickConnect(width: number, windowWidth: number): number {
+  return Math.max(QUICK_CONNECT_MIN_WIDTH, Math.min(windowWidth * .6, width));
+}
+
+export function loadQuickConnectWidth(): number | null {
+  return loadWidth(QUICK_CONNECT_WIDTH_KEY, 0) || null;
+}
+
+export function storeQuickConnectWidth(width: number | null) {
+  if (width !== null) storeWidth(QUICK_CONNECT_WIDTH_KEY, width);
+  else {
+    try { localStorage.removeItem(QUICK_CONNECT_WIDTH_KEY); } catch { /* Storage can be disabled. */ }
+  }
+}
