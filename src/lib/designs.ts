@@ -1,6 +1,6 @@
 import { ansiKeys, terminalThemes, type TerminalTheme } from "./terminalThemes";
 import { t, type TextKey } from "../i18n";
-import { luminance, mixColor, parseColor } from "./colorCodes";
+import { luminance, mixColor, parseColor, relativeLuminance } from "./colorCodes";
 import werkladeTokens from "../brand/werklade.tokens.json";
 import { retroDesignDefs, type RetroDesignDef } from "./retroDesigns";
 export const uiTokens = ["bg-content", "bg-app", "bg-panel", "bg-panel-alt", "bg-toolbar", "bg-menubar", "bg-input", "bg-hover", "bg-active", "bg-tab", "bg-tab-active", "fg-primary", "fg-secondary", "fg-muted", "fg-inverse", "accent", "accent-hover", "accent-hover-fill", "border", "border-strong", "focus-ring", "danger", "warning", "success", "on-accent", "monitor-ok", "monitor-warn", "monitor-critical", "selection", "backdrop", "shadow", "warning-bg", "error-bg", "indent-guide", "diff-added", "diff-deleted", "diff-added-text", "diff-deleted-text"] as const;
@@ -190,12 +190,6 @@ export function applyDesign(design: Design) {
 export function contrastRatio(foreground: string, background: string): number {
   const bg = parseColor(background)!;
   const fg = mixColor(parseColor(foreground)!, bg);
-  function relative(color: { r: number; g: number; b: number }): number {
-    return [color.r, color.g, color.b].map(value => {
-      const channel = value / 255;
-      return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-    }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
-  }
-  const a = relative(fg), b = relative(bg);
+  const a = relativeLuminance(fg), b = relativeLuminance(bg);
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }

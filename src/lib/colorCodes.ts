@@ -44,3 +44,10 @@ export function colorCodeMatches(text: string): { from: number; to: number; colo
   }
   return result;
 }
+
+export function relativeLuminance(color: Pick<Rgba, "r" | "g" | "b">): number {
+  return [color.r, color.g, color.b].map(value => {
+    const channel = value / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+}

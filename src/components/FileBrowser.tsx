@@ -46,6 +46,7 @@ export interface BrowserTab {
   kind: Exclude<ConnectionKind, "tool">;
   title: string;
   customTitle?: string;
+  color?: string;
   /** Built-in titles: translated at render time from this key; `title` stays the plain-text fallback. */
   titleKey?: TextKey;
   titleParams?: Record<string, string | number>;

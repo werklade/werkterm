@@ -318,6 +318,7 @@ pub fn run() {
             sessions::sessions_export_preview,
             sessions::sessions_import_werkterm,
             sessions::sessions_save,
+            sessions::sessions_set_tab_color,
             sessions::sessions_delete,
             sessions::sessions_delete_many,
             sessions::sessions_delete_folder,

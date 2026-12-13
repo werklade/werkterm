@@ -55,6 +55,13 @@ Paste with **Edit > Paste** or the context menu. If the text contains several li
 
 When the dialog appears is set by **Settings > Terminal > Confirm paste** (**For multiple lines**, **Always**, **Never**).
 
+## Color a tab
+
+Right-click a terminal tab, **Tab color**: one of 8 colors (red, yellow, green, teal, blue, violet, pink, gray), **Custom color…** or **Reset color**. The tab gets a color bar at the bottom and a light tint; the connection keeps running. The orange line at the top still marks the active tab. Werkterm only tints as far as the tab text stays readable (at least 4.5:1), otherwise it keeps the bar only.
+
+- Tab of a saved session: the color is saved with the session, applies to all open tabs of that session and when it is opened again. The session dialog shows it under **Advanced > Tab color**; export and import keep it.
+- Local tab, WSL or quick connect: the color lasts as long as the tab is open.
+
 ## Use the context menu
 
 Right-click in the terminal: **Copy**, **Paste**, **Select all**, **Copy all**, **Save terminal content…** (as TXT, HTML or RTF), **Clear terminal**, **Reset font size**, **Send break** (serial sessions only) and logging options. The setting **Right click** can paste directly instead.
