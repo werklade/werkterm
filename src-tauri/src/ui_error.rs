@@ -6,23 +6,45 @@ use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiError {
-    pub code: &'static str,
-    pub args: Vec<(&'static str, String)>,
+    pub code: String,
+    pub args: Vec<(String, String)>,
     pub detail: Option<String>,
 }
 
 impl UiError {
-    pub fn new(code: &'static str) -> Self {
+    pub fn new(code: &str) -> Self {
         Self {
-            code,
+            code: code.to_owned(),
             args: Vec::new(),
             detail: None,
         }
     }
 
+    /// Reads a coded error so callers can add context without losing its arguments.
+    pub fn from_wire(error: &str) -> Option<Self> {
+        let code = code_of(error)?;
+        let mut cause = Self::new(code);
+        if let Some(detail) = error[code.len()..].strip_prefix(": ") {
+            if let Ok(serde_json::Value::Object(payload)) = serde_json::from_str(detail) {
+                if let Some(args) = payload.get("args").and_then(|args| args.as_object()) {
+                    cause.args.extend(args.iter().filter_map(|(name, value)| {
+                        Some((name.clone(), value.as_str()?.to_owned()))
+                    }));
+                }
+                cause.detail = payload
+                    .get("detail")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_owned);
+            } else {
+                cause.detail = Some(detail.to_owned());
+            }
+        }
+        Some(cause)
+    }
+
     /// Fills the `{name}` placeholder of the translated text.
-    pub fn arg(mut self, name: &'static str, value: impl Into<String>) -> Self {
-        self.args.push((name, value.into()));
+    pub fn arg(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.args.push((name.to_owned(), value.into()));
         self
     }
 
@@ -95,14 +117,14 @@ pub fn log_line(error: &str) -> String {
 impl fmt::Display for UiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.args.is_empty() && self.detail.is_none() {
-            return f.write_str(self.code);
+            return f.write_str(&self.code);
         }
         let mut payload = serde_json::Map::new();
         if !self.args.is_empty() {
             let args = self
                 .args
                 .iter()
-                .map(|(name, value)| ((*name).to_owned(), serde_json::Value::from(value.as_str())))
+                .map(|(name, value)| (name.clone(), serde_json::Value::from(value.as_str())))
                 .collect();
             payload.insert("args".into(), serde_json::Value::Object(args));
         }
