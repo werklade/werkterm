@@ -10,6 +10,7 @@ Tabs, Split-Ansichten, MultiExec, Einfügen, Protokollierung und die Monitoring-
 
 - **+** in der Tab-Leiste öffnet ein lokales Terminal (**Strg+Umschalt+T**). Das Menü daneben (**Shell auswählen**) bietet weitere Shells.
 - Unter Windows erscheinen PowerShell 7, Windows PowerShell 5.1, **Eingabeaufforderung** und jede WSL-Distribution (**WSL: <Name>**). Einträge mit **(Administrator)** starten mit erhöhten Rechten; sie gibt es nur bei einer MSI-Installation für alle Benutzer, siehe [docs/elevate.md](../../elevate.md).
+- Tabs lokaler Shells heißen `benutzer@rechner` wie SSH-Tabs, damit klar ist, auf welchem Rechner die Shell läuft; die Shell (z. B. PowerShell) steht im Tooltip. WSL-Tabs und Werkzeug-Tabs behalten ihren Namen, ein eigener Tab-Name geht vor. Abschalten: **Einstellungen > Terminal > Benutzer und Rechner im Tab lokaler Shells zeigen**.
 - Bei vielen Tabs helfen die Pfeile **Tabs nach links/rechts scrollen**, das Mausrad und **Offene Tabs anzeigen**.
 - Rechtsklick auf einen Tab: **Tab umbenennen**, **Ursprünglichen Namen verwenden**, Protokoll starten/stoppen, Protokollordner öffnen, Tab schließen. Der Name gilt nur für die offene Sitzung.
 - **Strg+Umschalt+W** schließt den aktiven Tab.

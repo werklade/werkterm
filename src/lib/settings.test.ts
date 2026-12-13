@@ -387,3 +387,10 @@ it("uses Werklade icons for new installs and Standard for existing settings", ()
   expect(normalizeSettings({ iconSet: "custom-123" }).iconSet).toBe("custom-123");
   expect(normalizeSettings({ iconSet: 3 }).iconSet).toBe("Standard");
 });
+
+it("defaults local shell identity titles on and preserves boolean preferences", () => {
+  expect(defaultSettings.localHostTitle).toBe(true);
+  expect(normalizeSettings({}).localHostTitle).toBe(true);
+  expect(normalizeSettings({ localHostTitle: "false" }).localHostTitle).toBe(true);
+  expect(normalizeSettings({ localHostTitle: false }).localHostTitle).toBe(false);
+});
