@@ -95,3 +95,10 @@ describe("gutterLabels", () => {
     expect(gutterLabels([{ time }, {}, { time, wrapped: true }])).toEqual(["03:04:05", "", ""]);
   });
 });
+
+it("formats recorded gutter rows with the selected pattern and language", () => {
+  const time = new Date(2026, 0, 4, 13, 5, 9).getTime();
+  const rows = [{ time }, {}, { time, wrapped: true }];
+  expect(gutterLabels(rows, "dddd h:mm tt", "en")).toEqual(["Sunday 1:05 PM", "", ""]);
+  expect(gutterLabels(rows, "dddd HH:mm", "de")).toEqual(["Sonntag 13:05", "", ""]);
+});

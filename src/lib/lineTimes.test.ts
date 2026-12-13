@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatLineTime, LineTimes } from "./lineTimes";
+import { cellWidth, formatLineTime, lineTimeWidth, LineTimes, normalizeLineTimePattern } from "./lineTimes";
 
 describe("formatLineTime", () => {
   it.each([
@@ -77,5 +77,42 @@ describe("LineTimes", () => {
     expect(times.get(0)).toBeUndefined();
     expect(times.get(1)).toBe(10);
     expect(times.get(20000)).toBe(200000);
+  });
+});
+
+describe("timestamp patterns", () => {
+  const date = new Date(2026, 8, 2, 13, 5, 9);
+
+  it("formats every token in longest-first order", () => {
+    const pattern = "yyyy yy MMMM MMM MM M dddd ddd dd d HH H hh h mm m ss s tt";
+    expect(formatLineTime(date, pattern, "en")).toBe("2026 26 September Sep 09 9 Wednesday Wed 02 2 13 13 01 1 05 5 09 9 PM");
+    const shortMonth = new Intl.DateTimeFormat("de-DE", { month: "short" }).format(date).replace(/\.$/, "");
+    const shortWeekday = new Intl.DateTimeFormat("de-DE", { weekday: "short" }).format(date).replace(/\.$/, "");
+    expect(formatLineTime(date, pattern, "de")).toBe(`2026 26 September ${shortMonth} 09 9 Mittwoch ${shortWeekday} 02 2 13 13 01 1 05 5 09 9 PM`);
+  });
+
+  it.each([[0, "00 0 12 12 AM"], [12, "12 12 12 12 PM"], [13, "13 13 01 1 PM"]])("formats hour %i", (hour, expected) => {
+    expect(formatLineTime(new Date(2026, 0, 1, hour), "HH H hh h tt")).toBe(expected);
+  });
+
+  it("handles quoted literals, escaped quotes and other literal characters", () => {
+    expect(formatLineTime(date, "'HH' / HH 'o''clock' '' [mm]")).toBe("HH / 13 o'clock ' [05]");
+  });
+
+  it("accounts for the widest month, weekday and hour in each language", () => {
+    expect(lineTimeWidth("HH:mm:ss", "de")).toBe(8);
+    expect(lineTimeWidth("MMMM dddd H h d m s", "en")).toBe("September Wednesday 23 11 28 59 59".length);
+    expect(lineTimeWidth("MMMM dddd H h d m s", "de")).toBe("September Donnerstag 23 11 28 59 59".length);
+    expect(lineTimeWidth("'🕒' H", "en")).toBe(5);
+    expect(lineTimeWidth("'時刻' HH:mm", "de")).toBe(10);
+    expect(cellWidth("ab界")).toBe(4);
+  });
+
+  it("trims valid patterns and falls back for invalid values", () => {
+    expect(normalizeLineTimePattern("  HH:mm  ")).toBe("HH:mm");
+    expect(normalizeLineTimePattern("x".repeat(40))).toBe("x".repeat(40));
+    for (const value of ["", "  ", "\tHH", "HH\nmm", "HH\u007f", "HH\u0085", "x".repeat(41), null, 123]) {
+      expect(normalizeLineTimePattern(value)).toBe("HH:mm:ss");
+    }
   });
 });

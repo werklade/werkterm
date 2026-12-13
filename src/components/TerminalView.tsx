@@ -1,7 +1,7 @@
 import { keyringErrorText } from "../lib/keyringErrors";
 import { errorText } from "../lib/backendError";
 import { terminalNotice } from "../lib/terminalNotice";
-import { useT } from "../i18n";
+import { getLanguage, t, useLanguage } from "../i18n";
 import { readClipboardText, writeClipboardText } from "../lib/clipboard";
 import { parseSerialPermission, serialFixCommands, type SerialPermission } from "../lib/serialPermission";
 import { TuxOverlay } from "./TuxOverlay";
@@ -74,7 +74,7 @@ let nextConnectToken = 1;
 interface Runtime { terminal: Terminal; fit: FitAddon }
 
 export function TerminalView({ fontResetToken, onSerialPermission, serial, logPath, connected, onLogToggle, title, logAlways, onLog, paneStyle, onFocusPane, visible, monitoringSource, profile, onInput, gridFooter, exited: processExited, preferences, id, kind, target, savedSessionId, startCommand, active, shellIntegration, sshPromptCommand, onExit, onCloseTab, onRestart, onStatus, onSession, onCwd, onPrompt, onClearPrompts }: Props) {
-  const t = useT();
+  const language = useLanguage();
   const [tuxTerminal, setTuxTerminal] = useState<Terminal | null>(null);
   const logRef = useRef({ title, logAlways, onLog }); logRef.current = { title, logAlways, onLog };
   const [pasteMenu, setPasteMenu] = useState<{ x: number; y: number } | null>(null);
@@ -160,7 +160,7 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
       runtime.current = { terminal, fit };
       // The preferences effect ran before the terminal existed: load the bundled symbols now and redraw once they are there.
       void ensureSymbolFontLoaded().then(() => { if (!cancelled && runtime.current?.terminal === terminal) terminal.refresh(0, terminal.rows - 1); });
-      if (gutter.current) lineMarks.current = createLineMarks(terminal, gutter.current, { highlight: initial.promptHighlight, timestamps: initial.lineTimestamps, theme: selectedTheme(initial) });
+      if (gutter.current) lineMarks.current = createLineMarks(terminal, gutter.current, { highlight: initial.promptHighlight, timestamps: initial.lineTimestamps, timeFormat: initial.lineTimeFormat, language: getLanguage(), theme: selectedTheme(initial) });
       setTuxTerminal(terminal);
       const permissionShell = kind === "local" && serialFixCommands.has(id);
       let shellReady = false;
@@ -293,6 +293,7 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
       });
       const resize = terminal.onResize(({ cols, rows }) => { if (sessionId !== undefined && !exited) void resizeSession(sessionId, cols, rows).catch(report); });
       const observer = new ResizeObserver(fitVisible);
+      // Gutter width changes also resize the terminal container.
       observer.observe(element);
       // Interface size changed: the ResizeObserver normally fires too; refit explicitly in case it does not.
       window.addEventListener(uiScaleEvent, fitVisible);
@@ -435,7 +436,7 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
     const current = runtime.current;
     if (!current) return;
     Object.assign(current.terminal.options, { fontFamily: preferences.fontFamily + emojiFallback, fontSize: effectiveFontSize(preferences.fontSize, zoomRef.current), lineHeight: preferences.lineHeight, cursorStyle: preferences.cursorStyle, cursorBlink: preferences.cursorBlink, scrollback: preferences.scrollback, theme: selectedTheme(preferences) });
-    lineMarks.current?.update({ highlight: preferences.promptHighlight, timestamps: preferences.lineTimestamps, theme: selectedTheme(preferences) });
+    lineMarks.current?.update({ highlight: preferences.promptHighlight, timestamps: preferences.lineTimestamps, timeFormat: preferences.lineTimeFormat, language, theme: selectedTheme(preferences) });
     if (shownRef.current) current.fit.fit();
     // The face may have been registered just now: measure again once it is loaded. A failed load keeps the fallback.
     let stale = false;
@@ -450,7 +451,7 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
       current.terminal.refresh(0, current.terminal.rows - 1);
     });
     return () => { stale = true; };
-  }, [preferences, fontsRevision]);
+  }, [preferences, fontsRevision, language]);
 
   useEffect(() => {
     if (!active) return;

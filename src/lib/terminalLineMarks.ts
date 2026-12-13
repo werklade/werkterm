@@ -1,3 +1,4 @@
+import type { Language } from "../i18n/core";
 import type { PromptMatch } from "./promptHighlight";
 import { formatLineTime } from "./lineTimes";
 import type { TerminalTheme } from "./terminalThemes";
@@ -102,6 +103,6 @@ export function promptColors(theme: TerminalTheme): PromptColors {
 
 export interface RowInfo { time?: number; wrapped?: boolean }
 /** Gutter text per visible row: empty for rows without a recorded time and for wrapped continuation lines. */
-export function gutterLabels(rows: RowInfo[]): string[] {
-  return rows.map(row => row.wrapped || row.time === undefined ? "" : formatLineTime(new Date(row.time)));
+export function gutterLabels(rows: RowInfo[], timeFormat?: string, language?: Language): string[] {
+  return rows.map(row => row.wrapped || row.time === undefined ? "" : formatLineTime(new Date(row.time), timeFormat, language));
 }

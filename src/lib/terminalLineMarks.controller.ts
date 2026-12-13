@@ -1,10 +1,11 @@
 import type { IDecoration, IDisposable, IMarker, Terminal } from "@xterm/xterm";
 import { matchPrompt } from "./promptHighlight";
-import { LineTimes } from "./lineTimes";
+import type { Language } from "../i18n/core";
+import { lineTimeWidth, LineTimes } from "./lineTimes";
 import { buildCellMap, toCellRanges, gutterLabels, promptColors, promptDecorationRanges, readableColor, toHex6, type PromptColors, type PromptRange } from "./terminalLineMarks";
 import type { TerminalTheme } from "./terminalThemes";
 
-export interface LineMarkOptions { highlight: boolean; timestamps: boolean; theme: TerminalTheme }
+export interface LineMarkOptions { highlight: boolean; timestamps: boolean; timeFormat: string; language: Language; theme: TerminalTheme }
 
 interface Entry {
   marker: IMarker;
@@ -188,12 +189,12 @@ export function createLineMarks(terminal: Terminal, gutter: HTMLElement, initial
       if (r >= rows) break;
       infos[r] = { time: times.get(entry.marker), wrapped: entry.wrapped };
     }
-    const labels = gutterLabels(infos);
+    const labels = gutterLabels(infos, options.timeFormat, options.language);
     const fontSize = Math.max(8, Math.round(Number(terminal.options.fontSize ?? 14) * 0.85 * 10) / 10);
     const family = String(terminal.options.fontFamily ?? "monospace");
     const offset = screen ? screen.getBoundingClientRect().top - gutter.getBoundingClientRect().top : 0;
     const color = gutterColor();
-    const key = `${labels.join("|")}#${height}#${fontSize}#${family}#${offset}#${color}#${options.theme.background}`;
+    const key = `${JSON.stringify(labels)}#${height}#${fontSize}#${family}#${offset}#${color}#${options.theme.background}`;
     if (key === lastGutterKey) return;
     lastGutterKey = key;
     gutter.style.fontFamily = family; gutter.style.fontSize = `${fontSize}px`;
@@ -230,9 +231,11 @@ export function createLineMarks(terminal: Terminal, gutter: HTMLElement, initial
     }),
   ];
 
+  const updateGutterWidth = () => { gutter.style.width = `${lineTimeWidth(options.timeFormat, options.language)}ch`; };
   const apply = (next: LineMarkOptions) => {
     const previous = options;
     options = next;
+    if (previous.timeFormat !== next.timeFormat || previous.language !== next.language) updateGutterWidth();
     colors = promptColors(next.theme);
     if (!tracking()) { clearAll(); renderGutter(); return; }
     if (previous.theme !== next.theme || previous.highlight !== next.highlight) disposeAllDecos();
@@ -241,6 +244,7 @@ export function createLineMarks(terminal: Terminal, gutter: HTMLElement, initial
     lastGutterKey = "";
     schedule();
   };
+  updateGutterWidth();
   schedule();
 
   return {

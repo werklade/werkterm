@@ -402,3 +402,12 @@ it("defaults saved session identity titles off and preserves boolean preferences
   expect(normalizeSettings({ sessionHostTitle: true }).sessionHostTitle).toBe(true);
   expect(normalizeSettings({ sessionHostTitle: false }).sessionHostTitle).toBe(false);
 });
+
+it("defaults, normalizes and syncs the line timestamp format", () => {
+  expect(defaultSettings.lineTimeFormat).toBe("HH:mm:ss");
+  expect(normalizeSettings({}).lineTimeFormat).toBe("HH:mm:ss");
+  expect(normalizeSettings({ lineTimeFormat: false }).lineTimeFormat).toBe("HH:mm:ss");
+  const settings = normalizeSettings({ lineTimeFormat: "  ddd HH:mm  " });
+  expect(settings.lineTimeFormat).toBe("ddd HH:mm");
+  expect(JSON.parse(serializeSettings(settings))).toHaveProperty("lineTimeFormat", "ddd HH:mm");
+});
