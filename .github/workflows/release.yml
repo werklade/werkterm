@@ -95,6 +95,29 @@ jobs:
       - name: Frontend and script tests
         run: npm test
 
+      # Prebuilt binary with the published checksum instead of a slow cargo install.
+      - name: Install cargo-about
+        env:
+          ABOUT_VERSION: "0.9.3"
+          ABOUT_SHA256: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+        run: |
+          set -euo pipefail
+          archive="cargo-about-$ABOUT_VERSION-x86_64-unknown-linux-musl.tar.gz"
+          dir="$RUNNER_TEMP/cargo-about"
+          mkdir -p "$dir"
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$dir/$archive" \
+            "https://github.com/EmbarkStudios/cargo-about/releases/download/$ABOUT_VERSION/$archive"
+          echo "$ABOUT_SHA256  $dir/$archive" | sha256sum -c -
+          tar -xzf "$dir/$archive" -C "$dir"
+          bin=$(find "$dir" -type f -name cargo-about | head -n 1)
+          install -m 0755 "$bin" "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-about"
+          cargo about --version
+
+      # THIRD-PARTY-LIBRARIES.md is shipped in every package (bundle.resources) and must match
+      # Cargo.lock and package-lock.json; unknown licenses fail here.
+      - name: Check third-party licenses
+        run: npm run check-third-party
+
       # check-design is left out: it compares against the private sibling repo ../design,
       # which is not available in CI (no package reference to it by design).
 

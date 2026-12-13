@@ -266,6 +266,8 @@ Drittanbieter-Grafiken: Tabler Icons (MIT; [Lizenz](src/assets/icons/LICENSE-tab
 
 Drittanbieter-Schrift: Symbols Nerd Font Mono 3.5.1 aus [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts), unverändert als Ersatzschrift für Terminalsymbole mitgeliefert (MIT; [Lizenz](src/assets/fonts/nerd-fonts/LICENSE-nerd-fonts.txt)). Die enthaltenen Symbolsätze behalten ihre eigenen Lizenzen (MIT, Apache-2.0, CC BY 4.0, SIL OFL 1.1, Unlicense); alle Lizenztexte stehen in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), die auch in jedem Paket neben der Anwendung liegt. Font Awesome und Codicons werden unter CC BY 4.0 genutzt. Logos von Betriebssystemen und anderen Marken in der Schrift gehören ihren Inhabern und erscheinen nur, wenn ein Programm sie ausgibt.
 
+Die Lizenztexte der in Werkterm einkompilierten Rust-Crates und npm-Pakete stehen in [THIRD-PARTY-LIBRARIES.md](THIRD-PARTY-LIBRARIES.md), die ebenfalls in jedem Paket liegt; `npm run third-party` erzeugt sie nach Änderungen an den Abhängigkeiten mit [cargo-about](https://github.com/EmbarkStudios/cargo-about) neu.
+
 Wichtige Bibliotheken sind Tauri, russh, russh-sftp, xterm.js, CodeMirror (einschließlich `@codemirror/merge`), portable-pty, keyring und serialport. Für diese Komponenten gelten ihre jeweiligen Lizenzen.
 
 ## Herkunft
