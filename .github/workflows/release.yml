@@ -110,7 +110,7 @@ jobs:
           echo "$ABOUT_SHA256  $dir/$archive" | sha256sum -c -
           tar -xzf "$dir/$archive" -C "$dir"
           bin=$(find "$dir" -type f -name cargo-about | head -n 1)
-          install -m 0755 "$bin" "$HOME/.cargo/bin/cargo-about"
+          install -m 0755 "$bin" "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-about"
           cargo about --version
 
       # THIRD-PARTY-LIBRARIES.md is shipped in every package (bundle.resources) and must match

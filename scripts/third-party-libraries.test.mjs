@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isLicenseAccepted, renderNpmSection, selectNpmEntries } from "./third-party-libraries.mjs";
+import { isLicenseAccepted, isLicenseTextFile, renderNpmSection, selectNpmEntries } from "./third-party-libraries.mjs";
 
 describe("isLicenseAccepted", () => {
   const accepted = new Set(["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "Zlib"]);
@@ -72,5 +72,19 @@ describe("renderNpmSection", () => {
     ].join("\n");
     expect(renderNpmSection(packages)).toBe(expected);
     expect(renderNpmSection([...packages].reverse())).toBe(expected);
+  });
+});
+
+describe("isLicenseTextFile", () => {
+  it("accepts license and notice files with suffixes", () => {
+    for (const name of ["LICENSE", "license.md", "LICENSE-MIT", "LICENSE_APACHE-2.0", "COPYING", "NOTICE.txt"]) {
+      expect(isLicenseTextFile(name)).toBe(true);
+    }
+  });
+
+  it("rejects SPDX documents and unrelated files", () => {
+    for (const name of ["LICENSE.spdx", "license.SPDX", "licensed.js", "README.md"]) {
+      expect(isLicenseTextFile(name)).toBe(false);
+    }
   });
 });
