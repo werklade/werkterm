@@ -149,6 +149,8 @@
   "quick.label": "Schnellverbindung",
   "quick.placeholder": "Schnellverbindung…",
   "quick.error": "Ungültige Adresse. Erwartet: [-o Option=Wert …] [user@]host[:port], IPv6 in […], Port 1–65535.",
+  "quick.resize": "Breite der Schnellverbindung",
+  "quick.resetWidth": "Breite zurücksetzen",
   "settings.tab.general": "Allgemein",
   "settings.tab.terminal": "Terminal",
   "settings.tab.editor": "Editor",

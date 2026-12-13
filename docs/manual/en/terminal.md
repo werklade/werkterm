@@ -22,6 +22,8 @@ Below **Restore previous sessions**, a line names the tabs the button reopens, f
 
 **Terminal > Quick connect…** accepts `[-o Option=Value …] [user@]host[:port]`. IPv6 addresses go in square brackets. Example: `deploy@server.example.com:2222`. Werkterm then asks **Save connection?**.
 
+The **Quick connect** field above the sidebar is as wide as the sidebar. For more tab space, drag the grip between the field and the tab bar (at least 160 px) or focus the grip and press the arrow keys. The width is kept on this device. Double-clicking the grip, **Home** or **Reset width** in the grip's context menu ties the field to the sidebar again.
+
 ## Split the terminal
 
 1. Open the **Split** menu.

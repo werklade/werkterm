@@ -22,6 +22,8 @@ Unter **Vorherige Sitzungen wiederherstellen** nennt eine Zeile die Tabs, die de
 
 **Terminal > Schnellverbindung…** nimmt `[-o Option=Wert …] [user@]host[:port]` entgegen. IPv6-Adressen stehen in eckigen Klammern. Beispiel: `deploy@server.example.com:2222`. Danach fragt Werkterm **Verbindung speichern?**.
 
+Das Feld **Schnellverbindung** über der Seitenleiste ist so breit wie die Seitenleiste. Mehr Platz für Tabs: den Griff zwischen Feld und Tab-Leiste ziehen (mindestens 160 px) oder mit dem Fokus auf dem Griff die Pfeiltasten drücken. Die Breite bleibt auf diesem Gerät gespeichert. Doppelklick auf den Griff, **Pos1** oder **Breite zurücksetzen** im Kontextmenü des Griffs koppeln das Feld wieder an die Seitenleiste.
+
 ## Terminal teilen
 
 1. Menü **Teilen** öffnen.
