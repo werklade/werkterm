@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Packages ship `THIRD-PARTY-LIBRARIES.md` with the license texts of all Rust crates and npm packages compiled into Werkterm. `npm run third-party` generates it with cargo-about; the release build checks that it is up to date and that every license is on the allow-list (issue #102).
 - SSH: very old servers that only offer DSA host keys (`ssh-dss`) can be reached by explicit opt-in. In the session's advanced SSH options, `HostKeyAlgorithms=+ssh-dss` accepts a DSA host key and `PubkeyAcceptedAlgorithms=+ssh-dss` allows DSA user keys. `ssh-dss` is never used without the option and is listed as a weak algorithm in the terminal when active (issue #100).
 - Tux walker: Settings > Terminal > Tux walker > "Leistung" (Performance). "Sparsam" (Low) draws 15 instead of 30 frames per second and shows at most 2 Tuxes, also in the retro designs. The setting is kept per device (issue #90).
 

@@ -1,6 +1,6 @@
 # Third-party notices
 
-Werkterm is licensed under GPL-3.0-or-later (see `LICENSE`). This file lists graphics and fonts shipped with Werkterm and the notices their licenses require. Libraries compiled into the application are listed in their own package metadata; their licenses apply to those components.
+Werkterm is licensed under GPL-3.0-or-later (see `LICENSE`). This file lists graphics and fonts shipped with Werkterm and the notices their licenses require. Libraries compiled into the application or bundled into its user interface are listed with their license texts in `THIRD-PARTY-LIBRARIES.md`.
 
 ## Tabler Icons 3.50.0
 

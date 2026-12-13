@@ -75,7 +75,8 @@
       }
     },
     "resources": {
-      "../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md"
+      "../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
+      "../THIRD-PARTY-LIBRARIES.md": "THIRD-PARTY-LIBRARIES.md"
     },
     "license": "GPL-3.0-or-later",
     "licenseFile": "../LICENSE",
