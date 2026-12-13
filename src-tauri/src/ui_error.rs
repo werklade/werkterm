@@ -24,7 +24,9 @@ impl UiError {
     pub fn from_wire(error: &str) -> Option<Self> {
         let code = code_of(error)?;
         let mut cause = Self::new(code);
-        if let Some(detail) = error[code.len()..].strip_prefix(": ") {
+        // Same separators the frontend accepts: ':' followed by optional whitespace (also a newline).
+        let rest = error[code.len()..].strip_prefix(':').map(str::trim_start);
+        if let Some(detail) = rest.filter(|rest| !rest.is_empty()) {
             if let Ok(serde_json::Value::Object(payload)) = serde_json::from_str(detail) {
                 if let Some(args) = payload.get("args").and_then(|args| args.as_object()) {
                     cause.args.extend(args.iter().filter_map(|(name, value)| {
@@ -144,6 +146,31 @@ impl From<UiError> for String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn from_wire_reads_every_separator_and_round_trips() {
+        let wire: String = UiError::new("SERVER_CERTS_INSTALL_CHANGED")
+            .arg("path", "/etc/x")
+            .detail("out")
+            .into();
+        let back = UiError::from_wire(&wire).unwrap();
+        assert_eq!(back.args, vec![("path".to_owned(), "/etc/x".to_owned())]);
+        assert_eq!(back.detail.as_deref(), Some("out"));
+        assert_eq!(String::from(back), wire);
+        for variant in [
+            "SERVER_CERTS_INSTALL_CHANGED:{\"detail\":\"out\"}",
+            "SERVER_CERTS_INSTALL_CHANGED:\nout",
+        ] {
+            let parsed = UiError::from_wire(variant).unwrap();
+            assert_eq!(parsed.detail.as_deref(), Some("out"), "{variant:?}");
+        }
+        assert_eq!(
+            UiError::from_wire("SERVER_CERTS_INSTALL_CHANGED")
+                .unwrap()
+                .detail,
+            None
+        );
+    }
     use std::collections::BTreeSet;
     use std::path::Path;
 
