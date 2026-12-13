@@ -8,6 +8,19 @@ import {
   isExcludedAppDirFile, licenseNames, renderNotice, runCli, tableCell, writeSources,
 } from "./appimage-libraries.mjs";
 
+// Windows only allows symlinks with developer mode or admin rights; the CLI itself runs on Linux.
+const canSymlink = (() => {
+  const dir = mkdtempSync(join(tmpdir(), "appimage-libraries-link-"));
+  try {
+    symlinkSync("target", join(dir, "link"), "file");
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
 const ELF = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
 const LIB = "usr/lib/x86_64-linux-gnu";
 const DEP5 = "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n";
@@ -48,7 +61,7 @@ function fixture() {
 }
 
 describe("AppDir inventory", () => {
-  it("uses the realpath of an unversioned symlink before its development package", () => {
+  it.skipIf(!canSymlink)("uses the realpath of an unversioned symlink before its development package", () => {
     const f = fixture();
     f.elf("usr/lib/libgio.so");
     const runtime = f.system(`${LIB}/libgio.so.0`);
@@ -81,7 +94,7 @@ describe("AppDir inventory", () => {
     );
   });
 
-  it("skips internal links and the specified excluded files", () => {
+  it.skipIf(!canSymlink)("skips internal links and the specified excluded files", () => {
     const f = fixture();
     const excluded = [
       "usr/bin/werkterm", "usr/bin/werkterm-elevate", "AppRun", "AppRun.wrapped", ".DirIcon", "Werkterm.png",
@@ -99,7 +112,7 @@ describe("AppDir inventory", () => {
     expect(f.queryPackages).not.toHaveBeenCalled();
   });
 
-  it("rejects escaping links even at excluded paths, and reports unmapped data", () => {
+  it.skipIf(!canSymlink)("rejects escaping links even at excluded paths, and reports unmapped data", () => {
     const f = fixture();
     f.data("usr/share/icons/unowned.png");
     const target = f.system("outside");
