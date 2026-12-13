@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildManifest, checkNotice, collectLibraries, commonLicenseNames, fenced, isCopyleft,
-  isExcludedAppDirFile, licenseNames, renderNotice, runCli, tableCell, writeSources,
+  downloadRetry, isExcludedAppDirFile, licenseNames, renderNotice, runCli, tableCell, writeSources,
 } from "./appimage-libraries.mjs";
 
 // Windows only allows symlinks with developer mode or admin rights; the CLI itself runs on Linux.
@@ -328,6 +328,48 @@ it.each([
     fetch: async () => response, tempRoot: dir,
   })).rejects.toThrow(error);
   expect(run).not.toHaveBeenCalled();
+});
+
+describe("download retries", () => {
+  const body = Buffer.from("example source");
+  const sha256 = createHash("sha256").update(body).digest("hex");
+  const components = [{ name: "Example", version: "1", archive: [{ url: "https://example.invalid/example.tar", file: "example.tar", sha256 }] }];
+  const ok = { ok: true, arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.length) };
+  const download = fetch => {
+    const { dir } = fixture();
+    // tar writes the archive named in its second argument.
+    const run = vi.fn((command, args) => { if (command === "tar") writeFileSync(args[1], "archive"); });
+    return writeSources({ manifest: buildManifest([], components), outDir: join(dir, "out"), components, run, fetch, tempRoot: dir });
+  };
+  afterEach(() => { downloadRetry.delayMs = 2000; });
+
+  it.each([
+    ["a network error", () => Promise.reject(new TypeError("fetch failed"))],
+    ["HTTP 503", async () => ({ ok: false, status: 503 })],
+    ["a body that breaks off", async () => ({ ok: true, arrayBuffer: () => Promise.reject(new TypeError("terminated")) })],
+  ])("tries again after %s", async (_, failure) => {
+    downloadRetry.delayMs = 0;
+    const fetch = vi.fn().mockImplementationOnce(failure).mockResolvedValue(ok);
+    await download(fetch);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("gives up after three failed attempts", async () => {
+    downloadRetry.delayMs = 0;
+    const fetch = vi.fn(() => Promise.reject(new TypeError("fetch failed")));
+    await expect(download(fetch)).rejects.toThrow("fetch failed");
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    [{ ok: false, status: 404 }, /HTTP 404/],
+    [{ ok: true, arrayBuffer: async () => new ArrayBuffer(0) }, /SHA-256 mismatch/],
+  ])("does not retry %j", async (response, error) => {
+    downloadRetry.delayMs = 0;
+    const fetch = vi.fn(async () => response);
+    await expect(download(fetch)).rejects.toThrow(error);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("runtime commit validation", () => {

@@ -264,10 +264,28 @@ export function renderNotice({ packages, sourcesUrl, components, readLicenseText
   return lines.join("\n");
 }
 
+/** Attempts per download and the wait before the 2nd attempt (doubled for the 3rd); tests set delayMs to 0. */
+export const downloadRetry = { attempts: 3, delayMs: 2000 };
+
+/** Network errors, 429 and 5xx are worth another attempt; 404 and other client errors are final. */
+const retryableStatus = status => status === 429 || status >= 500;
+
 async function fetchSource(fetch, url) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`HTTP ${response.status} from ${url}`);
-  return Buffer.from(await response.arrayBuffer());
+  for (let attempt = 1; ; attempt++) {
+    let status;
+    try {
+      const response = await fetch(url);
+      // A body that breaks off mid-download is a network error too, so reading it is part of the attempt.
+      if (response.ok) return Buffer.from(await response.arrayBuffer());
+      status = response.status;
+    } catch (error) {
+      if (attempt >= downloadRetry.attempts) throw error;
+    }
+    if (status !== undefined && (!retryableStatus(status) || attempt >= downloadRetry.attempts)) {
+      throw new Error(`HTTP ${status} from ${url}`);
+    }
+    await new Promise(resolve => setTimeout(resolve, downloadRetry.delayMs * 2 ** (attempt - 1)));
+  }
 }
 
 function sourceChecksums(dsc) {
