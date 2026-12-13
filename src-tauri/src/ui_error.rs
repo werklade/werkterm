@@ -149,7 +149,7 @@ mod tests {
 
     #[test]
     fn from_wire_reads_every_separator_and_round_trips() {
-        let wire: String = UiError::new("SERVER_CERTS_INSTALL_CHANGED")
+        let wire: String = UiError::new("SERVER_CERTS_INSTALL_WRITE_FAILED")
             .arg("path", "/etc/x")
             .detail("out")
             .into();
