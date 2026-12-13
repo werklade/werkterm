@@ -34,10 +34,18 @@ pub(in crate::certs::server) struct PreparedPeriods {
 type Listing = Vec<(String, FileKind)>;
 
 /// Caches listings and alias resolution metadata for one scan.
-#[derive(Default)]
 pub(in crate::certs::server) struct PreparedLookup {
     listings: HashMap<String, Result<Listing, ReadError>>,
     paths: PathCache,
+}
+
+impl Default for PreparedLookup {
+    fn default() -> Self {
+        Self {
+            listings: HashMap::new(),
+            paths: PathCache::for_scan(),
+        }
+    }
 }
 
 /// Orders periods by end, then start month.

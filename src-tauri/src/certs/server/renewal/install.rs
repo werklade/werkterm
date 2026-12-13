@@ -330,9 +330,17 @@ pub(super) struct PathCache {
     meta: HashMap<String, Option<FileMeta>>,
     targets: HashMap<String, String>,
     inspections: usize,
+    count_reads: bool,
 }
 
 impl PathCache {
+    pub(super) fn for_scan() -> Self {
+        Self {
+            count_reads: true,
+            ..Self::default()
+        }
+    }
+
     pub(super) async fn certificate_in_store(
         &mut self,
         discovery: &mut Discovery<'_, impl RemoteWrite>,
@@ -359,7 +367,7 @@ impl PathCache {
             return Err(read_error(ReadError::Limit));
         }
         self.inspections += 1;
-        let meta = remote.inspect(path).await?;
+        let meta = remote.inspect_path(path, self.count_reads).await?;
         self.meta.insert(path.to_owned(), meta);
         Ok(meta)
     }

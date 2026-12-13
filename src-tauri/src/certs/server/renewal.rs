@@ -335,9 +335,31 @@ async fn openssl(remote: &mut impl RemoteWrite) -> Openssl {
 
 impl<R: RemoteWrite> Discovery<'_, R> {
     async fn inspect(&mut self, path: &str) -> Result<Option<FileMeta>, String> {
+        self.inspect_path(path, false).await
+    }
+
+    async fn inspect_path(
+        &mut self,
+        path: &str,
+        count_reads: bool,
+    ) -> Result<Option<FileMeta>, String> {
         validate_inspect_path(path).map_err(read_error)?;
+        if count_reads {
+            self.count_read().map_err(read_error)?;
+        }
         let result = match self.remote.lstat(path, false).await {
-            Err(ReadError::Denied) if self.elevated().await => self.remote.lstat(path, true).await,
+            Err(ReadError::Denied) => {
+                if count_reads {
+                    self.retry_budget().map_err(read_error)?;
+                }
+                if !self.elevated().await {
+                    return Err(read_error(ReadError::Denied));
+                }
+                if count_reads {
+                    self.count_read().map_err(read_error)?;
+                }
+                self.remote.lstat(path, true).await
+            }
             result => result,
         };
         match result {
