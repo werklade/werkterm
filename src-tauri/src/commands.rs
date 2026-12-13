@@ -1057,7 +1057,7 @@ fn printable_identity_part(value: &str) -> Option<&str> {
     .then_some(name)
 }
 
-fn short_hostname(value: &str) -> Option<&str> {
+pub(crate) fn short_hostname(value: &str) -> Option<&str> {
     printable_identity_part(value.split('.').next()?)
 }
 

@@ -276,6 +276,7 @@ pub fn run() {
             commands::available_shell_profiles,
             commands::elevation_hint,
             ssh::monitor::ssh_monitor_start,
+            ssh::ssh_remote_hostname,
             ssh::monitor::ssh_monitor_stop,
             monitor::local::local_monitor_start,
             monitor::local::local_monitor_stop,

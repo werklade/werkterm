@@ -397,6 +397,34 @@ export default function App() {
   const [shellName, setShellName] = useState(localTitle);
   const [localIdentity, setLocalIdentity] = useState<LocalIdentity | null>(null);
   const localIdentityRequested = useRef(false);
+  type RemoteHostLookup = { sessionId: number; generation?: number; host?: string };
+  const remoteHostLookups = useRef(new Map<number, RemoteHostLookup>());
+  const [remoteHosts, setRemoteHosts] = useState(new Map<number, RemoteHostLookup>());
+  useEffect(() => {
+    const connected = new Map(tabs.flatMap(tab =>
+      tab.kind === "ssh" && tab.savedSessionId && !tab.exited && tab.sessionId !== undefined
+        ? [[tab.id, { sessionId: tab.sessionId, generation: tab.generation }] as const] : []));
+    const lookups = remoteHostLookups.current;
+    let removed = false;
+    for (const [tabId, lookup] of lookups) {
+      const connection = connected.get(tabId);
+      if (connection?.sessionId === lookup.sessionId && connection.generation === lookup.generation) continue;
+      lookups.delete(tabId);
+      removed = true;
+    }
+    if (removed) setRemoteHosts(new Map(lookups));
+    if (!settings.sessionHostTitle) return;
+    for (const [tabId, connection] of connected) {
+      if (lookups.has(tabId)) continue;
+      const lookup: RemoteHostLookup = connection;
+      lookups.set(tabId, lookup);
+      void invoke<string | null>("ssh_remote_hostname", { id: lookup.sessionId }).then(host => {
+        if (!host || lookups.get(tabId) !== lookup) return;
+        lookups.set(tabId, { ...lookup, host });
+        setRemoteHosts(new Map(lookups));
+      }).catch(() => undefined);
+    }
+  }, [tabs, settings.sessionHostTitle]);
   const [shellProfiles, setShellProfiles] = useState<ShellProfile[]>([]);
   const [adminHint, setAdminHint] = useState(false);
   const profileRequest = useRef(0);
@@ -1377,8 +1405,10 @@ export default function App() {
         if (tab.kind === "tool") return tab;
         const session = savedSessions.find(s => s.id === tab.savedSessionId);
         const tooltip = editors[tab.id]?.document.path ?? (session ? [tab.title, jumpHostHint(session, savedSessions)].filter(Boolean).join(" – ") : tab.title);
+        const lookup = remoteHosts.get(tab.id);
+        const remoteHost = lookup && !tab.exited && lookup.sessionId === tab.sessionId && lookup.generation === tab.generation ? lookup.host : undefined;
         const tabTitle = session
-          ? sessionTabTitle({ ...tab, tooltip }, settings.sessionHostTitle, session)
+          ? sessionTabTitle({ ...tab, tooltip }, settings.sessionHostTitle, session, remoteHost)
           : localTabTitle({ ...tab, tooltip }, settings.localHostTitle, localIdentity);
         return { ...tab, ...tabTitle, color: session ? session.tabColor : tab.color, recording: macros.recordingId === tab.id, connected: tab.sessionId !== undefined, shell: shellName, logPath: logPaths[tab.id], dirty: editors[tab.id]?.dirty };
       })} activeId={activeId} hasWsl={hasWsl} profiles={shellProfiles} adminHint={adminHint} onMenuOpen={reloadProfiles} onOpen={openTab} onClose={closeTab} onSelect={id => { if (panes.includes(id)) setFocusedPane(panes.indexOf(id)); setActiveId(id); }} /></div>

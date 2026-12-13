@@ -22,15 +22,17 @@ export function localTabTitle(tab: { kind: ConnectionKind; startCommand?: string
   return { title, tooltip: [tab.tooltip, title].join(" – ") };
 }
 
-export function sessionTabTitle(tab: { kind: ConnectionKind; title: string; tooltip: string; target?: string }, enabled: boolean, session: SavedSession | undefined): { title: string; tooltip: string } {
+export function sessionTabTitle(tab: { kind: ConnectionKind; title: string; tooltip: string; target?: string }, enabled: boolean, session: SavedSession | undefined, remoteHost?: string): { title: string; tooltip: string } {
   if (!enabled || !session || (tab.kind !== "ssh" && tab.kind !== "telnet")) return { title: tab.title, tooltip: tab.tooltip };
 
   const host = session.host.includes(":") && !session.host.startsWith("[") ? `[${session.host}]` : session.host;
   // The open connection's target wins over the saved session, which may have been edited since.
   const target = tab.target?.replace(/^telnet:\/\//, "").replace(/:\d+$/, "");
-  const title = target || (tab.kind === "telnet" ? host : session.user ? `${session.user}@${host}` : host);
+  const address = target || (tab.kind === "telnet" ? host : session.user ? `${session.user}@${host}` : host);
+  const userEnd = address.indexOf("@");
+  const title = tab.kind === "ssh" && remoteHost ? address.slice(0, userEnd + 1) + remoteHost : address;
   const prefix = `${tab.title} – `;
   const extras = tab.tooltip === tab.title ? "" : tab.tooltip.startsWith(prefix) ? tab.tooltip.slice(prefix.length) : tab.tooltip;
-  const parts = [session.name, title, extras].filter((part, index, all) => part && all.indexOf(part) === index);
+  const parts = [session.name, title, address, extras].filter((part, index, all) => part && all.indexOf(part) === index);
   return { title, tooltip: parts.join(" – ") };
 }

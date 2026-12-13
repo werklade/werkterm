@@ -82,15 +82,24 @@ it("falls back to the saved SSH user and host when the target is missing", () =>
   expect(sessionTabTitle(savedTab, true, { ...savedSession, user: null }).title).toBe("server.test");
 });
 
+it.each([
+  ["bob@192.168.0.109:2200", "ct108", "bob@ct108", "Production – bob@ct108 – bob@192.168.0.109 – via Gateway"],
+  ["192.168.0.109:2200", "ct108", "ct108", "Production – ct108 – 192.168.0.109 – via Gateway"],
+  ["bob@ct108:2200", "ct108", "bob@ct108", "Production – bob@ct108 – via Gateway"],
+  ["bob@192.168.0.109:2200", undefined, "bob@192.168.0.109", "Production – bob@192.168.0.109 – via Gateway"],
+])("uses the SSH hostname and retains the connection address (%s, hostname %s)", (target, remoteHost, title, tooltip) => {
+  expect(sessionTabTitle({ ...savedTab, target }, true, savedSession, remoteHost)).toEqual({ title, tooltip });
+});
+
 it("shows only the host for a saved Telnet tab", () => {
   const session = { ...savedSession, kind: "telnet", port: 23 };
-  expect(sessionTabTitle({ ...savedTab, kind: "telnet", target: sessionTarget(session), tooltip: session.name }, true, session))
+  expect(sessionTabTitle({ ...savedTab, kind: "telnet", target: sessionTarget(session), tooltip: session.name }, true, session, "ct108"))
     .toEqual({ title: "server.test", tooltip: "Production – server.test" });
 });
 
 it("preserves the title and tooltip when disabled, unsaved or serial", () => {
   const previous = { title: savedTab.title, tooltip: savedTab.tooltip };
-  expect(sessionTabTitle(savedTab, false, savedSession)).toEqual(previous);
+  expect(sessionTabTitle(savedTab, false, savedSession, "ct108")).toEqual(previous);
   expect(sessionTabTitle(savedTab, true, undefined)).toEqual(previous);
   expect(sessionTabTitle({ ...savedTab, kind: "serial" }, true, { ...savedSession, kind: "serial" })).toEqual(previous);
 });
