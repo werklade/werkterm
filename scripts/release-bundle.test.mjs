@@ -473,6 +473,34 @@ describe("createBundle", () => {
     expect(existsSync(join(out, `release-${V}.tar`))).toBe(false);
   });
 
+  const sourceArchive = "Werkterm-appimage-sources-0123456789ab.tar";
+
+  it("rejects multiple AppImage source archives before creating the output", () => {
+    const input = tempDir();
+    fakeInput(input);
+    for (const archive of [sourceArchive, "Werkterm-appimage-sources-abcdef012345.tar"]) {
+      writeFileSync(join(input, "linux", archive), "sources");
+    }
+    const out = join(tempDir(), "out");
+    expect(() => createBundle({ version: V, inDir: input, outDir: out, changelog: CHANGELOG }))
+      .toThrow(/Mehrere AppImage-Quellarchive/);
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it.skipIf(!hasTar)("publishes an optional source archive only with the GitHub release", () => {
+    const input = tempDir();
+    fakeInput(input);
+    writeFileSync(join(input, "linux", sourceArchive), "sources");
+    const out = join(tempDir(), "out");
+    const result = createBundle({ version: V, inDir: input, outDir: out, changelog: CHANGELOG });
+    expect(result.files).toContain(join("github", sourceArchive));
+    expect(readFileSync(join(out, "github", sourceArchive), "utf8")).toBe("sources");
+    expect(readFileSync(join(out, "github", SUMS), "utf8")).toContain(`${sha("sources")}  ${sourceArchive}\n`);
+    expect(existsSync(join(out, sourceArchive))).toBe(false);
+    for (const file of [SUMS, LATEST]) expect(readFileSync(join(out, file), "utf8")).not.toContain(sourceArchive);
+    expect(inspectTar(join(out, `release-${V}.tar`)).map(entry => entry.name)).not.toContain(sourceArchive);
+  });
+
   it.skipIf(!hasTar)("writes the release folder and tar", () => {
     const input = tempDir();
     fakeInput(input);
