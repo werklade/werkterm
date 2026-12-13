@@ -31,6 +31,7 @@ import {
   releaseText,
   sanitizeNotes,
   serverFileNames,
+  sha256File,
   signatureValue,
   validateLatestJson,
   validateServerRelease,
@@ -287,6 +288,13 @@ describe("latest.json", () => {
 });
 
 describe("SHA256SUMS", () => {
+  it("hashes files across multiple reads including the final partial chunk", () => {
+    const file = join(tempDir(), "multi-chunk");
+    const contents = "a file read across several chunks";
+    writeFileSync(file, contents);
+    expect(sha256File(file, 5)).toBe(sha(contents));
+  });
+
   const allowed = new Set(serverFileNames(V));
   const hashes = { [names.nsis]: sha("a"), [`${names.nsis}.sig`]: sha("b") };
   const good = buildSha256Sums(Object.entries(hashes));
@@ -487,7 +495,7 @@ describe("createBundle", () => {
     expect(existsSync(out)).toBe(false);
   });
 
-  it.skipIf(!hasTar)("publishes an optional source archive only with the GitHub release", () => {
+  it.skipIf(!hasTar)("puts an optional source archive with its own checksum file into github/", () => {
     const input = tempDir();
     fakeInput(input);
     writeFileSync(join(input, "linux", sourceArchive), "sources");
@@ -495,7 +503,9 @@ describe("createBundle", () => {
     const result = createBundle({ version: V, inDir: input, outDir: out, changelog: CHANGELOG });
     expect(result.files).toContain(join("github", sourceArchive));
     expect(readFileSync(join(out, "github", sourceArchive), "utf8")).toBe("sources");
-    expect(readFileSync(join(out, "github", SUMS), "utf8")).toContain(`${sha("sources")}  ${sourceArchive}\n`);
+    expect(result.files).toContain(join("github", `${sourceArchive}.sha256`));
+    expect(readFileSync(join(out, "github", `${sourceArchive}.sha256`), "utf8")).toBe(`${sha("sources")}  ${sourceArchive}\n`);
+    expect(readFileSync(join(out, "github", SUMS), "utf8")).not.toContain(sourceArchive);
     expect(existsSync(join(out, sourceArchive))).toBe(false);
     for (const file of [SUMS, LATEST]) expect(readFileSync(join(out, file), "utf8")).not.toContain(sourceArchive);
     expect(inspectTar(join(out, `release-${V}.tar`)).map(entry => entry.name)).not.toContain(sourceArchive);

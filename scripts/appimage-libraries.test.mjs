@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildManifest, checkNotice, collectLibraries, commonLicenseNames, fenced, isCopyleft,
-  licenseNames, renderNotice, runCli, tableCell, writeSources,
+  isExcludedAppDirFile, licenseNames, renderNotice, runCli, tableCell, writeSources,
 } from "./appimage-libraries.mjs";
 
 const ELF = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
@@ -40,6 +40,7 @@ function fixture() {
   return {
     dir, root, appDir, pkg, queryPackages,
     elf: file => write(appDir, file, ELF),
+    data: file => write(appDir, file, "data"),
     system: (file, content = ELF) => write(root, file, content),
     readCommonLicense: name => readFileSync(join(root, "usr/share/common-licenses", name), "utf8"),
     scan: options => collectLibraries({ appDir, root, queryPackages, ...options }),
@@ -80,17 +81,36 @@ describe("AppDir inventory", () => {
     );
   });
 
-  it("skips symlinks, Werkterm binaries, root AppRun files and the notice itself", () => {
+  it("skips internal links and the specified excluded files", () => {
     const f = fixture();
-    const target = f.elf("usr/bin/werkterm");
-    f.elf("usr/bin/werkterm-elevate");
-    f.elf("AppRun");
-    f.elf("AppRun.wrapped");
-    symlinkSync(target, join(f.appDir, "other"), "file");
-    writeFileSync(join(f.appDir, "short"), ELF.subarray(0, 3));
-    const ignoreFile = f.elf("notice.md");
-    expect(f.scan({ ignoreFile })).toEqual([]);
+    const excluded = [
+      "usr/bin/werkterm", "usr/bin/werkterm-elevate", "AppRun", "AppRun.wrapped", ".DirIcon", "Werkterm.png",
+      "werkterm.desktop", "usr/share/applications/werkterm.desktop", "usr/share/icons/hicolor/scalable/apps/werkterm.png",
+      "usr/share/icons/hicolor/512x512/apps/werkterm.png", "usr/share/pixmaps/werkterm.png",
+      "apprun-hooks/gtk/hook", "usr/lib/Werkterm/THIRD-PARTY-APPIMAGE.md",
+      "usr/share/glib-2.0/schemas/gschemas.compiled", "usr/lib/gdk-pixbuf/loaders.cache", "usr/share/doc/glib/copyright",
+    ];
+    for (const file of excluded) {
+      expect(isExcludedAppDirFile(file)).toBe(true);
+      f.data(file);
+    }
+    symlinkSync("usr/bin/werkterm", join(f.appDir, "other"), "file");
+    expect(f.scan()).toEqual([]);
     expect(f.queryPackages).not.toHaveBeenCalled();
+  });
+
+  it("rejects escaping links even at excluded paths, and reports unmapped data", () => {
+    const f = fixture();
+    f.data("usr/share/icons/unowned.png");
+    const target = f.system("outside");
+    symlinkSync(target, join(f.appDir, ".DirIcon"), "file");
+    symlinkSync(target, join(f.appDir, "outside-link"), "file");
+    expect(() => f.scan()).toThrow(
+      /\.DirIcon: symlink resolves outside the AppDir[\s\S]*outside-link: symlink resolves outside the AppDir[\s\S]*usr\/share\/icons\/unowned.png: no dpkg package found/,
+    );
+    for (const file of ["nested/app.desktop", "usr/share/test.cache", "usr/share/Werkterm.png", "usr/lib/werkterm/data"]) {
+      expect(isExcludedAppDirFile(file)).toBe(false);
+    }
   });
 });
 
@@ -142,7 +162,15 @@ describe("licenses and notice", () => {
     const f = fixture();
     f.elf("usr/lib/a.so");
     f.elf("usr/lib/b.so");
-    f.pkg("aaa", [`${LIB}/a.so`], { source: "src", copyright: DEP5 + "License: LGPL-2.1\r\n" });
+    const schema = "usr/share/glib-2.0/schemas/example.gschema.xml";
+    f.data(schema);
+    f.system(schema, "data");
+    const typelib = "girepository-1.0/Example.typelib";
+    f.data(`usr/lib/${typelib}`);
+    f.system(`${LIB}/${typelib}`, "data");
+    f.pkg("aaa", [`${LIB}/a.so`, schema, `${LIB}/${typelib}`], {
+      source: "src", copyright: DEP5 + "License: LGPL-2.1\r\n",
+    });
     f.pkg("bbb", [`${LIB}/b.so`], { source: "src" });
     for (const name of ["GPL-2", "LGPL-2.1"]) f.system(`usr/share/common-licenses/${name}`, name);
     const packages = f.scan();
@@ -150,7 +178,7 @@ describe("licenses and notice", () => {
     const notice = renderNotice({ ...options, packages });
     expect(notice).toBe(renderNotice({ ...options, packages: [...packages].reverse() }));
     expect(notice).toContain("| src | 1 | aaa, bbb | LGPL-2.1, MIT | yes |");
-    expect(notice).toContain("### src 1\n\n- usr/lib/a.so\n- usr/lib/b.so");
+    expect(notice).toContain(`### src 1\n\n- usr/lib/a.so\n- usr/lib/b.so\n- usr/lib/${typelib}\n- ${schema}`);
     expect(notice).not.toContain("\r");
     expect(notice).toMatch(/[^\n]\n$/);
     expect(() => checkNotice(notice, notice, "notice.md")).not.toThrow();
@@ -213,6 +241,64 @@ it("stages flat source archive entries and their inventory using injected downlo
   expect(await writeSources({ manifest, outDir, components, run, fetch, tempRoot: dir }))
     .toBe(join(outDir, manifest.archive));
   expect(fetch.mock.calls).toEqual([[url], ["https://example.invalid/extra.tar.gz"]]);
+});
+
+describe("Launchpad source fallback", () => {
+  const base = "https://launchpad.net/ubuntu/+archive/primary/+files/";
+  const tarball = "foo_2.orig.tar.gz";
+  const patch = "foo_2.debian.tar.xz";
+  const checksum = value => createHash("sha256").update(value).digest("hex");
+  const field = `Checksums-Sha256:\n ${checksum("source")} 6 ${tarball}\n\t${checksum("patch")} 5 ${patch}\n`;
+
+  function download({ descriptor, version = "2", source = "source", httpStatus } = {}) {
+    const { dir } = fixture();
+    const manifest = buildManifest([{ name: "libfoo", source: "foo", sourceVersion: version, copyleft: true }]);
+    const run = vi.fn((command, args, cwd) => {
+      if (command === "apt-get") {
+        expect(args).toEqual(["source", "--download-only", `foo=${version}`]);
+        writeFileSync(join(cwd, "partial-download"), "partial");
+        throw new Error("version missing");
+      }
+      expect(command).toBe("tar");
+      expect(args.slice(args.indexOf("--") + 1)).toEqual(["SOURCES.txt", patch, "foo_2.dsc", tarball]);
+      expect(readFileSync(join(cwd, "SOURCES.txt"), "utf8")).toBe(
+        `foo ${version} (from Launchpad)\n  ${patch}\n  foo_2.dsc\n  ${tarball}\n`,
+      );
+      expect(readFileSync(join(cwd, "foo_2.dsc"), "utf8")).toBe(descriptor);
+      expect(readFileSync(join(cwd, tarball), "utf8")).toBe(source);
+      expect(readFileSync(join(cwd, patch), "utf8")).toBe("patch");
+      writeFileSync(args[1], "archive");
+    });
+    const fetch = vi.fn(async url => {
+      if (httpStatus && url === base + tarball) return { ok: false, status: httpStatus };
+      const body = { [base + "foo_2.dsc"]: descriptor, [base + tarball]: source, [base + patch]: "patch" }[url];
+      return { ok: true, arrayBuffer: async () => new TextEncoder().encode(body).buffer };
+    });
+    const outDir = join(dir, "out");
+    const result = writeSources({ manifest, outDir, components: [], run, fetch, tempRoot: dir });
+    return { result, fetch, run, output: join(outDir, manifest.archive) };
+  }
+
+  it.each(["2", "7:2"])("downloads a signed descriptor and all its files for %s", async version => {
+    const descriptor = "-----BEGIN PGP SIGNED MESSAGE-----\r\nHash: SHA256\r\n\r\n"
+      + `Format: 3.0 (quilt)\nSource: foo\n${field}Files:\n unused\n`
+      + "-----BEGIN PGP SIGNATURE-----\nmock signature\n-----END PGP SIGNATURE-----\n";
+    const { result, run, fetch, output } = download({ descriptor, version });
+    await expect(result).resolves.toBe(output);
+    expect(fetch.mock.calls).toEqual([[base + "foo_2.dsc"], [base + tarball], [base + patch]]);
+    expect(run.mock.invocationCallOrder[0]).toBeLessThan(fetch.mock.invocationCallOrder[0]);
+  });
+
+  it.each([
+    ["SHA-256 mismatch", { descriptor: field, source: "foobar" }],
+    ["Size mismatch", { descriptor: field, source: "short" }],
+    ["Missing Checksums-Sha256", { descriptor: "Format: 3.0 (quilt)\nFiles:\n unused\n" }],
+    ["HTTP 404", { descriptor: field, httpStatus: 404 }],
+  ])("rejects %s during fallback", async (message, options) => {
+    const { result, run } = download(options);
+    await expect(result).rejects.toThrow(message);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
 });
 
 it.each([

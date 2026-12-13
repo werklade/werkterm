@@ -226,69 +226,6 @@ jobs:
           # NO_STRIP: true
         run: npm run tauri build
 
-      # THIRD-PARTY-APPIMAGE.md lists what linuxdeploy put into the AppDir, so it can only be written
-      # after a first build (#103). The source archive is reused while the versions stay the same:
-      # then the URL points to the release that already carries it.
-      - name: Write AppImage license list
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          dir=src-tauri/target/release/bundle/appimage
-          appdir="$dir/Werkterm.AppDir"
-          runtime=$("$dir/Werkterm_${VERSION}_amd64.AppImage" --appimage-version 2>&1 || true)
-          commit=$(sed -n 's#.*type2-runtime/commit/\([0-9a-f]\{7,40\}\).*#\1#p' <<<"$runtime" | head -n1)
-          if [ -z "$commit" ]; then
-            echo "::error::Version der AppImage-Runtime nicht lesbar: $runtime"
-            exit 1
-          fi
-          manifest=$(node scripts/appimage-libraries.mjs manifest --appdir "$appdir" --runtime-commit "$commit")
-          archive=$(jq -r .archive <<<"$manifest")
-          if [ "$REF_TYPE" = tag ]; then
-            tag="$REF_NAME"
-          elif [[ "$REF_NAME" == test/* ]]; then
-            tag="test-${REF_NAME#test/}"
-          else
-            tag="v$VERSION"
-            echo "::warning::Weder Tag noch test/-Branch: die Quell-URL zeigt auf $tag"
-          fi
-          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
-            --jq ".[] | select(.assets | any(.name == \"$archive\")) | .tag_name")
-          existing=${tags%%$'\n'*}
-          if [ -n "$existing" ]; then
-            echo "Quellarchiv $archive hängt schon am Release $existing"
-            tag="$existing"
-          else
-            out="$RUNNER_TEMP/appimage-sources"
-            node scripts/appimage-libraries.mjs sources --appdir "$appdir" --out-dir "$out" --runtime-commit "$commit"
-            size=$(stat -c %s "$out/$archive")
-            echo "Neues Quellarchiv $archive: $((size / 1024 / 1024)) MiB"
-            # GitHub release assets must be smaller than 2 GiB.
-            if [ "$size" -ge 2147483648 ]; then
-              echo "::error::$archive ist größer als 2 GiB und passt nicht an einen GitHub-Release"
-              exit 1
-            fi
-          fi
-          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$archive"
-          notice="$RUNNER_TEMP/THIRD-PARTY-APPIMAGE.md"
-          node scripts/appimage-libraries.mjs generate --appdir "$appdir" --out "$notice" \
-            --sources-url "$url" --runtime-commit "$commit"
-          jq -n --arg src "$notice" '{bundle: {linux: {appimage: {files: {"/usr/lib/Werkterm/THIRD-PARTY-APPIMAGE.md": $src}}}}}' \
-            > "$RUNNER_TEMP/appimage-files.json"
-          { echo "APPIMAGE_RUNTIME_COMMIT=$commit"; echo "APPIMAGE_SOURCES_URL=$url"; } >> "$GITHUB_ENV"
-
-      # Second run: only the AppImage, now with THIRD-PARTY-APPIMAGE.md (and a new updater signature).
-      - name: Pack AppImage with license list
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          rm -rf src-tauri/target/release/bundle/appimage
-          npm run tauri build -- --bundles appimage --config "$RUNNER_TEMP/appimage-files.json"
-
       - name: Check release binary for build paths
         run: npm run check-paths
 
@@ -306,6 +243,64 @@ jobs:
             exit 1
           fi
 
+      # THIRD-PARTY-APPIMAGE.md lists what linuxdeploy put into the AppDir, so it can only be written
+      # after a first build (#103). Each source archive has its own permanent release
+      # appimage-sources-<hash> that is never deleted; a new archive is only built when that release
+      # does not carry it yet.
+      - name: Write AppImage license list
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir=src-tauri/target/release/bundle/appimage
+          appdir="$dir/Werkterm.AppDir"
+          runtime=$("$dir/Werkterm_${VERSION}_amd64.AppImage" --appimage-version 2>&1 || true)
+          commit=$(sed -n 's#.*type2-runtime/commit/\([0-9a-f]\{7,40\}\).*#\1#p' <<<"$runtime" | head -n1)
+          if [ -z "$commit" ]; then
+            echo "::error::Version der AppImage-Runtime nicht lesbar: $runtime"
+            exit 1
+          fi
+          manifest=$(node scripts/appimage-libraries.mjs manifest --appdir "$appdir" --runtime-commit "$commit")
+          hash=$(jq -r .hash <<<"$manifest")
+          archive=$(jq -r .archive <<<"$manifest")
+          tag="appimage-sources-$hash"
+          state=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" \
+            --jq ".assets[] | select(.name == \"$archive\") | .state" 2>/dev/null || true)
+          if [ "$state" = uploaded ]; then
+            echo "Quellarchiv $archive liegt schon am Release $tag"
+          else
+            out="$RUNNER_TEMP/appimage-sources"
+            node scripts/appimage-libraries.mjs sources --appdir "$appdir" --out-dir "$out" --runtime-commit "$commit"
+            size=$(stat -c %s "$out/$archive")
+            echo "::notice::Neues Quellarchiv $archive ($((size / 1024 / 1024)) MiB): vor der Veröffentlichung als Release $tag anlegen (docs/release.md)"
+            # GitHub release assets must be smaller than 2 GiB.
+            if [ "$size" -ge 2147483648 ]; then
+              echo "::error::$archive ist größer als 2 GiB und passt nicht an einen GitHub-Release"
+              exit 1
+            fi
+          fi
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$archive"
+          # Relative to src-tauri: an absolute runner path would end up in the embedded config.
+          mkdir -p src-tauri/target/appimage-notice
+          node scripts/appimage-libraries.mjs generate --appdir "$appdir" \
+            --out src-tauri/target/appimage-notice/THIRD-PARTY-APPIMAGE.md \
+            --sources-url "$url" --runtime-commit "$commit"
+          jq -n '{bundle: {linux: {appimage: {files: {"/usr/lib/Werkterm/THIRD-PARTY-APPIMAGE.md": "target/appimage-notice/THIRD-PARTY-APPIMAGE.md"}}}}}' \
+            > "$RUNNER_TEMP/appimage-files.json"
+          { echo "APPIMAGE_RUNTIME_COMMIT=$commit"; echo "APPIMAGE_SOURCES_URL=$url"; } >> "$GITHUB_ENV"
+
+      # Second run: only the AppImage, now with THIRD-PARTY-APPIMAGE.md (and a new updater signature).
+      # The changed config rebuilds the binary, so its build paths are checked again.
+      - name: Pack AppImage with license list
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          rm -rf src-tauri/target/release/bundle/appimage
+          npm run tauri build -- --bundles appimage --config "$RUNNER_TEMP/appimage-files.json"
+          npm run check-paths
+
       - name: Check GStreamer plugins in AppImage
         run: |
           set -euo pipefail
@@ -321,7 +316,7 @@ jobs:
           done
           for f in usr/lib/gstreamer-1.0/libgstaasink.so usr/lib/gstreamer-1.0/libgstcacasink.so \
               usr/lib/libgpm.so.2 usr/lib/libslang.so.2; do
-            if [ -e "$work/squashfs-root/$f" ]; then
+            if [ -e "$work/squashfs-root/$f" ] || [ -L "$work/squashfs-root/$f" ]; then
               echo "::error::$f darf nicht im AppImage liegen (#103)"
               exit 1
             fi

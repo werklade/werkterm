@@ -3,36 +3,55 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve, sep, posix } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 export const MULTIARCH = "x86_64-linux-gnu";
-const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
-const EXCLUDED = ["usr/bin/werkterm", "usr/bin/werkterm-elevate", "AppRun", "AppRun.wrapped"];
 const COMPARE = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const lf = text => text.replace(/\r\n?/g, "\n");
 
-export function walkElfFiles(appDir, ignoreFile) {
+export function isExcludedAppDirFile(file) {
+  // Werkterm.png at the root is the AppImage icon that linuxdeploy copies from Werkterm's own icons.
+  return /^(?:usr\/bin\/werkterm(?:-elevate)?|AppRun(?:\.wrapped)?|\.DirIcon|Werkterm\.png)$/.test(file)
+    || /^(?:usr\/share\/applications\/)?[^/]*\.desktop$/.test(file)
+    || /^usr\/share\/(?:icons\/hicolor\/[^/]+\/apps|pixmaps)\/werkterm\.png$/.test(file)
+    || /^(?:apprun-hooks|usr\/lib\/Werkterm)\//.test(file)
+    || posix.basename(file) === "gschemas.compiled"
+    || /^usr\/lib\/.*\.cache$/.test(file)
+    || /^usr\/share\/doc\/[^/]+\/copyright$/.test(file);
+}
+
+function walkAppDir(appDir, errors) {
+  appDir = fs.realpathSync(appDir);
   const files = [];
-  const header = Buffer.alloc(4);
   function walk(dir, prefix) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = join(dir, entry.name);
       const rel = prefix + entry.name;
-      if (entry.isDirectory()) walk(file, rel + "/");
-      if (!entry.isFile() || EXCLUDED.includes(rel) || file === ignoreFile) continue;
-      const fd = fs.openSync(file, "r");
-      try {
-        if (fs.readSync(fd, header, 0, header.length, 0) === header.length && header.equals(ELF_MAGIC)) {
-          files.push(rel);
+      if (entry.isSymbolicLink()) {
+        let target;
+        try {
+          target = fs.realpathSync(file);
+        } catch (error) {
+          if (error.code !== "ENOENT" && error.code !== "ENOTDIR") {
+            errors.push(`${rel}: cannot resolve symlink (${error.code})`);
+            continue;
+          }
+          target = resolve(dirname(file), fs.readlinkSync(file));
         }
-      } finally {
-        fs.closeSync(fd);
+        const fromAppDir = relative(appDir, target);
+        if (fromAppDir === ".." || fromAppDir.startsWith(".." + sep) || isAbsolute(fromAppDir)) {
+          errors.push(`${rel}: symlink resolves outside the AppDir (${target})`);
+        }
+      } else if (entry.isDirectory()) {
+        walk(file, rel + "/");
+      } else if (entry.isFile() && !isExcludedAppDirFile(rel)) {
+        files.push(rel);
       }
     }
   }
-  walk(resolve(appDir), "");
+  walk(appDir, "");
   return files.sort();
 }
 
@@ -56,6 +75,7 @@ export function readDpkgIndex(infoDir) {
 }
 
 export function candidatePaths(rel, triplet = MULTIARCH) {
+  if (rel.startsWith("usr/share/")) return ["/" + rel];
   const name = posix.basename(rel);
   const multiarchLib = `/usr/lib/${triplet}/`;
   const paths = new Set();
@@ -86,7 +106,7 @@ export function mapLibrary(rel, { root, index, triplet }) {
       ?? selectPackage(index.paths.get(candidate));
     if (pkg) return pkg;
   }
-  const pkg = selectPackage(index.basenames.get(posix.basename(rel)));
+  const pkg = rel.startsWith("usr/share/") ? undefined : selectPackage(index.basenames.get(posix.basename(rel)));
   if (!pkg) throw new Error("no dpkg package found");
   return pkg;
 }
@@ -120,12 +140,12 @@ export function commonLicenseNames(texts, components = []) {
   return [...names].sort();
 }
 
-export function collectLibraries({ appDir, root = sep, triplet = MULTIARCH, queryPackages, ignoreFile }) {
+export function collectLibraries({ appDir, root = sep, triplet = MULTIARCH, queryPackages }) {
   root = fs.realpathSync(root);
   const index = readDpkgIndex(join(root, "var/lib/dpkg/info"));
   const filesByPackage = new Map();
   const errors = [];
-  for (const file of walkElfFiles(appDir, ignoreFile)) {
+  for (const file of walkAppDir(appDir, errors)) {
     try {
       const pkg = mapLibrary(file, { root, index, triplet });
       if (!filesByPackage.has(pkg)) filesByPackage.set(pkg, []);
@@ -202,7 +222,8 @@ export function renderNotice({ packages, sourcesUrl, components, readLicenseText
     "## Source code", "",
     "The corresponding source code of the libraries under the GNU GPL, GNU LGPL or another copyleft license (column \"Copyleft\" below) is available as one archive:", "",
     sourcesUrl, "",
-    "It contains these Ubuntu source packages in exactly the listed versions (`apt-get source <package>=<version>`), the source of the fixed components marked below and a SOURCES.txt with the list of files. The archive belongs to the GitHub release named in the URL; it is reused by later releases while the versions stay the same.", "",
+    "It contains these Ubuntu source packages in exactly the listed versions (`apt-get source <package>=<version>`), the source of the fixed components marked below and a SOURCES.txt with the list of files. Each archive has its own permanent GitHub release that is not deleted; AppImages built with the same versions point to the same archive.", "",
+    "Written offer: for at least three years after the last distribution of this version of the AppImage, Werklade gives anyone who asks a complete machine-readable copy of this corresponding source code, for a charge no more than the cost of physically performing the distribution. Ask through the issue tracker of the project: https://github.com/werklade/werkterm/issues", "",
     "## Overview", "",
     "| Source package | Version | Binary packages | Licenses | Copyleft |",
     "|---|---|---|---|---|",
@@ -243,6 +264,51 @@ export function renderNotice({ packages, sourcesUrl, components, readLicenseText
   return lines.join("\n");
 }
 
+async function fetchSource(fetch, url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`HTTP ${response.status} from ${url}`);
+  return Buffer.from(await response.arrayBuffer());
+}
+
+function sourceChecksums(dsc) {
+  let text = lf(dsc.toString("utf8"));
+  if (text.startsWith("-----BEGIN PGP SIGNED MESSAGE-----\n")) {
+    const headerEnd = text.indexOf("\n\n");
+    const signature = text.indexOf("\n-----BEGIN PGP SIGNATURE-----", headerEnd);
+    if (headerEnd === -1 || signature === -1) throw new Error("Invalid clear-signed dsc");
+    text = text.slice(headerEnd + 2, signature).replace(/^- /gm, "");
+  }
+  const [paragraph] = text.trimStart().split(/\n[ \t]*\n/, 1);
+  const field = /^Checksums-Sha256:([^\n]*(?:\n[ \t]+[^\n]*)*)/im.exec(paragraph);
+  if (!field) throw new Error("Missing Checksums-Sha256 field in dsc");
+  if (!field[1].trim()) throw new Error("Empty Checksums-Sha256 field in dsc");
+  return field[1].trim().split("\n").map(line => {
+    const entry = /^([a-f0-9]{64})[ \t]+(\d+)[ \t]+([a-z0-9][a-z0-9.+_~-]*)$/i.exec(line.trim());
+    if (!entry || !Number.isSafeInteger(Number(entry[2]))) {
+      throw new Error(`Invalid Checksums-Sha256 entry: ${line.trim()}`);
+    }
+    const [, sha256, size, file] = entry;
+    return { sha256: sha256.toLowerCase(), size: Number(size), file };
+  });
+}
+
+async function downloadLaunchpadSource({ source, version, downloads, fetch }) {
+  const base = "https://launchpad.net/ubuntu/+archive/primary/+files/";
+  const descriptor = `${source}_${version.slice(version.indexOf(":") + 1)}.dsc`;
+  const dsc = await fetchSource(fetch, base + encodeURIComponent(descriptor));
+  const entries = sourceChecksums(dsc);
+  fs.writeFileSync(join(downloads, descriptor), dsc, { flag: "wx" });
+  for (const { sha256, size, file } of entries) {
+    const body = await fetchSource(fetch, base + encodeURIComponent(file));
+    if (body.length !== size) {
+      throw new Error(`Size mismatch for ${file}: expected ${size}, got ${body.length}`);
+    }
+    const actual = createHash("sha256").update(body).digest("hex");
+    if (actual !== sha256) throw new Error(`SHA-256 mismatch for ${file}: expected ${sha256}, got ${actual}`);
+    fs.writeFileSync(join(downloads, file), body, { flag: "wx" });
+  }
+}
+
 export async function writeSources({ manifest, outDir, components, run, fetch = globalThis.fetch, tempRoot = tmpdir() }) {
   const work = fs.mkdtempSync(join(tempRoot, "werkterm-appimage-"));
   try {
@@ -261,16 +327,24 @@ export async function writeSources({ manifest, outDir, components, run, fetch = 
     }
     for (const { source, version } of manifest.sources) {
       fs.mkdirSync(downloads);
+      let origin = "";
       try {
         run("apt-get", ["source", "--download-only", `${source}=${version}`], downloads);
-      } catch (error) {
-        throw new Error(`Failed to download ${source}=${version}. Check that deb-src is configured and the exact version is available.\n${error.message}`);
+      } catch (aptError) {
+        fs.rmSync(downloads, { recursive: true });
+        fs.mkdirSync(downloads);
+        try {
+          await downloadLaunchpadSource({ source, version, downloads, fetch });
+        } catch (error) {
+          throw new Error(`Failed to download ${source}=${version} from Launchpad: ${error.message}\napt-get: ${aptError.message}`);
+        }
+        origin = " (from Launchpad)";
       }
       const files = fs.readdirSync(downloads, { withFileTypes: true }).filter(entry => entry.isFile())
         .map(entry => entry.name).sort();
       if (!files.length) throw new Error(`apt-get downloaded no files for ${source}=${version}`);
       for (const file of files) stage(file);
-      listing.push(`${source} ${version}`, ...files.map(file => `  ${file}`), "");
+      listing.push(`${source} ${version}${origin}`, ...files.map(file => `  ${file}`), "");
       fs.rmSync(downloads, { recursive: true });
     }
     for (const { name, version, archive } of components) {
@@ -279,9 +353,7 @@ export async function writeSources({ manifest, outDir, components, run, fetch = 
       listing.push(`component ${name} ${version}`);
       for (const { file, url, sha256 } of archive) {
         try {
-          const response = await fetch(url);
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          const body = Buffer.from(await response.arrayBuffer());
+          const body = await fetchSource(fetch, url);
           if (sha256 !== undefined) {
             const actual = createHash("sha256").update(body).digest("hex");
             if (actual !== sha256.toLowerCase()) {
@@ -351,7 +423,6 @@ export async function runCli(args, { run, scriptsDir, root = sep }) {
   const packages = collectLibraries({
     appDir: values.appdir,
     root,
-    ignoreFile: values.file && resolve(values.file),
     queryPackages: names => run("dpkg-query", [
       "-W", "-f=${Package}\\t${Version}\\t${source:Package}\\t${source:Version}\\n", "--", ...names,
     ]),

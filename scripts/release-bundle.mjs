@@ -342,8 +342,20 @@ export function releaseText({ version, section }) {
   return out.join("\n");
 }
 
-export function sha256File(path) {
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
+export function sha256File(path, chunkSize = 1024 * 1024) {
+  const hash = createHash("sha256");
+  const buffer = Buffer.alloc(chunkSize);
+  if (!buffer.length) throw new RangeError("SHA-256 chunk size must be positive");
+  const fd = openSync(path, "r");
+  try {
+    let bytesRead;
+    while ((bytesRead = readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      hash.update(buffer.subarray(0, bytesRead));
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest("hex");
 }
 
 /** Finds each wanted file name exactly once below dir (recursively). Returns name -> path or throws. */
@@ -504,11 +516,12 @@ export function createBundle({ version, inDir, outDir, changelog, now = new Date
   log("Geprüft: SHA256SUMS und latest.json entsprechen den Server-Regeln");
 
   const packages = [names.appimage, names.deb, names.nsis, names.msi];
+  // The source archive goes to its own release appimage-sources-<hash> (#103), not to the version's
+  // release, so it gets its own checksum file instead of a line in github/SHA256SUMS.
   for (const archive of sourceArchives) {
     const target = join(outDir, "github", archive);
     copyFileSync(join(linuxDir, archive), target);
-    hashes[archive] = sha256File(target);
-    packages.push(archive);
+    writeFileSync(`${target}.sha256`, buildSha256Sums([[archive, sha256File(target)]]));
   }
   writeFileSync(join(outDir, "github", SUMS), buildSha256Sums(packages.map(name => [name, hashes[name]])));
   writeFileSync(join(outDir, "github", "RELEASE-TEXT.md"), releaseText({ version, section }));
@@ -521,7 +534,7 @@ export function createBundle({ version, inDir, outDir, changelog, now = new Date
   log(`Erstellt: ${tarName} (${tarNames.length} Dateien, Inhalt geprüft)`);
   return {
     files: [...inputs.keys(), SUMS, LATEST, tarName,
-      ...[SUMS, "RELEASE-TEXT.md", ...sourceArchives].map(name => join("github", name))],
+      ...[SUMS, "RELEASE-TEXT.md", ...sourceArchives.flatMap(name => [name, `${name}.sha256`])].map(name => join("github", name))],
     notesLabel: section.label,
     truncated,
   };
