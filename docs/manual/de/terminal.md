@@ -55,6 +55,13 @@ Einfügen: **Bearbeiten > Einfügen** oder Kontextmenü. Enthält der Text mehre
 
 Wann der Dialog erscheint, steuert **Einstellungen > Terminal > Einfügen bestätigen** (**Bei mehreren Zeilen**, **Immer**, **Nie**).
 
+## Tab einfärben
+
+Rechtsklick auf einen Terminal-Tab, **Tab-Farbe**: eine von 8 Farben (Rot, Gelb, Grün, Türkis, Blau, Violett, Pink, Grau), **Eigene Farbe…** oder **Farbe zurücksetzen**. Der Tab bekommt unten einen Farbbalken und eine leicht getönte Fläche; die Verbindung läuft weiter. Die orange Linie oben markiert weiter den aktiven Tab. Werkterm tönt nur so stark, dass der Tab-Text lesbar bleibt (mindestens 4,5:1), sonst bleibt es beim Balken.
+
+- Tab einer gespeicherten Sitzung: Die Farbe wird in der Sitzung gespeichert, gilt für alle offenen Tabs dieser Sitzung und beim nächsten Öffnen. Im Sitzungsdialog steht sie unter **Erweitert > Tab-Farbe**; Export und Import übernehmen sie.
+- Lokaler Tab, WSL oder Schnellverbindung: Die Farbe gilt, solange der Tab offen ist.
+
 ## Kontextmenü
 
 Rechtsklick im Terminal: **Kopieren**, **Einfügen**, **Alles auswählen**, **Alles kopieren**, **Terminalinhalt speichern…** (als TXT, HTML oder RTF), **Terminal leeren**, **Schriftgröße zurücksetzen**, **Break-Signal senden** (nur serielle Sitzungen) und Protokolloptionen. Die Einstellung **Rechtsklick** kann stattdessen direkt einfügen.

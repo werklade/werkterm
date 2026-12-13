@@ -26,6 +26,7 @@ export interface SavedSession {
   keepaliveMax?: number;
   jumpSessionId?: string | null;
   log_always?: boolean;
+  tabColor?: string;
   /** OpenSSH-style options, one `Key=Value` per line (SSH only). */
   sshOptions?: string;
 }
@@ -67,6 +68,7 @@ export interface SessionFolder {
   sessions: SavedSession[];
 }
 
+export const setSessionTabColor = (id: string, color: string | undefined) => invoke<void>("sessions_set_tab_color", { id, color: color ?? null });
 export const listSessions = () => invoke<SavedSession[]>("sessions_list");
 /** Empty folders; folders holding sessions follow from the sessions. */
 export const listSessionFolders = () => invoke<string[]>("sessions_folders");

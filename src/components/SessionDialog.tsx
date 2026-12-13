@@ -2,6 +2,7 @@ import { keyringErrorText } from "../lib/keyringErrors";
 import { errorText } from "../lib/backendError";
 import { invoke } from "@tauri-apps/api/core";
 import { defaultSerial, sshOptionsError, validateSession, type SerialConfig } from "../lib/sessions";
+import { normalizeTabColor, TAB_PALETTE } from "../lib/tabColors";
 import { legacySshAlgorithms, sshOptionsOverrideKeepalive } from "../lib/sshOptions";
 import { useEffect, useId, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -36,6 +37,9 @@ export function SessionDialog({ session, preferPassword = false, sessions, onClo
   const [ports, setPorts] = useState<{ name: string; description: string }[]>([]);
   const refreshPorts = () => { void invoke<{ name: string; description: string }[]>("serial_ports").then(setPorts, reason => setError(errorText(reason))); };
   useEffect(() => { if (kind === "serial") refreshPorts(); }, [kind]);
+  const initialColor = normalizeTabColor(session?.tabColor) ?? "";
+  const [tabColorChoice, setTabColorChoice] = useState(initialColor.startsWith("#") ? "custom" : initialColor);
+  const [customTabColor, setCustomTabColor] = useState(initialColor.startsWith("#") ? initialColor : "#58a6ff");
   const [logAlways, setLogAlways] = useState(session?.log_always ?? false);
   const [name, setName] = useState(session?.name ?? "");
   const [folder, setFolder] = useState(session?.folder ?? "");
@@ -81,6 +85,7 @@ export function SessionDialog({ session, preferPassword = false, sessions, onClo
   const draft: SavedSession = { kind, id: session?.id ?? "", name: name.trim(), folder: folder.trim(), host: kind === "serial" ? "" : host,
     port: kind === "serial" ? 23 : Number(port), user: user.trim() || null, serial: kind === "serial" ? serial : null,
     keepaliveInterval: kind === "ssh" ? keepaliveInterval : 30, keepaliveMax: kind === "ssh" ? keepaliveMax : 3,
+    tabColor: normalizeTabColor(tabColorChoice === "custom" ? customTabColor : tabColorChoice),
     jumpSessionId: kind === "ssh" ? jumpSessionId || null : null, log_always: logAlways, sshOptions: kind === "ssh" && sshOptions.trim() ? sshOptions : "",
     auth: kind !== "ssh" ? { type: "default" } : authType === "keyFile" ? { type: "keyFile", path: keyPath } : { type: authType }, source: session?.source ?? null };
   const valid = validateSession(draft) === null && (kind !== "ssh" || !jumpSessionId || jumpOptions.some(hop => hop.id === jumpSessionId));
@@ -141,6 +146,8 @@ export function SessionDialog({ session, preferPassword = false, sessions, onClo
         {authType === "password" && <label>{t("session.password")}<PasswordField autoComplete="off" disabled={keyring !== true} value={password.value} visible={password.visible} onToggle={password.toggle} onChange={event => password.change(event.target.value)} />
           {session?.id && <span className="session-hint">{t("session.password.keep")}</span>}</label>}
         </>}<details open={session?.sshOptions ? true : undefined}><summary>{t("session.advanced")}</summary><label><input type="checkbox" checked={logAlways} onChange={e => setLogAlways(e.target.checked)} />{t("session.logAlways")}</label>
+          <label>{t("session.tabColor")}<select value={tabColorChoice} onChange={event => setTabColorChoice(event.target.value)}><option value="">{t("tab.color.none")}</option>{TAB_PALETTE.map(color => <option key={color} value={color}>{t(`tab.color.${color}`)}</option>)}<option value="custom">{t("session.tabColor.custom")}</option></select></label>
+          {tabColorChoice === "custom" && <label>{t("session.tabColor.custom")}<input type="color" value={customTabColor} onChange={event => setCustomTabColor(event.target.value)} /></label>}
           {showPaste && <div className="session-paste-remembered"><span role="status" tabIndex={-1} ref={pasteStatus}>{describeChoice(rememberedPaste ?? null)}</span>
             <button type="button" title={t("session.pasteReset.tabHint")} disabled={!rememberedPaste} onClick={() => { setPasteReset(true); onResetPaste?.(); pasteStatus.current?.focus(); }}>{t("session.pasteReset")}</button></div>}
           {kind === "ssh" && <><label>{t("session.jump")}<select value={jumpSessionId} onChange={event => setJumpSessionId(event.target.value)}>

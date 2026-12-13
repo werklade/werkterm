@@ -57,7 +57,7 @@ import { SessionDialog } from "./components/SessionDialog";
 import { QuickConnect } from "./components/QuickConnect";
 import { QuickConnectSlot } from "./components/QuickConnectSlot";
 import { SessionUserDialog } from "./components/SessionUserDialog";
-import { jumpHostHint, listSessionFolders, listSessions, sessionTarget, type SavedSession } from "./lib/sessions";
+import { jumpHostHint, listSessionFolders, listSessions, sessionTarget, setSessionTabColor, type SavedSession } from "./lib/sessions";
 import { createUndoSlot, type UndoEntry } from "./lib/undoOffer";
 import { availableShells, availableShellProfiles, elevationHint, type ShellKind, type ShellProfile } from "./lib/pty";
 import { profileFromAction, profileKind, profileTitle, wslDistroFromProfile } from "./lib/shellProfiles";
@@ -864,6 +864,15 @@ export default function App() {
       setSshClose(null); resolve(accepted);
     } }));
   };
+  const colorTab = (id: number, color: string | undefined) => {
+    const tab = tabs.find(tab => tab.id === id);
+    if (!tab || tab.kind === "tool" || !isTerminalTab(tab)) return;
+    if (tab.savedSessionId && savedSessions.some(session => session.id === tab.savedSessionId)) {
+      void setSessionTabColor(tab.savedSessionId, color).then(sessionsWritten, reason => reportStatus(t("tab.color.saveError", { reason: errorText(reason) })));
+    } else {
+      setTabs(current => current.map(tab => tab.id === id ? { ...tab, color } : tab));
+    }
+  };
   const renameTab = (id: number, customTitle: string | undefined) => setTabs(current => current.map(tab => tab.id === id && tab.kind !== "tool" && isTerminalTab(tab) && tab.customTitle !== customTitle ? { ...tab, customTitle } : tab));
   const closeTab = (id: number) => {
     if (id === 0 || windowClosing.current || closing.current.size) return;
@@ -1359,7 +1368,11 @@ export default function App() {
     <div hidden={!temporaryMenu && (settings.compact || settings.bars === "toolbar")}><MenuBar menus={menus} onAction={action} onOpen={reloadProfiles} /></div>
     {!settings.compact && settings.bars !== "menu" && <Toolbar hasWsl={hasWsl} menus={menus} shellName={shellName} multiExec={multiExec} onAction={action} />}
     <div className={`workspace ${settings.sidebarRight ? "sidebar-right" : ""}`}>
-      <div className="workspace-header">{sidebarVisible && <QuickConnectSlot sidebarWidth={sidebarWidth} width={quickConnectWidth} reverse={settings.sidebarRight} onWidthChange={resizeQuickConnect}><QuickConnect onConnect={connect} onStatus={reportStatus} /></QuickConnectSlot>}<TabBar onRename={renameTab} onLogToggle={toggleSessionLog} onOpenLogFolder={() => action("logFolder")} showNumbers={settings.tabNumbers} showClose={settings.tabClose} tabs={tabs.map(tab => tab.kind === "tool" ? tab : ({ ...tab, recording: macros.recordingId === tab.id, connected: tab.sessionId !== undefined, shell: shellName, logPath: logPaths[tab.id], dirty: editors[tab.id]?.dirty, tooltip: editors[tab.id]?.document.path ?? (() => { const session = savedSessions.find(s => s.id === tab.savedSessionId); return session ? [tab.title, jumpHostHint(session, savedSessions)].filter(Boolean).join(" – ") : tab.title; })() }))} activeId={activeId} hasWsl={hasWsl} profiles={shellProfiles} adminHint={adminHint} onMenuOpen={reloadProfiles} onOpen={openTab} onClose={closeTab} onSelect={id => { if (panes.includes(id)) setFocusedPane(panes.indexOf(id)); setActiveId(id); }} /></div>
+      <div className="workspace-header">{sidebarVisible && <QuickConnectSlot sidebarWidth={sidebarWidth} width={quickConnectWidth} reverse={settings.sidebarRight} onWidthChange={resizeQuickConnect}><QuickConnect onConnect={connect} onStatus={reportStatus} /></QuickConnectSlot>}<TabBar onRename={renameTab} onColor={colorTab} onLogToggle={toggleSessionLog} onOpenLogFolder={() => action("logFolder")} showNumbers={settings.tabNumbers} showClose={settings.tabClose} tabs={tabs.map(tab => {
+        if (tab.kind === "tool") return tab;
+        const session = savedSessions.find(s => s.id === tab.savedSessionId);
+        return { ...tab, color: session ? session.tabColor : tab.color, recording: macros.recordingId === tab.id, connected: tab.sessionId !== undefined, shell: shellName, logPath: logPaths[tab.id], dirty: editors[tab.id]?.dirty, tooltip: editors[tab.id]?.document.path ?? (session ? [tab.title, jumpHostHint(session, savedSessions)].filter(Boolean).join(" – ") : tab.title) };
+      })} activeId={activeId} hasWsl={hasWsl} profiles={shellProfiles} adminHint={adminHint} onMenuOpen={reloadProfiles} onOpen={openTab} onClose={closeTab} onSelect={id => { if (panes.includes(id)) setFocusedPane(panes.indexOf(id)); setActiveId(id); }} /></div>
       <div className="workspace-body">
       {sidebarVisible && <Sidebar width={sidebarWidth} onWidthChange={resizeSidebar} macrosPanel={macros.panel} markedSource={markedSource} onCompareFile={compareBrowserFile} collapsed={sidebarCollapsed} onCollapsedChange={collapseSidebar} toolItems={menus.find(menu => menu.id === "tools")?.items ?? []} onToolAction={action} onMultiExec={toggleMultiExec} active={sidebarPanel} onActive={setSidebarPanel} onOpenSettings={() => setSettingsOpen(true)} onAccess={setBrowserAccess} onOpenFile={openEditor} onOpenCertificate={openCertificate} savedSessions={savedSessions} onSavedConnect={connectSaved} onEditSession={session => setSessionDialog({ session })} onReloadSessions={reloadSessions} onSessionsDeleted={sessionsDeleted} sessionFolders={sessionFolders} onSessionsWritten={sessionsWritten} onUndoable={(message, undo) => { reportStatus(message); undoSlot.offer(message, undo); }} transferQueue={transferQueue} onStatus={reportStatus} tab={browserTab} settings={settings} onSettings={changeSettings} onPath={setPath} />}
       <main className="terminal-workspace" aria-label={t("app.terminalArea")}>

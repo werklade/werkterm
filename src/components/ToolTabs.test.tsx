@@ -30,7 +30,7 @@ describe("tool tabs", () => {
 
     const tabs = [...openTabs.values()].map(tab => ({ ...tab, title: t(tab.titleKey) }));
     const html = renderToStaticMarkup(<TabBar tabs={tabs} activeId={reopened.id} hasWsl={false}
-      onRename={noop} onOpen={noop} onClose={noop} onSelect={noop} />);
+      onColor={noop} onRename={noop} onOpen={noop} onClose={noop} onSelect={noop} />);
     expect(html).toMatch(/id="tab-1" aria-controls="tool-1" aria-selected="true"/);
     expect(html).toContain(t(first.titleKey));
   });

@@ -19,6 +19,8 @@ vi.mock("react", async original => ({
     return [host.states[index], (value: unknown) => { host.states[index] = value; }];
   },
 }));
+const invoke = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("./useModal", () => ({ useModal: () => ({ current: null }) }));
 
 type Element = ReactElement<Record<string, unknown>>;
@@ -79,4 +81,32 @@ describe("remembered paste choice in the session dialog", () => {
     (resetButton(tree)!.props.onClick as () => void)();
     expect(focus).toHaveBeenCalledOnce();
   });
+});
+
+it("saves a custom tab colour and can clear it when editing a Telnet session", () => {
+  const session: SavedSession = { ...saved, kind: "telnet", tabColor: "teal" };
+  const view = () => elements(render({ session }));
+  const choose = (value: string) => {
+    const select = view().find(node => node.type === "select" && elements(node.props.children as ReactNode).some(option => option.props.value === "custom"))!;
+    (select.props.onChange as (event: unknown) => void)({ target: { value } });
+  };
+  const submit = () => {
+    const form = view().find(node => node.type === "form")!;
+    (form.props.onSubmit as (event: unknown) => void)({ preventDefault: vi.fn() });
+  };
+
+  expect(view().find(node => node.props.type === "color")).toBeUndefined();
+  choose("custom");
+  const picker = view().find(node => node.props.type === "color")!;
+  expect(picker.props.value).toBe("#58a6ff");
+  (picker.props.onChange as (event: unknown) => void)({ target: { value: "#ABCDEF" } });
+  submit();
+  expect(invoke).toHaveBeenLastCalledWith("sessions_save", { session: expect.objectContaining({ tabColor: "#abcdef" }), password: null });
+
+  host.states = [];
+  session.tabColor = "#abcdef";
+  expect(view().find(node => node.props.type === "color")?.props.value).toBe("#abcdef");
+  choose("");
+  submit();
+  expect(invoke).toHaveBeenLastCalledWith("sessions_save", { session: expect.objectContaining({ tabColor: undefined }), password: null });
 });

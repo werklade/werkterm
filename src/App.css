@@ -48,6 +48,13 @@ input::placeholder { color: var(--fg-muted); }
 .tab { display: flex; flex: 0 1 auto; min-width: 120px; background: var(--bg-tab); border-right: 1px solid var(--border); }
 .tab.tab-home { flex: none; min-width: 0; }
 .tab.active { background: var(--bg-tab-active); box-shadow: inset 0 2px var(--accent); }
+.tab.tab-colored { position: relative; }
+.tab.tab-colored::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--tab-bar); pointer-events: none; }
+.tab.tab-colored > button:hover { background: color-mix(in srgb, var(--bg-hover) 55%, transparent); }
+.tab-context { max-height: 100vh; overflow-y: auto; }
+.tab-color-swatches { display: grid; grid-template-columns: repeat(4, 26px); gap: 8px; padding: 6px; }
+.session-context .tab-color-swatch { width: 26px; height: 26px; padding: 0; border-radius: 4px; }
+.tab-color-swatch[aria-checked="true"] { outline: 2px solid var(--accent); outline-offset: 2px; }
 .tab > [role="tab"]:not(#tab-home) { display: flex; align-items: center; min-width: 0; max-width: 220px; padding: 0 8px; gap: 6px; white-space: nowrap; }
 .tab > [role="tab"]:not(#tab-home) > :not(.tab-title, .browser-rename) { flex: none; }
 .tab > [role="tab"]:not(#tab-home) .icon { width: 16px; height: 16px; }

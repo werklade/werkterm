@@ -64,9 +64,35 @@ pub struct SavedSession {
     pub jump_session_id: Option<String>,
     #[serde(default, rename = "log_always", alias = "logAlways")]
     pub log_always: bool,
+    #[serde(
+        default,
+        rename = "tabColor",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_tab_color"
+    )]
+    pub tab_color: Option<String>,
     /// OpenSSH-style options (`Key=Value` per line), see `crate::ssh::options`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ssh_options: String,
+}
+
+fn normalize_tab_color(value: &str) -> Option<String> {
+    let value = value.to_ascii_lowercase();
+    let palette = [
+        "red", "yellow", "green", "teal", "blue", "violet", "pink", "gray",
+    ];
+    (palette.contains(&value.as_str())
+        || value
+            .strip_prefix('#')
+            .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())))
+    .then_some(value)
+}
+
+fn deserialize_tab_color<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().and_then(normalize_tab_color))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -543,6 +569,27 @@ pub async fn sessions_save(
     }
     persist_with_secret(path, sessions, account, change).await?;
     Ok(session)
+}
+
+#[tauri::command]
+pub async fn sessions_set_tab_color(
+    app: tauri::AppHandle,
+    id: String,
+    color: Option<String>,
+) -> Result<(), String> {
+    let _guard = STORAGE_LOCK.lock().await;
+    let path = config_path(&app)?;
+    let mut sessions = read_file(path.clone()).await?;
+    let session = sessions
+        .iter_mut()
+        .find(|session| session.id == id)
+        .ok_or_else(|| String::from(ui_err("SESSION_NOT_FOUND")))?;
+    let color = color.as_deref().and_then(normalize_tab_color);
+    if session.tab_color == color {
+        return Ok(());
+    }
+    session.tab_color = color;
+    persist(path, sessions).await
 }
 
 #[tauri::command]
@@ -1026,6 +1073,7 @@ fn prepare_import(selections: Vec<ImportSelection>) -> Result<Vec<SavedSession>,
                 jump_session_id: None,
                 serial: None,
                 log_always: false,
+                tab_color: None,
                 ssh_options: String::new(),
             };
             validate(&session)?;
@@ -1981,6 +2029,61 @@ mod tests {
         assert_eq!(serde_json::to_value(session).unwrap()["log_always"], true);
     }
     #[test]
+    fn tab_color_deserialization_normalizes_and_ignores_invalid_values() {
+        let mut value = serde_json::to_value(sample()).unwrap();
+        assert!(value.get("tabColor").is_none());
+        let read_color = |value| {
+            serde_json::from_value::<SavedSession>(value)
+                .unwrap()
+                .tab_color
+        };
+        assert_eq!(read_color(value.clone()), None);
+        for name in [
+            "red", "yellow", "green", "teal", "blue", "violet", "pink", "gray",
+        ] {
+            value["tabColor"] = serde_json::json!(name.to_ascii_uppercase());
+            assert_eq!(read_color(value.clone()).as_deref(), Some(name));
+        }
+        value["tabColor"] = serde_json::json!("#ABCdEF");
+        assert_eq!(read_color(value.clone()).as_deref(), Some("#abcdef"));
+        for invalid in [
+            serde_json::json!("#abc"),
+            serde_json::json!("#12345g"),
+            serde_json::json!(" red"),
+            serde_json::json!("grey"),
+            serde_json::json!(42),
+            serde_json::Value::Null,
+        ] {
+            value["tabColor"] = invalid;
+            assert_eq!(read_color(value.clone()), None);
+        }
+    }
+
+    #[test]
+    fn werkterm_tab_colors_survive_export_and_import() {
+        let sessions = [
+            SavedSession {
+                tab_color: Some("green".into()),
+                ..sample()
+            },
+            SavedSession {
+                tab_color: Some("#abcdef".into()),
+                ..jump_sample("other", None)
+            },
+        ];
+        let (bytes, _) = export_bytes(&sessions, &[]).unwrap();
+        let ids = sessions
+            .iter()
+            .map(|session| session.id.clone())
+            .collect::<Vec<_>>();
+        let (imported, result) =
+            prepare_werkterm_import(&bytes, &[], &ids, Path::new(".")).unwrap();
+        assert_eq!(result.imported, 2);
+        assert_eq!(imported[0].tab_color.as_deref(), Some("green"));
+        assert_eq!(imported[1].tab_color.as_deref(), Some("#abcdef"));
+    }
+
+    #[test]
     fn werkterm_export_roundtrip_and_format_validation() {
         let sessions = vec![sample(), jump_sample("other", None)];
         let directory = std::env::temp_dir().join(format!("werkterm-export-{}", new_id()));
@@ -2145,6 +2248,7 @@ mod tests {
             jump_session_id: None,
             serial: None,
             log_always: false,
+            tab_color: None,
             ssh_options: String::new(),
         }
     }
