@@ -23,6 +23,7 @@ use std::{
     },
     time::Duration,
 };
+use tauri::State;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 
 #[derive(Clone, Debug, Serialize)]
@@ -1768,6 +1769,24 @@ fn is_bash_version(output: &str) -> bool {
         && rest.bytes().next().is_some_and(|b| b.is_ascii_digit())
 }
 
+fn remote_hostname(output: &str) -> Option<&str> {
+    crate::commands::short_hostname(output.lines().next()?)
+}
+
+#[tauri::command]
+pub(crate) async fn ssh_remote_hostname(
+    state: State<'_, Arc<SshManager>>,
+    id: u32,
+) -> Result<Option<String>, String> {
+    let session = state.session(id).await?;
+    Ok(exec(&session.handle, "uname -n".into())
+        .await
+        .ok()
+        .as_deref()
+        .and_then(remote_hostname)
+        .map(str::to_owned))
+}
+
 async fn exec(handle: &Handle, command: String) -> Result<String, String> {
     let mut channel = tokio::time::timeout(PHASE_TIMEOUT, handle.channel_open_session())
         .await
@@ -1849,6 +1868,26 @@ async fn check_bash(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_hostname_uses_only_the_first_line_and_short_name() {
+        assert_eq!(
+            remote_hostname("  ct108.example.test  \r\nignored"),
+            Some("ct108")
+        );
+        assert_eq!(remote_hostname("münchen\n"), Some("münchen"));
+        assert!(remote_hostname(&"é".repeat(64)).is_some());
+        for invalid in [
+            "",
+            " \nct108",
+            ".example.test",
+            "ct\t108\n",
+            "ct\u{202e}108",
+            &"é".repeat(65),
+        ] {
+            assert_eq!(remote_hostname(invalid), None, "{invalid:?}");
+        }
+    }
 
     fn sftp_status(status_code: StatusCode, message: &str) -> SftpError {
         SftpError::Status(russh_sftp::protocol::Status {

@@ -688,6 +688,33 @@ pub async fn local_list_dir(
 mod tests {
     use super::*;
     #[test]
+    fn trims_user_and_rejects_empty_values() {
+        assert_eq!(trimmed_identity_part("  marc \t"), Some("marc"));
+        assert_eq!(trimmed_identity_part(" \t"), None);
+        assert_eq!(printable_identity_part(" marc "), Some("marc"));
+        for invalid in ["ma\nrc", "marc\u{202e}", "\u{7}", &"x".repeat(65)] {
+            assert_eq!(printable_identity_part(invalid), None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn shortens_and_validates_hostnames() {
+        assert_eq!(short_hostname("  WS-01.example.org  "), Some("WS-01"));
+        assert_eq!(short_hostname("münchen"), Some("münchen"));
+        assert!(short_hostname(&"é".repeat(64)).is_some());
+        for invalid in [
+            "",
+            "  ",
+            ".example.org",
+            "ws\x7f01",
+            "ws\u{202e}01",
+            &"é".repeat(65),
+        ] {
+            assert_eq!(short_hostname(invalid), None);
+        }
+    }
+
+    #[test]
     fn prompts_use_frontend_field_names() {
         let host = serde_json::to_value(SshPrompt::HostKey {
             request_id: 7,
@@ -1005,6 +1032,67 @@ pub fn local_shell_name() -> String {
                 .map(|s| s.to_string_lossy().into_owned())
         })
         .unwrap_or_else(|| "sh".into())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalIdentity {
+    user: Option<String>,
+    host: Option<String>,
+}
+
+fn trimmed_identity_part(value: &str) -> Option<&str> {
+    let value = value.trim();
+    (!value.is_empty()).then_some(value)
+}
+
+/// Trimmed, at most 64 characters and only printable ones (no control or bidi characters), else None.
+fn printable_identity_part(value: &str) -> Option<&str> {
+    let name = trimmed_identity_part(value)?;
+    // Debug escaping identifies non-printable characters and also escapes literal quotes and backslashes.
+    (name.chars().count() <= 64
+        && name
+            .chars()
+            .all(|c| matches!(c, '\'' | '"' | '\\') || c.escape_debug().count() == 1))
+    .then_some(name)
+}
+
+pub(crate) fn short_hostname(value: &str) -> Option<&str> {
+    printable_identity_part(value.split('.').next()?)
+}
+
+#[cfg(unix)]
+fn local_hostname() -> Option<String> {
+    let mut buffer = [0u8; 256];
+    // SAFETY: the buffer is writable for the supplied length.
+    if unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } != 0 {
+        return None;
+    }
+    let end = buffer.iter().position(|&byte| byte == 0)?;
+    Some(std::str::from_utf8(&buffer[..end]).ok()?.to_owned())
+}
+
+#[cfg(windows)]
+fn local_hostname() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok()
+}
+
+#[tauri::command]
+pub fn local_identity() -> LocalIdentity {
+    #[cfg(windows)]
+    let user_vars = ["USERNAME"];
+    #[cfg(unix)]
+    let user_vars = ["USER", "LOGNAME"];
+
+    let user = user_vars.iter().find_map(|name| {
+        let value = std::env::var(name).ok()?;
+        printable_identity_part(&value).map(str::to_owned)
+    });
+    let host = local_hostname()
+        .as_deref()
+        .and_then(short_hostname)
+        .map(str::to_owned);
+    LocalIdentity { user, host }
 }
 
 #[tauri::command]

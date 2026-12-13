@@ -1664,6 +1664,8 @@
   "settings.rightClick.menu": "Context menu",
   "settings.rightClick.paste": "Paste directly (like PuTTY)",
   "settings.cursorBlink": "Blinking cursor",
+  "settings.localHostTitle": "Show user and computer in local shell tabs",
+  "settings.sessionHostTitle": "Show user and host instead of the session name in saved session tabs",
   "settings.promptHighlight": "Highlight prompt (user, server, path)",
   "settings.lineTimestamps": "Show timestamp per line",
   "settings.scrollback": "Scrollback lines",
