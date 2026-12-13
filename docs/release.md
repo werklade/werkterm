@@ -110,6 +110,7 @@ Inhalt von `werkterm-<version>`:
 | `release-<v>.tar` | Eingabe für `release`/`release-test` |
 | `github/SHA256SUMS` | Prüfsummen aller vier Pakete inkl. .deb, für den GitHub-Release |
 | `github/RELEASE-TEXT.md` | Release-Text (Added/Changed/Fixed, Downloads, Hinweis APT/Updater) |
+| `github/Werkterm-appimage-sources-<hash>.tar` und `.tar.sha256` | Nur wenn neu: Quellcode der (L)GPL-Bibliotheken im AppImage (#103); kommt an den eigenen Release `appimage-sources-<hash>` |
 
 ```bash
 # Git Bash, im Repo; <run-id> aus der Actions-Seite oder "gh run list --workflow release.yml"
@@ -124,12 +125,34 @@ Die Pakete stichprobenartig installieren (Windows: NSIS-Installer; Linux in WSL:
 
 Per `gh` nach der Veröffentlichung in `stable`: Tag `v<version>`, Titel `Werkterm <version>`, Text aus
 `github/RELEASE-TEXT.md`, als „Latest“. Anhänge: die vier Pakete und `github/SHA256SUMS` (als `SHA256SUMS`). Das
-APT-Setup-Skript liegt im Repo (`install/werklade-apt-setup.sh`), nicht am Release.
+APT-Setup-Skript liegt im Repo (`install/werklade-apt-setup.sh`), nicht am Release. Das AppImage-Quellarchiv
+hängt nicht hier, sondern am eigenen Release `appimage-sources-<hash>` (siehe unten).
 
 ```bash
 cd ../werkterm-release-<version>
 gh release create v<version> --repo werklade/werkterm --verify-tag --latest   --title "Werkterm <version>" --notes-file github/RELEASE-TEXT.md   Werkterm_<version>_amd64.AppImage Werkterm_<version>_amd64.deb Werkterm_<version>_x64-setup.exe   Werkterm_<version>_x64_en-US.msi github/SHA256SUMS
 ```
+
+**AppImage-Quellarchiv (#103).** Das AppImage enthält `usr/lib/Werkterm/THIRD-PARTY-APPIMAGE.md` mit der URL des
+Quellarchivs der (L)GPL-Bibliotheken: `https://github.com/werklade/werkterm/releases/download/appimage-sources-<hash>/Werkterm-appimage-sources-<hash>.tar`.
+Jedes Archiv hat einen eigenen, dauerhaften Release `appimage-sources-<hash>`; er wird **nie gelöscht**, auch nicht
+beim Aufräumen alter Testbuilds. Der Release-Workflow baut ein neues Archiv nur, wenn dieser Release fehlt, und meldet
+das als Hinweis („Neues Quellarchiv …“). Dann liegt `github/Werkterm-appimage-sources-<hash>.tar` im Artefakt, und der
+Release wird **vor** `publish-pkg` angelegt (sonst liefert die URL im veröffentlichten AppImage 404):
+
+```bash
+cd ../werkterm-release-<version>
+h=$(ls github/Werkterm-appimage-sources-*.tar | sed 's/.*sources-\([0-9a-f]*\)\.tar/\1/')
+gh release create "appimage-sources-$h" --repo werklade/werkterm --target main --latest=false \
+  --title "AppImage sources $h" \
+  --notes "Corresponding source code of the libraries bundled into Werkterm AppImages built with these versions (see THIRD-PARTY-APPIMAGE.md in the AppImage). Do not delete." \
+  "github/Werkterm-appimage-sources-$h.tar" "github/Werkterm-appimage-sources-$h.tar.sha256"
+curl -fsIL "https://github.com/werklade/werkterm/releases/download/appimage-sources-$h/Werkterm-appimage-sources-$h.tar" >/dev/null && echo ok
+```
+
+Ohne neues Archiv vor `publish-pkg` nur die URL prüfen:
+`./Werkterm_<v>_amd64.AppImage --appimage-extract usr/lib/Werkterm/THIRD-PARTY-APPIMAGE.md` und
+`curl -fsIL "$(grep -m1 -o 'https://github.com/[^ ]*appimage-sources[^ ]*' squashfs-root/usr/lib/Werkterm/THIRD-PARTY-APPIMAGE.md)"`.
 
 Testbuilds (seit 1.3.5) bekommen ebenfalls einen GitHub-Release, als Pre-release. Anders als der stabile Release
 wird er seit 1.3.6 nach der Veröffentlichung im Testkanal per `gh` angelegt, nicht von Hand:
@@ -152,6 +175,7 @@ gh release list --limit 3   # Pre-release markiert, „Latest“ bleibt der stab
 ```
 
 Wird der Testbuild durch einen neueren abgelöst, kann der alte Pre-release samt Tag weg (nur nach Rückfrage).
+Releases `appimage-sources-<hash>` bleiben immer stehen (#103).
 
 ## 5. Veröffentlichen
 

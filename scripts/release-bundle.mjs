@@ -12,7 +12,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 export const PRODUCT = "werkterm";
 export const PREFIX = "Werkterm";
@@ -26,6 +26,7 @@ export const LATEST = "latest.json";
 export const NOTES_TRUNCATED = "\n\n(Truncated. The full list is in CHANGELOG.md.)";
 
 const VERSION_RE = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
+const APPIMAGE_SOURCES_RE = /^Werkterm-appimage-sources-[0-9a-f]{12}\.tar$/;
 const SIGNATURE_RE = /^[A-Za-z0-9+/=]+$/;
 const PUB_DATE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 // C0 controls except tab and newline, DEL and C1 controls (the server rejects them in notes).
@@ -341,8 +342,20 @@ export function releaseText({ version, section }) {
   return out.join("\n");
 }
 
-export function sha256File(path) {
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
+export function sha256File(path, chunkSize = 1024 * 1024) {
+  const hash = createHash("sha256");
+  const buffer = Buffer.alloc(chunkSize);
+  if (!buffer.length) throw new RangeError("SHA-256 chunk size must be positive");
+  const fd = openSync(path, "r");
+  try {
+    let bytesRead;
+    while ((bytesRead = readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      hash.update(buffer.subarray(0, bytesRead));
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest("hex");
 }
 
 /** Finds each wanted file name exactly once below dir (recursively). Returns name -> path or throws. */
@@ -470,6 +483,14 @@ export function createBundle({ version, inDir, outDir, changelog, now = new Date
   if (requireSection && section?.label !== version) throw new Error(`CHANGELOG.md: Abschnitt ## [${version}] fehlt`);
   if (!section) throw new Error(`CHANGELOG.md: weder ## [${version}] noch ## [Unreleased] gefunden`);
   const inputs = findInputs(inDir, inputFileNames(version));
+  const names = artifactNames(version);
+  const linuxDir = dirname(inputs.get(names.appimage));
+  const sourceArchives = readdirSync(linuxDir, { withFileTypes: true })
+    .filter(entry => entry.isFile() && APPIMAGE_SOURCES_RE.test(entry.name))
+    .map(entry => entry.name).sort();
+  if (sourceArchives.length > 1) {
+    throw new Error(`Mehrere AppImage-Quellarchive: ${sourceArchives.join(", ")}`);
+  }
   mkdirSync(join(outDir, "github"), { recursive: true });
   for (const [name, path] of inputs) copyFileSync(path, join(outDir, name));
   log(`Kopiert: ${inputs.size} Dateien`);
@@ -478,7 +499,6 @@ export function createBundle({ version, inDir, outDir, changelog, now = new Date
   const { notes, truncated } = limitNotes(sanitizeNotes(section.body));
   if (truncated) log(`Hinweis: Release-Notes auf ${MAX_NOTES} Zeichen gekürzt`);
 
-  const names = artifactNames(version);
   const hashes = {};
   for (const name of inputs.keys()) hashes[name] = sha256File(join(outDir, name));
   const serverNames = serverFileNames(version).filter(name => name !== SUMS && name !== LATEST);
@@ -496,6 +516,13 @@ export function createBundle({ version, inDir, outDir, changelog, now = new Date
   log("Geprüft: SHA256SUMS und latest.json entsprechen den Server-Regeln");
 
   const packages = [names.appimage, names.deb, names.nsis, names.msi];
+  // The source archive goes to its own release appimage-sources-<hash> (#103), not to the version's
+  // release, so it gets its own checksum file instead of a line in github/SHA256SUMS.
+  for (const archive of sourceArchives) {
+    const target = join(outDir, "github", archive);
+    copyFileSync(join(linuxDir, archive), target);
+    writeFileSync(`${target}.sha256`, buildSha256Sums([[archive, sha256File(target)]]));
+  }
   writeFileSync(join(outDir, "github", SUMS), buildSha256Sums(packages.map(name => [name, hashes[name]])));
   writeFileSync(join(outDir, "github", "RELEASE-TEXT.md"), releaseText({ version, section }));
 
@@ -505,7 +532,12 @@ export function createBundle({ version, inDir, outDir, changelog, now = new Date
   const tarErrors = validateTarEntries(inspectTar(join(outDir, tarName)), { version, hashes });
   if (tarErrors.length) throw new Error(`${tarName} fehlerhaft:\n  ${tarErrors.join("\n  ")}`);
   log(`Erstellt: ${tarName} (${tarNames.length} Dateien, Inhalt geprüft)`);
-  return { files: [...inputs.keys(), SUMS, LATEST, tarName, join("github", SUMS), join("github", "RELEASE-TEXT.md")], notesLabel: section.label, truncated };
+  return {
+    files: [...inputs.keys(), SUMS, LATEST, tarName,
+      ...[SUMS, "RELEASE-TEXT.md", ...sourceArchives.flatMap(name => [name, `${name}.sha256`])].map(name => join("github", name))],
+    notesLabel: section.label,
+    truncated,
+  };
 }
 
 /** Parses the command line; throws on usage errors. */
