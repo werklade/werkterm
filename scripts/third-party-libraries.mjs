@@ -1,6 +1,6 @@
 // Usage: node scripts/third-party-libraries.mjs [--check]
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -57,8 +57,9 @@ export function isLicenseAccepted(expression, accepted) {
 export function selectNpmEntries(lock, packageDirectoryExists) {
   if (lock.lockfileVersion !== 3) throw new Error("Expected package-lock.json lockfileVersion 3");
   return Object.entries(lock.packages)
-    .filter(([path, entry]) => path.startsWith("node_modules/") && !entry.dev && !entry.devOptional
-      && (!entry.optional || packageDirectoryExists(path)))
+    // devOptional: optional for production but required for development; ship it when installed.
+    .filter(([path, entry]) => path.startsWith("node_modules/") && !entry.dev
+      && (!(entry.optional || entry.devOptional) || packageDirectoryExists(path)))
     .map(([path, entry]) => ({ ...entry, path, name: path.split("node_modules/").at(-1) }));
 }
 
@@ -111,9 +112,15 @@ function readNpmPackages(accepted) {
 
 function readRustSection() {
   const cargo = process.platform === "win32" ? "cargo.exe" : "cargo";
+  // cargo-about refuses to write to stdout when started from PowerShell, so use a file in the
+  // (ignored) target directory instead.
+  const scratch = join(root, "src-tauri", "target", "third-party");
+  const rustOutput = join(scratch, "rust.md");
+  mkdirSync(scratch, { recursive: true });
+  rmSync(rustOutput, { force: true });
   const result = spawnSync(cargo, [
     "about", "generate", "--locked", "--fail", "--workspace",
-    "-m", "src-tauri/Cargo.toml", "-c", configPath, "src-tauri/about.hbs",
+    "-m", "src-tauri/Cargo.toml", "-c", configPath, "-o", rustOutput, "src-tauri/about.hbs",
   ], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (result.error?.code === "ENOENT" || /no such command: `about`/.test(result.stderr ?? "")) {
     throw new Error("cargo-about 0.9.3 is required: cargo install --locked --features cli cargo-about@0.9.3");
@@ -121,7 +128,7 @@ function readRustSection() {
   if (result.status !== 0) {
     throw new Error(result.stderr?.trimEnd() || result.error?.message || `cargo about failed (${result.signal ?? result.status})`);
   }
-  return result.stdout;
+  return readFileSync(rustOutput, "utf8");
 }
 
 function main(args) {
@@ -138,7 +145,7 @@ function main(args) {
   const content = normalize([header, normalize(rust), npm].join("\n\n")) + "\n";
   const output = join(root, outputName);
   if (args[0] === "--check") {
-    if (!existsSync(output) || !readFileSync(output).equals(Buffer.from(content))) {
+    if (!existsSync(output) || normalize(readFileSync(output, "utf8")) + "\n" !== content) {
       throw new Error("THIRD-PARTY-LIBRARIES.md is out of date, run npm run third-party");
     }
     console.log("OK");
