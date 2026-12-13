@@ -1,3 +1,4 @@
+import { defaultTuxTuning, type TuxTuning } from "./tuning";
 import { clamp, flip, pick, rint, rnd, SimBase, type Dir, type Grid, type Rng } from "./retroGrid";
 // Retro Gerüst: every 2nd row, counted upwards from the lowest text row (the start), is a girder from its first to its
 // last character; the rows in between stay readable and are free space. Ladders span the rows between two girders
@@ -44,8 +45,8 @@ export class GeruestSim extends SimBase {
   /** Most Tuxes at once; the low performance mode lowers it (#90). */
   maxTuxes = MAX_TUXES;
   private readonly margin: number;
-  constructor(grid: Grid, rng: Rng, leaveAfter?: number) {
-    super(grid, rng, leaveAfter);
+  constructor(grid: Grid, rng: Rng, leaveAfter?: number, tuning: TuxTuning = defaultTuxTuning) {
+    super(grid, rng, leaveAfter, tuning);
     this.margin = Math.min(4, grid.cw / 2 - 0.5);
     const textRows = grid.textRows();
     if (!textRows.length) return;

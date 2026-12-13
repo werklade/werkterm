@@ -17,6 +17,16 @@ it("normalizes Tux settings with defaults and finite minute bounds", () => {
   expect(normalizeSettings({ tuxIdleMinutes: 1.6 }).tuxIdleMinutes).toBe(2);
   for (const value of [NaN, Infinity, "5", null]) expect(normalizeSettings({ tuxEnabled: "false", tuxIdleMinutes: value })).toMatchObject({ tuxEnabled: true, tuxIdleMinutes: 10 });
 });
+it("defaults, normalizes and syncs Tux tuning", () => {
+  const defaults = { tuxSpeed: "normal", tuxFall: "normal", tuxDig: "normal" };
+  expect(defaultSettings).toMatchObject(defaults);
+  expect(normalizeSettings({})).toMatchObject(defaults);
+  expect(normalizeSettings({ tuxSpeed: "turbo", tuxFall: null, tuxDig: 0 })).toMatchObject(defaults);
+  const tuning = { tuxSpeed: "faster", tuxFall: "slow", tuxDig: "off" } as const;
+  expect(normalizeSettings(tuning)).toMatchObject(tuning);
+  expect(JSON.parse(serializeSettings({ ...defaultSettings, ...tuning }))).toMatchObject(tuning);
+  expect(mergeSettings(defaultSettings, defaultSettings, { ...defaultSettings, ...tuning })).toMatchObject(tuning);
+});
 describe("settings validation and migration", () => {
   afterEach(() => vi.unstubAllGlobals());
   it("validates remembered paste choices", () => {

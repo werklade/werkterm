@@ -1,3 +1,4 @@
+import { defaultTuxTuning } from "./tuning";
 import { describe, expect, it } from "vitest";
 import { isRaster, editRows, sprites } from "./sprites";
 import { retroDesignNames, retroIdForDesign, retroLooks, type RetroId } from "./retroSprites";
@@ -137,10 +138,10 @@ describe("stage", () => {
     const geruest = createRetroSim("geruest", input(lines), seeded(1))!.sim;
     for (let r = 3; r < 13; r++) expect(geruest.grid.solid(r, 0)).toBe(true);
   });
-  it("ends every design within a second after activity (exit phase), with no Tux left", () => {
+  it.each([1, .5])("ends every design within a second after activity (exit phase), with no Tux left, at speed %s", speed => {
     const lines = Array.from({ length: 16 }, (_, i) => (i > 2 && i < 13 ? "text ".repeat(14) : ""));
     for (const id of ["lemminge", "geruest", "huepfer"] as RetroId[]) {
-      const { sim } = createRetroSim(id, input(lines), seeded(3))!;
+      const { sim } = createRetroSim(id, input(lines), seeded(3), undefined, { ...defaultTuxTuning, speed })!;
       for (let i = 0; i < 30 * 3; i++) sim.update(1 / 30);
       expect(sim.tuxes.length, id).toBeGreaterThan(0);
       sim.exit(); sim.exit();
@@ -159,4 +160,18 @@ describe("stage", () => {
       expect(sim.closing, id).toBe(true); expect(sim.done, id).toBe(true);
     }
   });
+});
+
+it.each(["lemminge", "huepfer", "geruest"] as const)("%s advances at double speed like two normal updates", id => {
+  const stageInput = input(["", "", "x".repeat(80), "", "x".repeat(80), "", "x".repeat(80), "", "x".repeat(80)]);
+  const normal = createRetroSim(id, stageInput, seeded(1))!.sim;
+  const fast = createRetroSim(id, stageInput, seeded(1), undefined, { ...defaultTuxTuning, speed: 2 })!.sim;
+  for (let i = 0; i < 80; i++) {
+    fast.update(.08);
+    normal.update(.08);
+    normal.update(.08);
+  }
+  expect(fast.time).toBeCloseTo(12.8);
+  expect(fast.tuxes.length).toBeGreaterThan(0);
+  expect(fast.tuxes).toEqual(normal.tuxes);
 });

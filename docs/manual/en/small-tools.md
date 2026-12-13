@@ -55,7 +55,10 @@ Warning: all input in the tab takes effect with root rights.
 An idle animation: after a period without input, penguins walk across the window.
 
 - **Tools > Start Tux walker** starts the animation immediately.
-- Under **Settings > Terminal > Tux walker**: **Enable Tux walker**, **Idle time (minutes)** (1 to 120), **Number of Tuxes** (1 to 8), **Performance** and **Test now**.
+- Under **Settings > Terminal > Tux walker**: **Enable Tux walker**, **Idle time (minutes)** (1 to 120), **Number of Tuxes** (1 to 8), **Speed**, **Fall speed**, **Digging**, **Performance** and **Test now**.
+- **Number of Tuxes**: the retro scenes of the designs show at most 6 (Lemminge), 5 (Hüpfer) or 3 (Gerüst) Tuxes.
+- **Speed** (**Slow**, **Normal**, **Fast**, **Very fast**) speeds up or slows down all scenes: walking, falling, digging and climbing.
+- **Fall speed** (**Slow**, **Normal**, **Fast**) and **Digging** (**Off**, **Low**, **Normal**, **High**) apply to the classic walker and the Lemminge. With **Off**, no Tux digs holes into the text.
 - **Performance**: **Normal** draws 30 frames per second. **Low** draws 15 frames per second and shows at most 2 Tuxes; this eases weak graphics and the desktop.
 
 ## Fix serial permissions on Linux

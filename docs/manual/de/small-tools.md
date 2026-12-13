@@ -55,7 +55,10 @@ Warnung: Alle Eingaben im Tab wirken mit Root-Rechten.
 Eine Leerlauf-Animation: Nach einer Zeit ohne Eingabe laufen Pinguine über das Fenster.
 
 - **Werkzeuge > Tux-Wanderer starten** startet die Animation sofort.
-- Unter **Einstellungen > Terminal > Tux-Wanderer**: **Tux-Wanderer aktivieren**, **Inaktivität (Minuten)** (1 bis 120), **Anzahl Tuxe** (1 bis 8), **Leistung** und **Jetzt testen**.
+- Unter **Einstellungen > Terminal > Tux-Wanderer**: **Tux-Wanderer aktivieren**, **Inaktivität (Minuten)** (1 bis 120), **Anzahl Tuxe** (1 bis 8), **Tempo**, **Fallgeschwindigkeit**, **Grablust**, **Leistung** und **Jetzt testen**.
+- **Anzahl Tuxe**: Die Retro-Szenen der Designs zeigen höchstens 6 (Lemminge), 5 (Hüpfer) bzw. 3 (Gerüst) Tuxe.
+- **Tempo** (**Langsam**, **Normal**, **Schnell**, **Sehr schnell**) beschleunigt oder verlangsamt alle Szenen: Laufen, Fallen, Graben und Klettern.
+- **Fallgeschwindigkeit** (**Langsam**, **Normal**, **Schnell**) und **Grablust** (**Aus**, **Wenig**, **Normal**, **Viel**) wirken im klassischen Wanderer und bei den Lemmingen. Mit **Aus** gräbt kein Tux Löcher in den Text.
 - **Leistung**: **Normal** zeichnet 30 Bilder pro Sekunde. **Sparsam** zeichnet 15 Bilder pro Sekunde und zeigt höchstens 2 Tuxe; das entlastet schwache Grafik und den Desktop.
 
 ## Serielle Rechte unter Linux

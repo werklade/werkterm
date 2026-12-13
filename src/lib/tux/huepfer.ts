@@ -1,3 +1,4 @@
+import { defaultTuxTuning, type TuxTuning } from "./tuning";
 import { clamp, flip, pick, rint, rnd, SimBase, Surfaces, type Dir, type Grid, type Plank, type Rng } from "./retroGrid";
 // Retro Hüpfer: every 2nd row (counted from the ground) is a brick row; bricks replace its characters only where
 // characters are, the rows in between stay readable text without floor, so one level is two rows. Tuxes drop out of a
@@ -47,8 +48,8 @@ export class HuepferSim extends SimBase {
   started = false;
   private readonly surfaces: Surfaces;
   private readonly none: Plank[] = [];
-  constructor(grid: Grid, readonly groundRow: number, rng: Rng, leaveAfter?: number) {
-    super(grid, rng, leaveAfter);
+  constructor(grid: Grid, readonly groundRow: number, rng: Rng, leaveAfter?: number, tuning: TuxTuning = defaultTuxTuning) {
+    super(grid, rng, leaveAfter, tuning);
     this.topRows = new Set(grid.textRows().slice(0, TOP_ROWS));
     // Blocks sit inside the brick rows: no platforms of their own.
     this.surfaces = new Surfaces(grid, groundRow, true, () => this.none);

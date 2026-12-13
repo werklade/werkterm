@@ -1,3 +1,4 @@
+import { defaultTuxTuning, type TuxTuning } from "./tuning";
 export interface Platform { start: number; end: number; y: number }
 export function platformsFromLines(lines: string[]): Platform[] {
   return lines.flatMap((line, y) => Array.from(line.matchAll(/\S+/gu), match => ({ start: match.index, end: match.index + match[0].length, y })));
@@ -35,8 +36,12 @@ export const MARGIN = 3;
 /** Leaving: wave while the corner folds open, slip behind it, then close it. */
 export const LEAVE = { wave: 1.6, slip: .5, close: .5 };
 export function createTux(x: number, direction = 1, wait = 0, color = TUX_COLORS[0]): Tux { return { x, y: -2, vy: 0, direction, state: "fall", age: 0, wait, floor: -1, leave: -1, sliding: false, tool: "shovel", color }; }
-export function stepTux(t: Tux, dt: number, platforms: Platform[], rows: number, random = Math.random, holes: Hole[] = [], cols = Infinity): void {
-  dt = Math.max(0, Math.min(dt, .1));
+export function stepTux(t: Tux, dt: number, platforms: Platform[], rows: number, random = Math.random, holes: Hole[] = [], cols = Infinity, tuning: TuxTuning = defaultTuxTuning): void {
+  const total = Math.max(0, Math.min(dt, .1)) * tuning.speed;
+  const steps = Math.max(1, Math.ceil(total / .1));
+  for (let i = 0; i < steps; i++) advanceTux(t, total / steps, platforms, rows, random, holes, cols, tuning);
+}
+function advanceTux(t: Tux, dt: number, platforms: Platform[], rows: number, random: () => number, holes: Hole[], cols: number, tuning: TuxTuning): void {
   if (t.wait > 0) { t.wait -= dt; return; }
   t.age += dt;
   if (t.state === "gone") return;
@@ -66,11 +71,11 @@ export function stepTux(t: Tux, dt: number, platforms: Platform[], rows: number,
     t.x += t.direction * dt * (t.sliding ? SLIDE_SPEED : 3);
     if (Number.isFinite(cols)) t.x = Math.min(Math.max(t.x, MARGIN), cols - MARGIN);
     if (!solid(platforms, holes, t.floor, t.x)) { t.state = "fall"; t.sliding = false; t.y += .05; t.vy = 0; t.age = 0; }
-    else if (!t.sliding && t.age > .4 && random() < dt * .6) { t.state = "dig"; t.age = 0; t.tool = random() < .5 ? "shovel" : "jackhammer"; }
+    else if (!t.sliding && t.age > .4 && random() < dt * .6 * tuning.dig) { t.state = "dig"; t.age = 0; t.tool = random() < .5 ? "shovel" : "jackhammer"; }
     return;
   }
   const before = t.y;
-  t.vy = Math.min(MAX_FALL, t.vy + dt * 12); t.y += t.vy * dt;
+  t.vy = Math.min(MAX_FALL * tuning.fall, t.vy + dt * 12); t.y += t.vy * dt;
   if (Number.isFinite(cols)) t.x = Math.min(Math.max(t.x, MARGIN), cols - MARGIN);
   const floor = platforms.filter(p => p.y >= before && p.y <= t.y && solid([p], holes, p.y, t.x)).sort((a, b) => a.y - b.y)[0];
   if (floor) { t.y = floor.y; t.floor = floor.y; t.state = "walk"; t.age = 0; t.vy = 0; }

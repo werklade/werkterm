@@ -4,6 +4,7 @@ import { terminalNotice } from "../lib/terminalNotice";
 import { getLanguage, t, useLanguage } from "../i18n";
 import { readClipboardText, writeClipboardText } from "../lib/clipboard";
 import { parseSerialPermission, serialFixCommands, type SerialPermission } from "../lib/serialPermission";
+import { tuxTuning } from "../lib/tux/tuning";
 import { TuxOverlay } from "./TuxOverlay";
 import { save } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
@@ -489,7 +490,7 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
     if (preferencesRef.current.rightClick === "paste" && !event.shiftKey) { terminalPasteRequests.get(id)?.(); return; }
     setExportMenu(false); setPasteMenu({ x: event.clientX, y: event.clientY });
   }} id={`terminal-${id}`} role="tabpanel" aria-labelledby={`tab-${id}`} className={`terminal-panel ${active ? "is-active" : ""} ${processExited ? "is-exited" : ""}`} hidden={!(visible ?? active)}>
-    <div style={{ position: "relative", flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden" }}><div style={{ display: "flex", height: "100%" }}><div className="line-time-gutter" ref={gutter} aria-hidden="true" style={{ display: "none" }} /><div className="terminal-container" ref={container} style={{ height: "100%", width: "auto", flex: "1 1 0", minWidth: 0 }} /></div><TuxOverlay terminal={tuxTerminal} enabled={preferences.tuxEnabled} minutes={preferences.tuxIdleMinutes} count={preferences.tuxCount} performanceMode={preferences.tuxPerformance} visible={visible ?? active} active={active} design={preferences.design} /></div>{monitoringSource !== undefined && <MonitorBar source={monitoringSource} />}{gridFooter}
+    <div style={{ position: "relative", flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden" }}><div style={{ display: "flex", height: "100%" }}><div className="line-time-gutter" ref={gutter} aria-hidden="true" style={{ display: "none" }} /><div className="terminal-container" ref={container} style={{ height: "100%", width: "auto", flex: "1 1 0", minWidth: 0 }} /></div><TuxOverlay terminal={tuxTerminal} enabled={preferences.tuxEnabled} minutes={preferences.tuxIdleMinutes} count={preferences.tuxCount} tuning={tuxTuning(preferences)} performanceMode={preferences.tuxPerformance} visible={visible ?? active} active={active} design={preferences.design} /></div>{monitoringSource !== undefined && <MonitorBar source={monitoringSource} />}{gridFooter}
     {pasteMenu && <div ref={pasteMenuRef} role="menu" aria-label={t("terminal.actions")} className="session-context" style={{ left: pasteMenu.x, top: pasteMenu.y, maxHeight: "100vh", maxWidth: "100vw", overflowY: "auto" }} onKeyDown={event => {
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeMenu(); }
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
