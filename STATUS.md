@@ -306,6 +306,7 @@ Hier nur, was nicht öffentlich geführt wird:
   Icon-Änderung.
 
 ## Nächster Schritt
+- Testbuild 1.8.4 veröffentlicht (2026-12-15, Kanal test, APT test, Pre-release test-1.8.4, Branch test/1.8.4 = main mit #96, #98, #104 plus den noch nicht gemergten #82, #84, #85; Run 49622158432, Linux-Job im ersten Versuch durch; Lizenzdateien in deb, AppImage und MSI geprüft; neuer dauerhafter Release appimage-sources-5e0d215e8fe7). Server-Test von #82, #84, #85 im Büro am 2026-12-16, danach Merge der drei Feature-Branches. 1.8.3 vom Server und GitHub entfernen (Server-Befehle führt der Nutzer aus).
 - Testbuild 1.8.3 veröffentlicht (2026-12-13, Kanal test, APT test, Pre-release test-1.8.3, Branch test/1.8.3, Run 49134065153; enthält 1.8.2 sowie #87, #88, #97 und #103; Lizenzdateien in deb, AppImage und MSI geprüft, THIRD-PARTY-APPIMAGE.md verweist auf den neuen dauerhaften Release appimage-sources-ebfeed429df6). Der Linux-Job brach im ersten Versuch beim Launchpad-Download des icu-Quellpakets ab und lief beim Neustart durch (seit #104 mit Wiederholung). Rückmeldungen der Tester abwarten (#90 Last unter Linux, #91, #92 mit `lsd`); Live-Tests #93, #94, #99 offen. #89 bestätigt und geschlossen. Testbuild 1.8.2 kann aufgeräumt werden.
 - 1.9.0: #82 (Symlink-Aliase im Servermodus), #84 (Neuladen bei `httpd`), #85 (Rückbau-Ausgabe bei geändertem Server). #95 ohne Milestone (Grundsatzfrage Designsprache).
 - Danach 2.0.0: #47 (RDP/VNC); #46 ohne Milestone im Backlog.
