@@ -35,6 +35,7 @@ pub mod tunnels;
 pub mod ui_error;
 #[cfg(desktop)]
 mod updater;
+mod window_bounds;
 
 use std::sync::Arc;
 
@@ -53,6 +54,7 @@ fn focus_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 /// Uses block_on, so it must not be called from an async worker thread.
 fn shutdown(app: &tauri::AppHandle) {
     use tauri::Manager;
+    tool_windows::save_all_bounds(app);
     let manager = app.state::<Arc<tunnels::TunnelManager>>();
     tauri::async_runtime::block_on(manager.stop_all());
     let _ = tauri::async_runtime::block_on(npm::npm_disconnect_all(app.state::<npm::NpmManager>()));
@@ -88,6 +90,7 @@ pub fn run() {
     }));
 
     builder
+        .manage(window_bounds::WindowBounds::default())
         .manage(tool_windows::ToolWindows::default())
         .manage(Arc::new(tunnels::TunnelManager::default()))
         .manage(npm::NpmManager::default())
@@ -96,6 +99,7 @@ pub fn run() {
         .manage(certs::watch::CertState::default())
         .manage(Arc::new(editor::EditorDocs::default()))
         .setup(|app| {
+            window_bounds::show_main(app.handle())?;
             #[cfg(any(
                 target_os = "linux",
                 target_os = "dragonfly",
@@ -337,7 +341,6 @@ pub fn run() {
         })
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
-                tool_windows::save_all_bounds(app);
                 shutdown(app);
             }
         });

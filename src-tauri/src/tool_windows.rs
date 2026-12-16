@@ -1,17 +1,16 @@
-use serde::{Deserialize, Serialize};
+use crate::window_bounds;
+use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
-    fs,
-    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, Window, WindowEvent, ipc::Channel,
+    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window,
+    WindowEvent, ipc::Channel,
 };
 
 const TOOL_MESSAGE_EVENT: &str = "werkterm-tool-message";
@@ -197,7 +196,6 @@ pub struct ToolWindows {
     messages: Mutex<VecDeque<ToolNotification>>,
     certificate_source: Mutex<Option<CertificateRequest>>,
     certificate_revision: AtomicU64,
-    last_bounds: Mutex<HashMap<String, Bounds>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -534,129 +532,6 @@ fn validate_tool_message(source: &str, message: &Value, closing: bool) -> Result
     Ok(())
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
-struct Bounds {
-    x: Option<i32>,
-    y: Option<i32>,
-    width: u32,
-    height: u32,
-}
-
-fn bounds_path(app: &AppHandle, tool: &str) -> Option<PathBuf> {
-    Some(
-        app.path()
-            .app_config_dir()
-            .ok()?
-            .join(format!("tool-{tool}.json")),
-    )
-}
-
-fn read_bounds(window: &Window) -> Option<Bounds> {
-    let size = window.inner_size().ok()?;
-    if window.is_minimized().unwrap_or(false) || size.width == 0 || size.height == 0 {
-        return None;
-    }
-    let position = window.outer_position().ok();
-    Some(Bounds {
-        x: position.map(|pos| pos.x),
-        y: position.map(|pos| pos.y),
-        width: size.width,
-        height: size.height,
-    })
-}
-
-fn save_bounds(app: &AppHandle, tool: &str) -> Option<()> {
-    let path = bounds_path(app, tool)?;
-    let bounds = app
-        .state::<ToolWindows>()
-        .last_bounds
-        .lock()
-        .ok()?
-        .get(tool)
-        .copied()?;
-    fs::create_dir_all(path.parent()?).ok()?;
-    crate::data_dir::atomic(&path, &serde_json::to_vec(&bounds).ok()?).ok()?;
-    Some(())
-}
-
-fn remember_bounds(window: &Window, tool: &str) {
-    if let Some(bounds) = read_bounds(window)
-        && let Ok(mut last) = window.state::<ToolWindows>().last_bounds.lock()
-    {
-        last.insert(tool.to_owned(), bounds);
-    }
-}
-
-pub fn save_all_bounds(app: &AppHandle) {
-    for tool in TOOLS {
-        if app.get_webview_window(&format!("tool-{tool}")).is_some() {
-            save_bounds(app, tool);
-        }
-    }
-}
-
-fn restore_bounds(window: &WebviewWindow, tool: &str) -> Option<()> {
-    let path = bounds_path(window.app_handle(), tool)?;
-    let bounds: Bounds = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    let monitors = window.available_monitors().ok()?;
-    let monitor = monitors
-        .iter()
-        .find(|monitor| {
-            let area = monitor.work_area();
-            let (Some(x), Some(y)) = (bounds.x, bounds.y) else {
-                return false;
-            };
-            let x = i64::from(x) + i64::from(bounds.width) / 2 - i64::from(area.position.x);
-            let y = i64::from(y) + i64::from(bounds.height) / 2 - i64::from(area.position.y);
-            (0..i64::from(area.size.width)).contains(&x)
-                && (0..i64::from(area.size.height)).contains(&y)
-        })
-        .cloned()
-        .or_else(|| window.primary_monitor().ok().flatten())
-        .or_else(|| monitors.into_iter().next())?;
-    let area = monitor.work_area();
-    let inner = window.inner_size().ok()?;
-    let outer = window.outer_size().ok()?;
-    let frame_width = outer.width.saturating_sub(inner.width);
-    let frame_height = outer.height.saturating_sub(inner.height);
-    let (origin, available) = if area.size.width == 0 || area.size.height == 0 {
-        (monitor.position(), monitor.size())
-    } else {
-        (&area.position, &area.size)
-    };
-    let max_width = available.width.saturating_sub(frame_width).max(1);
-    let max_height = available.height.saturating_sub(frame_height).max(1);
-    let min_width = ((640.0 * monitor.scale_factor()).round() as u32).clamp(1, max_width);
-    let min_height = ((480.0 * monitor.scale_factor()).round() as u32).clamp(1, max_height);
-    let width = bounds.width.clamp(min_width, max_width);
-    let height = bounds.height.clamp(min_height, max_height);
-    let clamp = |saved: i32, origin: i32, available: u32, occupied: u32| {
-        i64::from(saved).clamp(
-            i64::from(origin),
-            i64::from(origin) + i64::from(available.saturating_sub(occupied)),
-        ) as i32
-    };
-    if let (Some(x), Some(y)) = (bounds.x, bounds.y) {
-        let _ = window.set_position(PhysicalPosition::new(
-            clamp(
-                x,
-                origin.x,
-                available.width,
-                width.saturating_add(frame_width),
-            ),
-            clamp(
-                y,
-                origin.y,
-                available.height,
-                height.saturating_add(frame_height),
-            ),
-        ));
-    }
-    let _ = window.set_min_size(Some(PhysicalSize::new(min_width, min_height)));
-    let _ = window.set_size(PhysicalSize::new(width, height));
-    Some(())
-}
-
 fn focus(window: &WebviewWindow) -> tauri::Result<()> {
     if window.is_minimized().unwrap_or(false) {
         window.unminimize()?;
@@ -753,7 +628,7 @@ pub async fn open_tool_window(
             let _ = window.destroy();
             return Err("Main window is closed".into());
         }
-        restore_bounds(&window, &tool);
+        window_bounds::restore_tool(&window);
         if let Err(error) = window.show() {
             let _ = window.destroy();
             return Err(error.to_string());
@@ -880,28 +755,49 @@ async fn destroy_transfer_window(
     Ok(())
 }
 
-pub fn on_window_event(window: &Window, event: &WindowEvent) {
-    let app = window.app_handle();
-    if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {
-        save_all_bounds(app);
-        for (label, tool_window) in app.webview_windows() {
-            if label.starts_with("tool-") {
-                let _ = tool_window.destroy();
-            }
+pub fn save_all_bounds(app: &AppHandle) {
+    window_bounds::save(app, "main");
+    for tool in TOOLS {
+        let label = format!("tool-{tool}");
+        if app.get_webview_window(&label).is_some() {
+            window_bounds::save(app, &label);
         }
     }
-    let Some(tool) = window
-        .label()
-        .strip_prefix("tool-")
-        .filter(|tool| TOOLS.contains(tool))
-    else {
+}
+
+pub fn on_window_event(window: &Window, event: &WindowEvent) {
+    let main = window.label() == "main";
+    if !main
+        && !window
+            .label()
+            .strip_prefix("tool-")
+            .is_some_and(|tool| TOOLS.contains(&tool))
+    {
         return;
-    };
+    }
     if matches!(
         event,
         WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. }
     ) {
-        remember_bounds(window, tool);
+        window_bounds::remember(window);
+    }
+    if !main {
+        return;
+    }
+    let app = window.app_handle();
+    match event {
+        WindowEvent::CloseRequested { .. } => {
+            window_bounds::save(app, "main");
+        }
+        WindowEvent::Destroyed => {
+            save_all_bounds(app);
+            for (label, tool_window) in app.webview_windows() {
+                if label.starts_with("tool-") {
+                    let _ = tool_window.destroy();
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -920,7 +816,7 @@ fn tool_destroyed(app: &AppHandle, label: &str, tool: &str, generation: &str) {
     if remove_tool_subscription(&state, label, generation)
         .is_some_and(|subscription| !subscription.aborting_transfer)
     {
-        save_bounds(app, tool);
+        window_bounds::save(app, label);
         if tool == "keygen" {
             app.state::<Arc<crate::keygen::KeygenState>>().clear();
         } else if tool == "certificates" {
@@ -947,6 +843,7 @@ fn tool_destroyed(app: &AppHandle, label: &str, tool: &str, generation: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, path::PathBuf};
 
     #[test]
     fn builds_only_known_tool_urls_and_labels() {

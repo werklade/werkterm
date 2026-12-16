@@ -13,6 +13,8 @@ Diese Seite führt in einer Viertelstunde vom ersten Terminal bis zur bearbeitet
 
 Werkterm fragt nach dem Datenordner: Standardordner oder ein eigener Ordner, etwa ein synchronisierter. Details: [README.de.md, Abschnitt Datenordner](../../../README.de.md#datenordner).
 
+Beim nächsten Start öffnet Werkterm das Hauptfenster wieder an derselben Stelle und in derselben Größe, gegebenenfalls maximiert.
+
 ![Startseite von Werkterm](../../appstream/werkterm-home-1.png)
 
 ## Lokales Terminal öffnen
