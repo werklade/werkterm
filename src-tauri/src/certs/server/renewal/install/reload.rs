@@ -69,6 +69,16 @@ BEGIN {
 "#;
 
 pub(super) const RELOAD_APACHE: &str = r#"
+apache_pidfile() {
+    for control in apache2ctl apachectl httpd; do
+        command -v "$control" >/dev/null 2>&1 || continue
+        "$control" -S 2>&1 | LC_ALL=C awk '
+            /^PidFile: "\/[^"\047[:cntrl:]]*"$/ { print substr($0, 11, length($0) - 11); exit }
+        '
+        return
+    done
+}
+
 valid_pid() {
     case "$1" in ''|0*|*[!0-9]*) return 1;; esac
     [ "${#1}" -le 10 ] && [ "$1" -le 2147483647 ]
@@ -76,7 +86,8 @@ valid_pid() {
 
 read_pid() {
     # Resolve /var/run, then check the directory chain before opening the file.
-    pid_dir=$(realpath -e -- "${1%/*}" 2>/dev/null) || return 1
+    pid_parent=${1%/*}
+    pid_dir=$(realpath -e -- "${pid_parent:-/}" 2>/dev/null) || return 1
     pidfile="$pid_dir/${1##*/}"
     while [ "$pid_dir" != / ] && [ -n "$pid_dir" ]; do
         [ -d "$pid_dir" ] && [ ! -L "$pid_dir" ] &&
@@ -109,26 +120,35 @@ apache_alive() {
 }
 
 systemd_status() {
-    systemctl status apache2 --no-pager -n 20 2>&1 | head -c 8192
+    systemctl status "$1" --no-pager -n 20 2>&1 | head -c 8192
     exit 83
 }
 
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
-    systemctl is-active --quiet apache2 || exit 82
-    pid=$(systemctl show --property=MainPID --value apache2) && valid_pid "$pid" || systemd_status
-    printf '%s\n' systemctl
-    systemctl reload apache2 2>&1 || systemd_status
-    for poll in 1 2 3 4 5; do
-        sleep 1 && systemctl is-active --quiet apache2 || systemd_status
+    unit=
+    for candidate in apache2 httpd; do
+        if systemctl is-active --quiet "$candidate"; then
+            unit=$candidate
+            break
+        fi
     done
-    [ "$(systemctl show --property=MainPID --value apache2)" = "$pid" ] || {
+    [ -n "$unit" ] || exit 82
+    pid=$(systemctl show --property=MainPID --value "$unit") && valid_pid "$pid" || systemd_status "$unit"
+    printf '%s\n' systemctl
+    systemctl reload "$unit" 2>&1 || systemd_status "$unit"
+    for poll in 1 2 3 4 5; do
+        sleep 1 && systemctl is-active --quiet "$unit" || systemd_status "$unit"
+    done
+    [ "$(systemctl show --property=MainPID --value "$unit")" = "$pid" ] || {
         printf '%s\n' 'Apache MainPID changed after reload'
-        systemd_status
+        systemd_status "$unit"
     }
     exit 0
 fi
 
-for candidate in /var/run/apache2/apache2.pid /run/apache2/apache2.pid; do
+configured_pidfile=$(apache_pidfile) || configured_pidfile=
+for candidate in "$configured_pidfile" /var/run/apache2/apache2.pid /run/apache2/apache2.pid /run/httpd/httpd.pid /var/run/httpd/httpd.pid; do
+    [ -n "$candidate" ] || continue
     started=
     read_pid "$candidate" && apache_alive || continue
     printf '%s\n' graceful
