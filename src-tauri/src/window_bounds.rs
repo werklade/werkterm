@@ -69,12 +69,55 @@ pub fn remember(window: &Window) {
         return;
     };
     if window.label() == "main" {
-        bounds.maximized = window.is_maximized().unwrap_or(false);
+        // Windows reports the first Moved/Resized of a maximize before is_maximized turns true; a window that
+        // covers its monitor's work area counts as maximized too, so its normal geometry is kept.
+        bounds.maximized =
+            window.is_maximized().unwrap_or(false) || covers_work_area(window, &bounds);
     }
     if let Ok(mut last) = window.state::<WindowBounds>().0.lock() {
         let entry = last.entry(window.label().to_owned()).or_insert(bounds);
         entry.update(bounds);
     }
+}
+
+fn covers_work_area(window: &Window, bounds: &Bounds) -> bool {
+    let (Some(x), Some(y), Ok(outer)) = (bounds.x, bounds.y, window.outer_size()) else {
+        return false;
+    };
+    let Ok(Some(monitor)) = window.current_monitor() else {
+        return false;
+    };
+    let area = monitor.work_area();
+    covers(
+        x,
+        y,
+        outer.width,
+        outer.height,
+        area.position.x,
+        area.position.y,
+        area.size.width,
+        area.size.height,
+    )
+}
+
+/// True when the outer window rectangle reaches every edge of the work area (maximized frames may overhang).
+#[allow(clippy::too_many_arguments)]
+fn covers(
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    area_x: i32,
+    area_y: i32,
+    area_width: u32,
+    area_height: u32,
+) -> bool {
+    area_width > 0
+        && area_height > 0
+        && x <= area_x
+        && y <= area_y
+        && i64::from(x) + i64::from(width) >= i64::from(area_x) + i64::from(area_width)
+        && i64::from(y) + i64::from(height) >= i64::from(area_y) + i64::from(area_height)
 }
 
 pub fn show_main(app: &AppHandle) -> tauri::Result<()> {
@@ -199,6 +242,15 @@ fn fit_axis(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_covering_the_work_area_counts_as_maximized() {
+        // Maximized on Windows: the frame overhangs the work area by a few pixels.
+        assert!(covers(-9, -9, 3858, 2089, 0, 0, 3840, 2071));
+        assert!(covers(2551, -9, 2578, 1408, 2560, 0, 2560, 1390));
+        assert!(!covers(2575, 399, 1016, 1329, 2560, 0, 2560, 1390));
+        assert!(!covers(0, 0, 3840, 2071, 0, 0, 0, 0));
+    }
     #[test]
     fn old_tool_bounds_are_normal() {
         let bounds: Bounds =
