@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Tux walker: all scenes reach the right edge of the terminal instead of stopping about one scrollbar width before it (issue #105).
+- Certificates: when the server changes during installation and Werkterm undoes the completed steps, the dialog reports the rollback and shows the server output and restored paths (issue #85).
 - Terminal and editor: Nerd Font symbols (for example from `lsd`, `eza --icons` or Starship) no longer show as boxes. Werkterm ships Symbols Nerd Font Mono 3.5.1 unmodified as a fallback that only fills in characters the selected font lacks; the package grows by about 2.6 MB. Packages now also contain `THIRD-PARTY-NOTICES.md` with the license texts of the bundled icons and fonts (issue #92).
 - Certificates: the hint about the main folder in the overview no longer opens again by itself. Opening and closing it is kept per device with the overview view (issue #89).
 - Design editor: "Änderungen verwerfen" (Discard changes) is only enabled when an own design differs from its state when the dialog opened, and "Standarddesign verwenden" (Use default design) switches back to Werklade Dunkel after a confirmation (issue #93).
