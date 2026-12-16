@@ -13,6 +13,8 @@ This page takes you from the first terminal to an edited file on a server in fif
 
 Werkterm asks for the data folder: the default folder or a folder of your own, for example a synchronized one. Details: [README.md, section Data folder](../../../README.md#data-folder).
 
+The next time you start Werkterm, the main window reopens at its previous position and size, maximized if you left it that way.
+
 ![Werkterm home page](../../appstream/werkterm-home-1.png)
 
 ## Open a local terminal
