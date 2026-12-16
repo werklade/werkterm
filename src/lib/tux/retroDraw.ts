@@ -2,7 +2,7 @@ import { PX, clamp, type Grid, type Particles } from "./retroGrid";
 import { retroLooks, type RetroLook } from "./retroSprites";
 import type { Prop } from "./sprites";
 import type { LemmingeSim, LemmingeTux } from "./lemminge";
-import type { GeruestSim, GeruestTux } from "./geruest";
+import type { Girder, GeruestSim, GeruestTux } from "./geruest";
 import { RAINBOW, POLE_X, PIPE_R, type HuepferSim, type HuepferTux } from "./huepfer";
 import type { RetroSim } from "./retroSim";
 // Canvas drawing of the retro simulations. The context is already scaled to virtual pixels (one sprite pixel = 2).
@@ -162,8 +162,8 @@ function lemmingeTux(ctx: Ctx, sim: LemmingeSim, look: RetroLook, t: LemmingeTux
     ctx.fillStyle = "#f1f5ee"; ctx.fillRect(Math.round(t.x - 15), Math.round(t.y - 30), 1, 8); ctx.fillRect(Math.round(t.x + 14), Math.round(t.y - 30), 1, 8);
   }
 }
-function drawLemminge(ctx: Ctx, sim: LemmingeSim): void {
-  const look = retroLooks.lemminge, g = sim.grid, gy = g.floorY(sim.groundRow), w = g.width, bar = (sim.groundRow + 1) * g.ch - gy;
+function drawLemminge(ctx: Ctx, sim: LemmingeSim, w: number): void {
+  const look = retroLooks.lemminge, g = sim.grid, gy = g.floorY(sim.groundRow), bar = (sim.groundRow + 1) * g.ch - gy;
   ctx.fillStyle = "#2a2117"; ctx.fillRect(0, gy, w, bar);
   ctx.fillStyle = "#4f9a22"; ctx.fillRect(0, gy, w, 2);
   ctx.fillStyle = "#7ccf3a"; for (let x = 3; x < w; x += 14) ctx.fillRect(x, gy, 2, 1);
@@ -197,14 +197,20 @@ function geruestTux(ctx: Ctx, look: RetroLook, t: GeruestTux): void {
   }
   if (name) tux(ctx, look, name, t.x, y, mirror && (t.state === "walk" || t.state === "jump"));
 }
-function drawGeruest(ctx: Ctx, sim: GeruestSim, time: number): void {
+/** A girder from a line that fills the terminal's last real column runs on to the edge of the canvas (#105). */
+export function girderRight(g: Girder, textCols: number, width: number): number {
+  return g.c2 >= textCols - 1 ? Math.max(g.x2, width) : g.x2;
+}
+
+function drawGeruest(ctx: Ctx, sim: GeruestSim, time: number, width: number, textCols: number): void {
   const look = retroLooks.geruest, G = sim.girders;
   ctx.save();
   if (sim.shake > 0) ctx.translate(Math.round(Math.sin(time * 90) * 2 * sim.shake / 0.45), 0);
   for (const g of G) {
-    ctx.fillStyle = "#8c1d4a"; ctx.fillRect(g.x1, g.y, g.x2 - g.x1, 4);
-    ctx.fillStyle = "#ff4d6d"; ctx.fillRect(g.x1, g.y, g.x2 - g.x1, 1);
-    ctx.fillStyle = "#3a0c22"; for (let x = g.x1 + 2; x < g.x2 - 2; x += 8) ctx.fillRect(x, g.y + 1, 2, 2);
+    const right = girderRight(g, Math.min(textCols, sim.grid.cols), width);
+    ctx.fillStyle = "#8c1d4a"; ctx.fillRect(g.x1, g.y, right - g.x1, 4);
+    ctx.fillStyle = "#ff4d6d"; ctx.fillRect(g.x1, g.y, right - g.x1, 1);
+    ctx.fillStyle = "#3a0c22"; for (let x = g.x1 + 2; x < right - 2; x += 8) ctx.fillRect(x, g.y + 1, 2, 2);
   }
   ctx.fillStyle = "#19e6ff";
   for (const l of sim.ladders) {
@@ -257,10 +263,10 @@ function pipeDown(ctx: Ctx, x: number, a: number): void {
   ctx.fillStyle = "#4cd964"; ctx.fillRect(x - 14, 0, 4, 8); ctx.fillRect(x - 17, 9, 4, 6);
   ctx.globalAlpha = 1;
 }
-function drawHuepfer(ctx: Ctx, sim: HuepferSim): void {
+function drawHuepfer(ctx: Ctx, sim: HuepferSim, w: number): void {
   const look = retroLooks.huepfer, g = sim.grid, gy = g.floorY(sim.groundRow), time = sim.time;
-  ctx.save(); ctx.beginPath(); ctx.rect(0, gy, g.width, (sim.groundRow + 1) * g.ch - gy); ctx.clip();
-  for (let x = 0; x < g.width; x += 16) spr(ctx, frameOf(look, "brick"), x, gy);
+  ctx.save(); ctx.beginPath(); ctx.rect(0, gy, w, (sim.groundRow + 1) * g.ch - gy); ctx.clip();
+  for (let x = 0; x < w; x += 16) spr(ctx, frameOf(look, "brick"), x, gy);
   ctx.restore();
   for (const it of sim.items) {
     const f = it.kind === "coin" ? frameOf(look, "coin", Math.floor(it.t / 0.09)) : it.kind === "fish" ? frameOf(look, "fish", Math.floor(time * 4)) : it.kind === "star" ? frameOf(look, "star", Math.floor(time * 8)) : frameOf(look, "feather");
@@ -308,8 +314,9 @@ export function retroCoverKey(sim: RetroSim, ground: string): string {
   return `${sim.id}|${sim.grid.version}|${sim.grid.destroyed.size}|${ground}|${sim.id === "geruest" ? "" : sim.tiles}`;
 }
 /** Everything that moves: Tuxes, props, particles. */
-export function drawRetroScene(ctx: Ctx, sim: RetroSim): void {
-  if (sim.id === "lemminge") drawLemminge(ctx, sim);
-  else if (sim.id === "geruest") drawGeruest(ctx, sim, sim.time);
-  else drawHuepfer(ctx, sim);
+/** `width`: canvas width in scene pixels; `textCols`: columns that can hold terminal text (the rest are virtual, #105). */
+export function drawRetroScene(ctx: Ctx, sim: RetroSim, width = sim.grid.width, textCols = sim.grid.cols): void {
+  if (sim.id === "lemminge") drawLemminge(ctx, sim, width);
+  else if (sim.id === "geruest") drawGeruest(ctx, sim, sim.time, width, textCols);
+  else drawHuepfer(ctx, sim, width);
 }
