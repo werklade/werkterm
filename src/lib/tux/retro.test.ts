@@ -4,6 +4,7 @@ import { isRaster, editRows, sprites } from "./sprites";
 import { retroDesignNames, retroIdForDesign, retroLooks, type RetroId } from "./retroSprites";
 import { Grid, retroStage, stageNeeds, lastTextRow, type RetroInput } from "./retroGrid";
 import { createRetroSim } from "./retroSim";
+import { girderRight } from "./retroDraw";
 import { LemmingeSim } from "./lemminge";
 import { GeruestSim } from "./geruest";
 import { HuepferSim } from "./huepfer";
@@ -137,6 +138,15 @@ describe("stage", () => {
     expect(createRetroSim("lemminge", input(["", "", "", "abc 4096", ""]), seeded(1))!.sim.grid.steelCount).toBe(0);
     const geruest = createRetroSim("geruest", input(lines), seeded(1))!.sim;
     for (let r = 3; r < 13; r++) expect(geruest.grid.solid(r, 0)).toBe(true);
+  });
+  it("runs a Retro Gerüst girder of a full text line on to the right edge, also with virtual columns (#105)", () => {
+    // 64 text columns plus 2 virtual ones; the full-width line ends in the last real column.
+    const lines = Array.from({ length: 16 }, (_, i) => (i === 5 || i === 9 ? "x".repeat(64) : i === 7 ? "x".repeat(20) : "").padEnd(66));
+    const sim = createRetroSim("geruest", input(lines, { cols: 66 }), seeded(1))!.sim as GeruestSim;
+    const edge = 66 * sim.grid.cw + 5;
+    const full = sim.girders.find(g => g.r === 9)!, short = sim.girders.find(g => g.r === 7);
+    expect(girderRight(full, 64, edge)).toBe(edge);
+    if (short) expect(girderRight(short, 64, edge)).toBe(short.x2);
   });
   it.each([1, .5])("ends every design within a second after activity (exit phase), with no Tux left, at speed %s", speed => {
     const lines = Array.from({ length: 16 }, (_, i) => (i > 2 && i < 13 ? "text ".repeat(14) : ""));

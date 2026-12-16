@@ -10,6 +10,13 @@ import { clearDamage, DamageTracker, trackedContext, type Rect } from "../lib/tu
 import type { RetroStage } from "../lib/tux/retroGrid";
 import { uiScaleEvent } from "../lib/uiScale";
 
+/** Only whole cells extend the simulation. The canvas also covers the fractional remainder. */
+export function sceneColumns(gridWidth: number, cols: number, availableWidth: number) {
+  if (gridWidth <= 0 || cols <= 0) return { cols: 0, width: 0 };
+  const width = Math.max(gridWidth, availableWidth);
+  return { cols: cols + Math.floor((width - gridWidth) / (gridWidth / cols)), width };
+}
+
 export const tuxTestEvent = "werkterm:tux-test";
 /**
  * Retro designs leave in their own way on activity (pop, leap, beam out); the overlay never stays longer than
@@ -55,7 +62,7 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
     let platforms = platformsFromLines([]);
     let holes: Hole[] = [];
     let lines: string[] = [];
-    let width = 0, height = 0, cellWidth = 0, cellHeight = 0;
+    let sceneCols = 0, width = 0, height = 0, cellWidth = 0, cellHeight = 0;
     const available = () => visible && document.visibilityState === "visible" && target.getClientRects().length > 0 && target.clientWidth > 0 && target.clientHeight > 0;
     const clear = () => { running = false; retroSim = null; stage = null; exitSince = 0; cancelAnimationFrame(frame); clearTimeout(timer); clearTimeout(exitTimer); clearDamage(context, null, surface.width, surface.height); clearDamage(coverContext, null, under.width, under.height); damage = null; coverKey = ""; };
     const draw = (now: number) => {
@@ -77,7 +84,7 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
           coverContext.save(); coverContext.scale(stage.scale, stage.scale); drawRetroCover(coverContext, retroSim, ground); coverContext.restore();
         }
         clearDamage(context, damage, surface.width, surface.height);
-        tracked.save(); tracked.scale(stage.scale, stage.scale); drawRetroScene(tracked, retroSim); tracked.restore();
+        tracked.save(); tracked.scale(stage.scale, stage.scale); drawRetroScene(tracked, retroSim, width / stage.scale, terminal.cols); tracked.restore();
         damage = tracker.take();
         if (retroSim.done || (exitSince > 0 && now - exitSince > EXIT_MAX)) clear(); else frame = requestAnimationFrame(draw);
         return;
@@ -85,7 +92,7 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
       context.clearRect(0, 0, width, height);
       // Dug holes hide the text beneath them with ragged, dirt-lined edges.
       const hole = (h: Hole, depth: number) => {
-        const left = Math.max(0, h.start) * cellWidth, right = Math.min(terminal.cols, h.end) * cellWidth, top = h.row * cellHeight;
+        const left = Math.max(0, h.start) * cellWidth, right = h.end >= sceneCols ? width : h.end * cellWidth, top = h.row * cellHeight;
         if (right <= left) return;
         context.fillStyle = ground; context.fillRect(left, top, right - left, cellHeight * depth);
         context.fillStyle = "#7a5a36";
@@ -99,8 +106,8 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
       holes.forEach(h => hole(h, 1));
       for (let i = 0; i < tuxes.length; i++) {
         const tux = tuxes[i];
-        if (motion.matches) { tux.x = terminal.cols / 2; tux.y = terminal.rows; tux.state = "walk"; }
-        else stepTux(tux, dt, platforms, terminal.rows, Math.random, holes, terminal.cols, tuning);
+        if (motion.matches) { tux.x = sceneCols / 2; tux.y = terminal.rows; tux.state = "walk"; }
+        else stepTux(tux, dt, platforms, terminal.rows, Math.random, holes, sceneCols, tuning);
         if (tux.wait > 0) continue;
         const pixel = pixelSize();
         const size = pixel * 16;
@@ -191,7 +198,7 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
         }
         if (!waving) corner();
         if (tux.state === "gone") {
-          tuxes[i] = createTux(MARGIN + Math.random() * Math.max(0, terminal.cols - 2 * MARGIN), Math.random() < .5 ? -1 : 1, 1 + Math.random() * 4, randomColor());
+          tuxes[i] = createTux(MARGIN + Math.random() * Math.max(0, sceneCols - 2 * MARGIN), Math.random() < .5 ? -1 : 1, 1 + Math.random() * 4, randomColor());
         }
       }
       // Reduced motion needs only occasional blink updates, no continuous RAF loop.
@@ -202,11 +209,14 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
       // A manual test run must not be restarted by the pending idle timer.
       clearTimeout(startTimer); clear(); if (!available()) return;
       const screen = target.querySelector<HTMLElement>(".xterm-screen") ?? target;
-      width = screen.clientWidth; height = screen.clientHeight;
-      if (!width || !height) return;
+      const gridWidth = screen.clientWidth;
+      height = screen.clientHeight;
+      if (!gridWidth || !height || terminal.cols <= 0 || terminal.rows <= 0) return;
       // Position relative to the layers' own container: offsetLeft would be relative to .xterm and miss the
       // line-timestamp column left of the terminal (#90).
       const host = surface.parentElement, box = screen.getBoundingClientRect?.(), hostBox = host?.getBoundingClientRect?.();
+      const availableWidth = box ? target.getBoundingClientRect().right - box.left : gridWidth;
+      ({ cols: sceneCols, width } = sceneColumns(gridWidth, terminal.cols, availableWidth));
       const left = box && hostBox ? box.left - hostBox.left - (host?.clientLeft ?? 0) : screen.offsetLeft;
       const top = box && hostBox ? box.top - hostBox.top - (host?.clientTop ?? 0) : screen.offsetTop;
       for (const layer of [under, surface]) {
@@ -218,18 +228,18 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
       context.setTransform(ratio, 0, 0, ratio, 0, 0); context.imageSmoothingEnabled = false;
       coverContext.setTransform(ratio, 0, 0, ratio, 0, 0); coverContext.imageSmoothingEnabled = false;
       damage = null; coverKey = "";
-      cellWidth = width / terminal.cols; cellHeight = height / terminal.rows;
+      cellWidth = gridWidth / terminal.cols; cellHeight = height / terminal.rows;
       lines = Array.from({ length: terminal.rows }, (_, row) => terminal.buffer.active.getLine(terminal.buffer.active.viewportY + row)?.translateToString(false) ?? "");
       platforms = platformsFromLines(lines);
       holes = [];
       if (retro) {
         // Reduced motion: nothing runs. A terminal that is too small (or Retro Gerüst with fewer than two text rows) shows nothing either.
         if (motion.matches) return;
-        const made = createRetroSim(retro, { lines, rows: terminal.rows, cols: terminal.cols, cellWidth, cellHeight, pixel: pixelSize() }, Math.random, undefined, tuning);
+        const made = createRetroSim(retro, { lines: lines.map(line => line.padEnd(sceneCols)), rows: terminal.rows, cols: sceneCols, cellWidth, cellHeight, pixel: pixelSize() }, Math.random, undefined, tuning);
         if (!made) return;
         retroSim = made.sim; stage = made.stage;
         retroSim.maxTuxes = Math.min(retroSim.maxTuxes, mode.maxTuxes);
-      } else tuxes = Array.from({ length: motion.matches ? 1 : Math.min(count, mode.maxTuxes) }, (_, index) => createTux(MARGIN + Math.random() * Math.max(0, terminal.cols - 2 * MARGIN), Math.random() < .5 ? -1 : 1, index * (.6 + Math.random() * 1.2), index === 0 ? TUX_COLORS[0] : randomColor()));
+      } else tuxes = Array.from({ length: motion.matches ? 1 : Math.min(count, mode.maxTuxes) }, (_, index) => createTux(MARGIN + Math.random() * Math.max(0, sceneCols - 2 * MARGIN), Math.random() < .5 ? -1 : 1, index * (.6 + Math.random() * 1.2), index === 0 ? TUX_COLORS[0] : randomColor()));
       running = true; last = due = performance.now(); frame = requestAnimationFrame(draw);
     };
     const schedule = () => { clearTimeout(startTimer); if (enabled && available()) startTimer = setTimeout(start, clock.remaining(performance.now(), minutes * 60000)); };

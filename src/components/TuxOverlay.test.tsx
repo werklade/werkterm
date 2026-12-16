@@ -8,7 +8,7 @@ vi.mock("react", async original => ({
   useRef: () => host.canvas,
   useEffect: (effect: () => void | (() => void)) => { const cleanup = effect(); if (cleanup) host.cleanups.push(cleanup); },
 }));
-import { TUX_PERFORMANCE, TuxOverlay } from "./TuxOverlay";
+import { sceneColumns, TUX_PERFORMANCE, TuxOverlay } from "./TuxOverlay";
 
 // Any other drawing call of the scene is a no-op mock.
 const contextBase: Record<string | symbol, unknown> = { clearRect: vi.fn(), setTransform: vi.fn(), save: vi.fn(), restore: vi.fn(), imageSmoothingEnabled: true, getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }) };
@@ -101,7 +101,7 @@ it("places the layers over the terminal text, right of the line-timestamp column
   // The terminal text starts 84 px right of the layers' container (timestamp column); offsetLeft is relative to .xterm.
   const screen = { clientWidth: 800, clientHeight: 480, offsetLeft: 0, offsetTop: 0, getBoundingClientRect: () => ({ left: 184, top: 50 }) };
   (surface as unknown as { parentElement: unknown }).parentElement = { clientLeft: 0, clientTop: 0, getBoundingClientRect: () => ({ left: 100, top: 50 }) };
-  const element = { addEventListener: vi.fn(), removeEventListener: vi.fn(), getClientRects: () => [{}], clientWidth: 900, clientHeight: 480, querySelector: () => screen };
+  const element = { addEventListener: vi.fn(), removeEventListener: vi.fn(), getClientRects: () => [{}], getBoundingClientRect: () => ({ right: 1009 }), clientWidth: 825, clientHeight: 480, querySelector: () => screen };
   const terminal = {
     element, cols: 80, rows: 24, options: {},
     buffer: { active: { viewportY: 0, getLine: () => ({ translateToString: () => "" }) } },
@@ -109,6 +109,22 @@ it("places the layers over the terminal text, right of the line-timestamp column
   } as unknown as Terminal;
   TuxOverlay({ terminal, enabled: true, minutes: 1, count: 1, visible: true, active: true, design: "Werklade Dunkel" });
   vi.advanceTimersByTime(60_000);
+  expect(surface.style.width).toBe("825px");
+  expect(surface.width).toBe(825);
   expect(surface.style.left).toBe("84px");
   expect(surface.style.top).toBe("0px");
+});
+
+it.each([
+  [800, 80, 800, 80, 800],
+  [800, 80, 825, 82, 825],
+  [800, 80, 805, 80, 805],
+  [800, 80, -5, 80, 800],
+  [800, 80, 0, 80, 800],
+  [0, 80, 825, 0, 0],
+  [-1, 80, 825, 0, 0],
+  [800, 0, 825, 0, 0],
+  [800, -1, 825, 0, 0],
+])("sizes a %i px grid with %i columns and %i px available (#105)", (grid, cols, available, expectedCols, width) => {
+  expect(sceneColumns(grid, cols, available)).toEqual({ cols: expectedCols, width });
 });
