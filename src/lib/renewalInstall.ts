@@ -151,12 +151,19 @@ const CODE = {
 
 export function classifyInstallError(reason: unknown): InstallFailure {
   const { code, message, detail } = errorParts(reason);
-  if (code === CODE.changed) return { kind: "changed", message };
+  if (code === CODE.changed) {
+    const parsed = parseBackendError(reason);
+    if (Number(parsed?.args?.undone) > 0) {
+      return { kind: "rolledBack", message: t("renewal.install.failure.changedUndone"), output: parsed?.detail ?? "" };
+    }
+    return { kind: "changed", message };
+  }
   // The backup folder of the plan is already taken (an earlier attempt touched the server): only a new preview gets a new folder.
   if (code === CODE.exists) return { kind: "error", message: t("renewal.install.exists"), output: detail };
   if (code === CODE.incomplete) {
     const args = parseBackendError(reason)?.args ?? {};
-    return { kind: "incomplete", message, paths: (args.paths ?? "").split(", ").filter(Boolean), backupDir: args.backupDir ?? "", output: detail };
+    const rollbackMessage = args.cause === CODE.changed ? t("renewal.install.failure.changedIncomplete") : message;
+    return { kind: "incomplete", message: rollbackMessage, paths: (args.paths ?? "").split(", ").filter(Boolean), backupDir: args.backupDir ?? "", output: detail };
   }
   if (code && (CODE.rolledBack as readonly string[]).includes(code)) return { kind: "rolledBack", message, output: detail };
   return { kind: "error", message, output: detail };

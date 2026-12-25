@@ -156,6 +156,21 @@ describe("failures", () => {
   it("recognises a changed server", () => {
     expect(classifyInstallError("SERVER_CERTS_INSTALL_CHANGED")).toEqual({ kind: "changed", message: de["error.SERVER_CERTS_INSTALL_CHANGED"] });
   });
+  it("shows server output when a changed server caused a complete rollback", () => {
+    const output = "Checksum changed\nUndone /etc/a.crt";
+    expect(classifyInstallError(wire("SERVER_CERTS_INSTALL_CHANGED", { undone: "1" }, output)))
+      .toEqual({ kind: "rolledBack", message: de["renewal.install.failure.changedUndone"], output });
+  });
+  it("keeps the incomplete rollback view when the server changed", () => {
+    const output = "Undo /etc/a.conf: exit 1";
+    const failure = classifyInstallError(wire("SERVER_CERTS_INSTALL_ROLLBACK_INCOMPLETE",
+      { cause: "SERVER_CERTS_INSTALL_CHANGED", paths: "/etc/a.conf", backupDir: "/var/backups/werkterm/test" }, output));
+    expect(failure).toEqual({
+      kind: "incomplete", message: de["renewal.install.failure.changedIncomplete"], paths: ["/etc/a.conf"],
+      backupDir: "/var/backups/werkterm/test", output,
+    });
+    expect(failure.message).toContain("Der Server hat sich während der Installation geändert.");
+  });
   it.each(["SERVER_CERTS_INSTALL_CONFIGTEST_FAILED", "SERVER_CERTS_INSTALL_KEY_MISMATCH"])("keeps the output of %s apart from the message", code => {
     const failure = classifyInstallError(wire(code, {}, "AH00526: Syntax error on line 12"));
     expect(failure).toEqual({ kind: "rolledBack", message: de[`error.${code}` as keyof typeof de], output: "AH00526: Syntax error on line 12" });

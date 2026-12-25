@@ -2669,6 +2669,8 @@
   "renewal.install.warning.OLD_PERIOD_STILL_REFERENCED": "Apache liest weiterhin eine Datei aus dem alten Zeitraumordner. Den alten Ordner nicht löschen.",
   "renewal.install.warning.LINK_SHARED_OUTSIDE_APACHE": "Ein Symlink wird umgehängt. Andere Programme außerhalb von Apache können ihn ebenfalls verwenden.",
   "renewal.install.run": "Auf Server installieren",
+  "renewal.install.failure.changedUndone": "Der Server hat sich während der Installation geändert. Die Installation wurde zurückgenommen.",
+  "renewal.install.failure.changedIncomplete": "Der Server hat sich während der Installation geändert. Die Installation ließ sich nicht vollständig zurücknehmen.",
   "renewal.install.failure.rolledBack": "Die Installation wurde zurückgenommen. Apache nutzt weiter die bisherige Konfiguration.",
   "renewal.install.failure.paths": "Diese Pfade prüfen und bei Bedarf von Hand zurücksetzen:",
   "renewal.install.failure.backup": "Die Originale liegen in:",
