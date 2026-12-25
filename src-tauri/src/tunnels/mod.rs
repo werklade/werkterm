@@ -1,3 +1,4 @@
+use crate::ssh::{HostKeyDecision, HostKeyRequest};
 use crate::ui_error::{code_of, ui_code, ui_err};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -882,21 +883,16 @@ struct CancelAwarePrompter<P: crate::ssh::Prompter + ?Sized> {
 impl<P: crate::ssh::Prompter + ?Sized> crate::ssh::Prompter for CancelAwarePrompter<P> {
     fn confirm_host_key(
         &self,
-        host: String,
-        port: u16,
-        key_type: String,
-        fingerprint: String,
-    ) -> crate::ssh::PromptFuture<bool> {
+        request: HostKeyRequest,
+    ) -> crate::ssh::PromptFuture<HostKeyDecision> {
         if self.rejected.load(Ordering::Relaxed) {
-            return Box::pin(async { false });
+            return Box::pin(async { HostKeyDecision::Reject });
         }
-        let future = self
-            .inner
-            .confirm_host_key(host, port, key_type, fingerprint);
+        let future = self.inner.confirm_host_key(request);
         let rejected = self.rejected.clone();
         Box::pin(async move {
             let accepted = future.await;
-            if !accepted {
+            if accepted == HostKeyDecision::Reject {
                 rejected.store(true, Ordering::Relaxed);
             }
             accepted

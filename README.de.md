@@ -223,7 +223,9 @@ Gespeicherte Anmeldepasswörter liegen ausschließlich im System-Schlüsselbund,
 
 Es gibt keine Telemetrie oder automatische Dienstsuche. Verbindungen dienen den vom Nutzer konfigurierten SSH-Zielen/Jump hosts, Telnet-Zielen, Tunnel-Listenern/weitergeleiteten Zielen, im Zertifikatswerkzeug eingetragenen Nginx-Proxy-Manager-Instanzen und dort geprüften TLS-Servern; Autostart-Tunnel können sich beim Start verbinden. Telnet ist unverschlüsselt.
 
-Hostkeys werden gegen `known_hosts` geprüft: Unbekannte Schlüssel benötigen eine Bestätigung mit SHA256-Fingerprint; geänderte Schlüssel führen zum Abbruch. Sitzungsprotokolle/Exporte enthalten angezeigten Terminaltext; Makros speichern aufgezeichneten Text im Klartext. Geheimnisse deshalb weder aufzeichnen noch in diese Ausgaben schreiben lassen. Die Makrowiedergabe umgeht bewusst die Einfüge-Rückfrage.
+Werkterm prüft Hostschlüssel anhand von `known_hosts` und fragt bei unbekannten Schlüsseln nach einer Bestätigung des SHA256-Fingerabdrucks. Bei einem geänderten Schlüssel zeigt eine Warnung die gespeicherten Fingerabdrücke und den neuen an. Zur Wahl stehen Abbrechen, Ersetzen der bisherigen Schlüssel und zusätzliches Aufnehmen des neuen. Bei einem widerrufenen Schlüssel bricht Werkterm die Verbindung immer ab.
+
+Sitzungsprotokolle/Exporte enthalten angezeigten Terminaltext; Makros speichern aufgezeichneten Text im Klartext. Geheimnisse deshalb weder aufzeichnen noch in diese Ausgaben schreiben lassen. Die Makrowiedergabe umgeht bewusst die Einfüge-Rückfrage.
 
 ## Technischer Überblick
 
@@ -236,7 +238,7 @@ Das Rust-Backend verwendet Tauri 2, `russh`, `russh-sftp`, `portable-pty`, `keyr
 - Die automatische entfernte OSC-7-Einrichtung unterstützt nur Bash; andere Shells benötigen eigene Integration. Das Echo des eingespielten Befehls wird nach Ausführung gelöscht.
 - Der Remote-Konfliktschutz im Editor nutzt Dateigröße und sekundengenaue Änderungszeit: Gleich große Änderungen innerhalb einer Sekunde können unbemerkt bleiben. Lokale Dateien werden zusätzlich anhand ihrer Identität und genauerer Zeitstempel geprüft.
 - Der Editor unterstützt ausschließlich UTF-8-Text bis 10 MiB. Gemischte Zeilenenden müssen vor dem Speichern ausdrücklich vereinheitlicht werden.
-- Ein Host, für den `known_hosts` nur einen anderen Schlüsseltyp enthält, wird als geändert abgelehnt. Den Eintrag vor einem Ersetzen prüfen.
+- Auch wenn für einen Host in `known_hosts` nur ein anderer Schlüsseltyp gespeichert ist, erscheint die Warnung vor einem geänderten Schlüssel. Den neuen Fingerabdruck vor dem Ersetzen oder Hinzufügen unabhängig prüfen.
 - Datenordner: Bearbeiten zwei Geräte gleichzeitig dieselbe Sitzung, gewinnt die zuletzt gespeicherte Fassung, oder der Sync-Client legt eine Konfliktkopie an. Designs werden bei externen Änderungen nicht neu geladen.
 - Exec-Listing benötigt GNU-kompatible Werkzeuge und bietet keine SFTP-Schreibaktionen/Transfers.
 - Secret Service oder Sitzungs-D-Bus können insbesondere unter WSL fehlen; gespeicherte Passwortoperationen melden dann einen Fehler.

@@ -338,7 +338,7 @@ export function TerminalView({ fontResetToken, onSerialPermission, serial, logPa
       onExitChannel.onmessage = () => { if (!cancelled) ending.exit(); };
       const onPromptChannel = new Channel<SshPrompt>();
       const rejectPrompt = (prompt: SshPrompt) => {
-        void (prompt.type === "hostKey" ? answerHostKey(prompt.requestId, false) : answerSecret(prompt.requestId, null)).catch(() => undefined);
+        void (prompt.type === "hostKey" ? answerHostKey(prompt.requestId, "reject") : answerSecret(prompt.requestId, null)).catch(() => undefined);
       };
       onPromptChannel.onmessage = prompt => {
         if (cancelled) rejectPrompt(prompt);

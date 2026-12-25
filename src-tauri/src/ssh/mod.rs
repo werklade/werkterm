@@ -1,4 +1,8 @@
 mod actions;
+mod known_hosts;
+use known_hosts::Status;
+pub use known_hosts::StoredKey;
+
 pub mod lsparse;
 pub mod monitor;
 pub mod options;
@@ -126,15 +130,26 @@ pub enum SecretKind {
     Password,
     Passphrase,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostKeyDecision {
+    Reject,
+    Accept,
+    Replace,
+    Add,
+}
+
+pub struct HostKeyRequest {
+    pub host: String,
+    pub port: u16,
+    pub key_type: String,
+    pub fingerprint: String,
+    pub stored: Vec<StoredKey>,
+}
+
 pub type PromptFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 pub trait Prompter: Send + Sync {
-    fn confirm_host_key(
-        &self,
-        host: String,
-        port: u16,
-        key_type: String,
-        fingerprint: String,
-    ) -> PromptFuture<bool>;
+    fn confirm_host_key(&self, request: HostKeyRequest) -> PromptFuture<HostKeyDecision>;
     fn ask_secret(&self, kind: SecretKind, label: String) -> PromptFuture<Option<String>>;
 }
 
@@ -159,19 +174,14 @@ pub(crate) struct Handler {
     prompt_active: tokio::sync::watch::Sender<bool>,
 }
 
-fn check_known_key(
-    host: &str,
-    port: u16,
-    key: &keys::PublicKey,
-    path: &std::path::Path,
-) -> Result<bool, keys::Error> {
-    if keys::check_known_hosts_path(host, port, key, path)? {
-        return Ok(true);
+impl From<known_hosts::Error> for SshError {
+    fn from(error: known_hosts::Error) -> Self {
+        Self(match error {
+            known_hosts::Error::Read(e) => UiError::new("SSH_KNOWN_HOSTS_READ").detail(e).into(),
+            known_hosts::Error::Save(e) => UiError::new("SSH_HOST_KEY_SAVE").detail(e).into(),
+            known_hosts::Error::Changed => ui_err("SSH_KNOWN_HOSTS_CHANGED").into(),
+        })
     }
-    if let Some((line, _)) = keys::known_hosts::known_host_keys_path(host, port, path)?.first() {
-        return Err(keys::Error::KeyChanged { line: *line });
-    }
-    Ok(false)
 }
 
 impl client::Handler for Handler {
@@ -191,59 +201,57 @@ impl client::Handler for Handler {
         );
         let check_key = key.clone();
         let check =
-            tokio::task::spawn_blocking(move || check_known_key(&host, port, &check_key, &path))
+            tokio::task::spawn_blocking(move || known_hosts::check(&host, port, &check_key, &path))
                 .await
                 .map_err(|_| SshError(ui_err("SSH_HOST_KEY_CHECK_FAILED").into()))?;
-        match check {
-            Ok(true) => return Ok(true),
-            Err(keys::Error::KeyChanged { line }) => {
+        let stored = match check? {
+            Status::Known => return Ok(true),
+            Status::Unknown => Vec::new(),
+            Status::Changed { stored } => stored,
+            Status::Revoked { line } => {
                 return Err(SshError(
-                    UiError::new("SSH_HOST_KEY_CHANGED")
+                    UiError::new("SSH_HOST_KEY_REVOKED")
                         .arg("host", self.target.host.clone())
-                        .arg("port", self.target.port.to_string())
+                        .arg("port", port.to_string())
                         .arg("line", line.to_string())
                         .into(),
                 ));
             }
-            Err(error) => {
-                return Err(SshError(
-                    UiError::new("SSH_KNOWN_HOSTS_READ").detail(error).into(),
-                ));
-            }
-            Ok(false) => (),
-        }
+        };
         self.prompt_active.send_replace(true);
-        let accepted = tokio::time::timeout(
+        let decision = tokio::time::timeout(
             Duration::from_secs(120),
-            self.prompter.confirm_host_key(
-                format!("{}@{}", self.target.user, self.target.host),
-                self.target.port,
-                key.algorithm().to_string(),
-                key.fingerprint(keys::HashAlg::Sha256).to_string(),
-            ),
+            self.prompter.confirm_host_key(HostKeyRequest {
+                host: format!("{}@{}", self.target.user, self.target.host),
+                port,
+                key_type: key.algorithm().to_string(),
+                fingerprint: key.fingerprint(keys::HashAlg::Sha256).to_string(),
+                stored: stored.clone(),
+            }),
         )
         .await
-        .unwrap_or(false);
+        .unwrap_or(HostKeyDecision::Reject);
         self.prompt_active.send_replace(false);
-        if !accepted {
-            return Ok(false);
-        }
-        let (host, port, path) = (
-            self.target.host.clone(),
-            self.target.port,
-            self.path.clone(),
-        );
-        tokio::task::spawn_blocking(move || {
-            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                std::fs::create_dir_all(parent).map_err(|error| {
-                    SshError(UiError::new("SSH_DIR_CREATE").detail(error).into())
-                })?;
+        use HostKeyDecision::*;
+        let save = match (stored.first(), decision) {
+            (None, Accept) | (Some(_), Add) => known_hosts::add,
+            (Some(_), Replace) => known_hosts::replace,
+            (None, _) => return Ok(false),
+            (Some(old), _) => {
+                return Err(SshError(
+                    UiError::new("SSH_HOST_KEY_CHANGED")
+                        .arg("host", self.target.host.clone())
+                        .arg("port", port.to_string())
+                        .arg("line", old.line.to_string())
+                        .into(),
+                ));
             }
-            keys::known_hosts::learn_known_hosts_path(&host, port, &key, path)
-                .map_err(|error| SshError(UiError::new("SSH_HOST_KEY_SAVE").detail(error).into()))
-        })
-        .await
-        .map_err(|_| SshError(ui_err("SSH_HOST_KEY_SAVE").into()))??;
+        };
+        let host = self.target.host.clone();
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || save(&host, port, &key, &stored, &path))
+            .await
+            .map_err(|_| SshError(ui_err("SSH_HOST_KEY_SAVE").into()))??;
         Ok(true)
     }
 }
@@ -658,6 +666,9 @@ pub(crate) fn is_final_connect_error(error: &str) -> bool {
                 | "SSH_LOGIN_CANCELED"
                 | "SSH_USER_CANCELED"
                 | "SSH_HOST_KEY_CHANGED"
+                | "SSH_HOST_KEY_REVOKED"
+                | "SSH_KNOWN_HOSTS_CHANGED"
+                | "SSH_KNOWN_HOSTS_READ"
                 | "SSH_HOST_KEY_CHECK_FAILED"
                 | "SSH_HOST_KEY_SAVE"
         )
@@ -767,24 +778,16 @@ struct TrackedPrompter {
     canceled: watch::Receiver<bool>,
 }
 impl Prompter for TrackedPrompter {
-    fn confirm_host_key(
-        &self,
-        host: String,
-        port: u16,
-        key_type: String,
-        fingerprint: String,
-    ) -> PromptFuture<bool> {
-        let future = self
-            .inner
-            .confirm_host_key(host, port, key_type, fingerprint);
+    fn confirm_host_key(&self, request: HostKeyRequest) -> PromptFuture<HostKeyDecision> {
+        let future = self.inner.confirm_host_key(request);
         let active = self.active.clone();
         let mut canceled = self.canceled.clone();
         Box::pin(async move {
             if *canceled.borrow() {
-                return false;
+                return HostKeyDecision::Reject;
             }
             active.send_replace(true);
-            let result = tokio::select! { biased; _ = canceled.changed() => false, result = future => result };
+            let result = tokio::select! { biased; _ = canceled.changed() => HostKeyDecision::Reject, result = future => result };
             active.send_replace(false);
             result
         })
@@ -2116,13 +2119,7 @@ mod tests {
             labels: std::sync::Mutex<Vec<String>>,
         }
         impl Prompter for UserPrompt {
-            fn confirm_host_key(
-                &self,
-                _: String,
-                _: u16,
-                _: String,
-                _: String,
-            ) -> PromptFuture<bool> {
+            fn confirm_host_key(&self, _: HostKeyRequest) -> PromptFuture<HostKeyDecision> {
                 panic!("target resolution must not contact a server")
             }
             fn ask_secret(&self, kind: SecretKind, label: String) -> PromptFuture<Option<String>> {
@@ -2164,8 +2161,8 @@ mod tests {
 
     struct NoPrompts;
     impl Prompter for NoPrompts {
-        fn confirm_host_key(&self, _: String, _: u16, _: String, _: String) -> PromptFuture<bool> {
-            Box::pin(async { false })
+        fn confirm_host_key(&self, _: HostKeyRequest) -> PromptFuture<HostKeyDecision> {
+            Box::pin(async { HostKeyDecision::Reject })
         }
         fn ask_secret(&self, _: SecretKind, _: String) -> PromptFuture<Option<String>> {
             Box::pin(async { None })
@@ -2402,6 +2399,9 @@ mod tests {
         assert!(canceled.contains(r#""name":"outer""#));
         assert!(is_final_connect_error(&canceled));
         assert!(is_final_connect_error(
+            &ui_err("SSH_KNOWN_HOSTS_READ").to_string()
+        ));
+        assert!(is_final_connect_error(
             &ui_err("SSH_HOST_KEY_CHANGED")
                 .arg("host", "h")
                 .arg("port", "22")
@@ -2468,8 +2468,8 @@ mod tests {
         assert!(keys::check_known_hosts_path("example.invalid", 22, &first, &path).unwrap());
         let different_algorithm = keys::PublicKey::from_openssh("ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHwf2HMM5TRXvo2SQJjsNkiDD5KqiiNjrGVv3UUh+mMT5RHxiRtOnlqvjhQtBq0VpmpCV/PwUdhOig4vkbqAcEc=").unwrap();
         assert!(matches!(
-            check_known_key("example.invalid", 22, &different_algorithm, &path),
-            Err(keys::Error::KeyChanged { line: 2 })
+            known_hosts::check("example.invalid", 22, &different_algorithm, &path),
+            Ok(Status::Changed { .. })
         ));
         assert!(matches!(
             keys::check_known_hosts_path("example.invalid", 22, &second, &path),
@@ -2493,14 +2493,8 @@ mod tests {
 
     struct TestPrompter;
     impl Prompter for TestPrompter {
-        fn confirm_host_key(
-            &self,
-            _host: String,
-            _port: u16,
-            _key_type: String,
-            _fingerprint: String,
-        ) -> PromptFuture<bool> {
-            Box::pin(async { true })
+        fn confirm_host_key(&self, _: HostKeyRequest) -> PromptFuture<HostKeyDecision> {
+            Box::pin(async { HostKeyDecision::Accept })
         }
         fn ask_secret(&self, kind: SecretKind, _label: String) -> PromptFuture<Option<String>> {
             Box::pin(async move {

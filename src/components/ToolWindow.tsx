@@ -8,7 +8,7 @@ import { errorText } from "../lib/backendError";
 import { applyDesign, getDesign } from "../lib/designs";
 import { loadSettings } from "../lib/settings";
 import { activateIconSet } from "../lib/iconSets";
-import { answerHostKey, answerSecret, ownedPrompts, type SshPrompt } from "../lib/ssh";
+import { answerHostKey, answerSecret, ownedPrompts, type HostKeyDecision, type SshPrompt } from "../lib/ssh";
 import { isToolName, type ToolName } from "../lib/toolTabs";
 import { uiScaler } from "../lib/uiScale";
 import { listenMainMessages, rollbackToolSettings, sendToolMessage, toolLabel, toolSettingsPatch, updateToolSettings, type CertificateRequest, type CertificateSettings, type ToolSettingsPatch, type ToolSnapshot } from "../lib/windowSync";
@@ -187,11 +187,11 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
     return channel;
   };
   const prompt = prompts[0];
-  const answer = (value: boolean | string | null) => {
+  const answer = (value: { decision: HostKeyDecision } | string | null) => {
     if (!prompt) return;
     updatePrompts(current => current.filter(item => item.requestId !== prompt.requestId));
     const reply = prompt.type === "hostKey"
-      ? answerHostKey(prompt.requestId, value === true)
+      ? answerHostKey(prompt.requestId, typeof value === "object" && value ? value.decision : "reject")
       : answerSecret(prompt.requestId, typeof value === "string" ? value : null);
     void reply.catch(reportError);
   };
@@ -216,7 +216,7 @@ function StandaloneTool({ tool }: { tool: ToolName }) {
       </ToolDraftProvider> : <p role="status">{t("app.loading")}</p>}
       {error && <p className="tool-window-error" role="alert">{error}</p>}
       {confirmation && <TunnelConfirmDialog onAnswer={accepted => { setConfirmation(null); confirmation(accepted); }} />}
-      {prompt?.type === "hostKey" && <HostKeyDialog key={prompt.requestId} prompt={prompt} onAnswer={answer} />}
+      {prompt?.type === "hostKey" && <HostKeyDialog key={prompt.requestId} prompt={prompt} onAnswer={decision => answer({ decision })} />}
       {prompt?.type === "secret" && <SecretDialog key={prompt.requestId} prompt={prompt} onAnswer={answer} />}
     </ModalScope.Provider>
   </main>;

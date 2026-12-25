@@ -1,4 +1,5 @@
 use super::*;
+use crate::ssh::{HostKeyDecision, HostKeyRequest};
 fn sample() -> Tunnel {
     Tunnel {
         id: "one".into(),
@@ -177,15 +178,9 @@ struct RejectPrompter {
     calls: Arc<AtomicU64>,
 }
 impl crate::ssh::Prompter for RejectPrompter {
-    fn confirm_host_key(
-        &self,
-        _: String,
-        _: u16,
-        _: String,
-        _: String,
-    ) -> crate::ssh::PromptFuture<bool> {
+    fn confirm_host_key(&self, _: HostKeyRequest) -> crate::ssh::PromptFuture<HostKeyDecision> {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        Box::pin(async { false })
+        Box::pin(async { HostKeyDecision::Reject })
     }
     fn ask_secret(
         &self,
@@ -208,9 +203,16 @@ async fn canceled_prompt_prevents_further_prompts() {
         rejected: rejected.clone(),
     };
     assert!(
-        !prompter
-            .confirm_host_key("host".into(), 22, "key".into(), "fingerprint".into())
+        prompter
+            .confirm_host_key(HostKeyRequest {
+                host: "host".into(),
+                port: 22,
+                key_type: "key".into(),
+                fingerprint: "fingerprint".into(),
+                stored: vec![]
+            })
             .await
+            == HostKeyDecision::Reject
     );
     assert!(rejected.load(Ordering::Relaxed));
     assert!(
