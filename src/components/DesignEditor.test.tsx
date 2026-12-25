@@ -1,7 +1,8 @@
 import { Children, isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ColorRow, DesignEditor, parseDesignColor } from "./DesignEditor";
-import { designWritesPending, getDesign } from "../lib/designs";
+import { builtInDesigns, designOrigin, designWritesPending, getDesign, normalizeDesign, type Design } from "../lib/designs";
+import capability from "../../src-tauri/capabilities/default.json";
 const host = vi.hoisted(() => ({ states: [] as unknown[], refs: [] as { current: unknown }[], refIndex: 0, stored: [] as { id: string; design: unknown }[], index: 0, invoke: vi.fn(), register: vi.fn() }));
 vi.mock("react", async original => ({ ...await original<typeof import("react")>(), useEffect: vi.fn(), useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(), useRef: (current: unknown) => { const index = host.refIndex++; return host.refs[index] ?? (host.refs[index] = { current }); }, useState: (initial: unknown) => { const index = host.index++; if (!(index in host.states)) host.states[index] = typeof initial === "function" ? initial() : initial; return [host.states[index], (value: unknown) => { host.states[index] = value; }]; } }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: host.invoke }));
@@ -94,4 +95,63 @@ it("disables discarding without changes and the default button on the default de
   expect(button(builtIn, "Standarddesign verwenden").props.disabled).toBe(true);
   expect(button(builtIn, "Änderungen verwerfen").props.disabled).toBe(true);
   vi.useRealTimers();
+});
+
+it("may show confirmation dialogs in the main window (#93)", () => {
+  // confirm() of plugin-dialog calls the "message" command; without the permission every confirmation is rejected.
+  expect(capability.permissions).toContain("dialog:allow-message");
+});
+it("finds the built-in design an own design started from (#93)", () => {
+  for (const design of Object.values(builtInDesigns)) {
+    const copy = normalizeDesign(design);
+    // A third of all colors changed must still lead back to the origin.
+    for (const group of ["ui", "terminal", "editor"] as const) Object.keys(copy[group]).forEach((key, index) => { if (index % 3 === 0) (copy[group] as unknown as Record<string, string>)[key] = "#010203"; });
+    expect(designOrigin({ ...copy, name: "Eigen" }).name).toBe(design.name);
+  }
+});
+async function changedDesign(): Promise<{ stored: Design; cleanup(): void }> {
+  const base = normalizeDesign(getDesign("Werklade Hell"));
+  const stored = { ...base, name: "Eigen", ui: { ...base.ui, "bg-app": "#123456" } };
+  const actual = await vi.importActual<typeof import("../lib/designs")>("../lib/designs");
+  actual.registerUserDesign("own", stored);
+  host.stored = [{ id: "own", design: stored }];
+  return { stored, cleanup: () => actual.unregisterUserDesign("own") };
+}
+it("resets an own design to its original after confirming, even when the changes are from an earlier session (#93)", async () => {
+  vi.useRealTimers();
+  const { cleanup } = await changedDesign();
+  const tree = DesignEditor({ name: "Eigen", onChange: vi.fn() });
+  expect(button(tree, "Änderungen verwerfen").props.disabled).toBe(true);
+  expect(button(tree, "Auf Original zurücksetzen").props.disabled).toBe(false);
+  dialog.confirm.mockResolvedValueOnce(false);
+  (button(tree, "Auf Original zurücksetzen").props.onClick as () => void)();
+  await vi.waitFor(() => expect(dialog.confirm).toHaveBeenCalledWith(expect.stringContaining("Werklade Hell"), expect.anything()));
+  expect(host.invoke).not.toHaveBeenCalled();
+  dialog.confirm.mockResolvedValueOnce(true);
+  (button(tree, "Auf Original zurücksetzen").props.onClick as () => void)();
+  await vi.waitFor(() => expect(host.invoke).toHaveBeenCalledWith("designs_save", { id: "own", design: { ...normalizeDesign(getDesign("Werklade Hell")), name: "Eigen" } }));
+  cleanup();
+});
+it("offers a reset only for colors that differ from the original (#93)", async () => {
+  const { cleanup } = await changedDesign();
+  const rows = elements(DesignEditor({ name: "Eigen", onChange: vi.fn() })).filter(node => node.type === ColorRow);
+  const differing = rows.filter(row => row.props.original !== row.props.value);
+  expect(differing.map(row => row.props.token)).toEqual(["bg-app"]);
+  const resets = (props: Record<string, unknown>) => { host.index = 0; host.states = []; return elements(ColorRow(props as unknown as Parameters<typeof ColorRow>[0])).filter(node => node.props.className === "design-color-reset"); };
+  expect(resets({ ...differing[0].props, original: differing[0].props.value })).toHaveLength(0);
+  const onChange = vi.fn();
+  (resets({ ...differing[0].props, onChange })[0].props.onClick as () => void)();
+  expect(onChange).toHaveBeenCalledWith(getDesign("Werklade Hell").ui["bg-app"]);
+  cleanup();
+  vi.useRealTimers();
+});
+it("deletes an own design after confirming (#93)", async () => {
+  vi.useRealTimers();
+  const { cleanup } = await changedDesign();
+  const changed = vi.fn();
+  dialog.confirm.mockResolvedValueOnce(true);
+  (button(DesignEditor({ name: "Eigen", onChange: changed }), "Löschen").props.onClick as () => void)();
+  await vi.waitFor(() => expect(changed).toHaveBeenCalledWith("Werklade Dunkel"));
+  expect(host.invoke).toHaveBeenCalledWith("designs_delete", { id: "own" });
+  cleanup();
 });

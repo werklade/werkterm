@@ -26,6 +26,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Designs: deleting an own design and "Standarddesign verwenden" (Use default design) work again, as do deleting an icon set and removing an imported font. The main window lacked the permission for the confirmation dialog, so all four were rejected (issue #93).
+
+- Designs: "Auf Original zurücksetzen" (Reset to original) gives an own design all colors of the built-in design it started from, and a button next to each changed color resets just that one. "Änderungen verwerfen" (Discard changes) only knew the state from when the page was opened (issue #93).
+
 - View: compact mode hides the menu bar and toolbar and left no visible way back. The status bar now shows "Kompaktmodus beenden" (Leave compact mode) while it is on (issue #107).
 
 - SSH: Host key warnings now report the correct `known_hosts` line number even after comments and blank lines (issue #110).

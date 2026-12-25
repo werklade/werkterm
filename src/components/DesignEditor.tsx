@@ -3,8 +3,9 @@ import { errorText } from "../lib/backendError";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save, confirm } from "@tauri-apps/plugin-dialog";
 import { currentLocale, t, useT, type TextKey } from "../i18n";
-import { applyDesign, beginDesignWrite, builtInDesigns, contrastRatio, designLabel, designsChangedEvent, editorTokens, getDesign, getUserDesigns, normalizeDesign, registerUserDesign, unregisterUserDesign, uiTokens, type Design, type StoredDesign } from "../lib/designs";
+import { applyDesign, beginDesignWrite, builtInDesigns, contrastRatio, designLabel, designOrigin, designsChangedEvent, editorTokens, getDesign, getUserDesigns, normalizeDesign, registerUserDesign, unregisterUserDesign, uiTokens, type Design, type StoredDesign } from "../lib/designs";
 import { ansiKeys } from "../lib/terminalThemes";
+import { Icon } from "./Icon";
 import "./DesignEditor.css";
 
 export function parseDesignColor(text: string): string | undefined {
@@ -20,13 +21,14 @@ export function roleLabel(token: string): string {
   const text = t(key);
   return text === key ? token : text;
 }
-export function ColorRow({ token, value, onChange }: { token: string; value: string; onChange(value: string): void }) {
+/** `original` is the color of the design this one started from; a differing row offers to take it back. */
+export function ColorRow({ token, value, original, onChange }: { token: string; value: string; original?: string; onChange(value: string): void }) {
   useT();
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
   const valid = parseDesignColor(text);
   const label = roleLabel(token);
-  return <div className="design-color-row"><label>{label}<input aria-label={t("design.colorPicker", { name: label })} type="color" value={value.slice(0, 7)} onChange={e => onChange(e.target.value + (value.length === 9 ? value.slice(7) : ""))} /></label><input aria-label={t("design.colorHex", { name: label })} value={text} aria-invalid={!valid} onChange={e => { setText(e.target.value); const color = parseDesignColor(e.target.value); if (color) onChange(color); }} />{!valid && <span role="alert">{t("design.invalidHex")}</span>}</div>;
+  return <div className="design-color-row"><label>{label}<input aria-label={t("design.colorPicker", { name: label })} type="color" value={value.slice(0, 7)} onChange={e => onChange(e.target.value + (value.length === 9 ? value.slice(7) : ""))} /></label><input aria-label={t("design.colorHex", { name: label })} value={text} aria-invalid={!valid} onChange={e => { setText(e.target.value); const color = parseDesignColor(e.target.value); if (color) onChange(color); }} />{original && original.toLowerCase() !== value.toLowerCase() && <button type="button" className="design-color-reset" title={t("design.resetColor", { name: label })} aria-label={t("design.resetColor", { name: label })} onClick={() => { setText(original); onChange(original); }}><Icon name="undo"/></button>}{!valid && <span role="alert">{t("design.invalidHex")}</span>}</div>;
 }
 /** True when both designs use the same colors in every group (key order does not matter). */
 export function sameColors(a: Design, b: Design): boolean {
@@ -103,6 +105,12 @@ export function DesignEditor({ name, onChange }: { name: string; onChange(name: 
   /** Discarding only makes sense for an own design that differs from its state when the dialog opened (or from its built-in origin). */
   const original = originals.current.get(design.name);
   const discardable = !!user && !!original && !sameColors(original, design);
+  /** Colors of the built-in design this own design started from, under its own name. */
+  const origin = user ? designOrigin(design) : null;
+  const restore = async (id: string, next: Design) => { await invoke("designs_save", { id, design: next }); registerUserDesign(id, next); current.current = next; setDesign(next); applyDesign(next); };
+  const resetToOrigin = () => void run(async () => {
+    if (user && origin && await confirm(t("design.resetOriginal.confirm", { name: design.name, original: designLabel(origin.name) }), { title: t("design.resetOriginal.title"), kind: "warning" })) await restore(user.id, { ...origin, name: design.name });
+  });
   const useDefault = () => void run(async () => {
     if (await confirm(t("design.useDefault.confirm", { default: designLabel(DEFAULT_DESIGN), name: designLabel(design.name) }), { title: t("design.useDefault.title"), kind: "warning" })) select(DEFAULT_DESIGN);
   });
@@ -119,7 +127,7 @@ export function DesignEditor({ name, onChange }: { name: string; onChange(name: 
     {error && <p role="alert">{error}</p>}
     <div className="design-preview" aria-label={t("design.preview")}><div className="design-preview-menu">{t("design.preview.menu")}</div><div className="design-preview-tab">{t("design.preview.tab")}</div><div className="design-preview-selected">{t("design.preview.selected")}</div><pre>user@werkterm:~$ ls{"\n"}<span>{t("design.preview.files")}</span>{"\n"}{t("design.preview.ready")}</pre></div>
     <div className="design-contrast">{pairs.map(([label, fg, bg]) => { const ratio = contrastRatio(fg, bg); return ratio < 4.5 ? <p key={label} role="status">{t("design.contrast.warning", { label: t(label), ratio: ratio.toLocaleString(currentLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) })}</p> : null; })}</div>
-    <fieldset className="design-colors" disabled={busy}>{groups.map(section => <details key={section.id}><summary>{t(section.title)}</summary>{section.keys.map(token => <ColorRow key={token} token={token} value={(design[section.group] as Record<string, string>)[token]} onChange={color => edit(section.group, token, color)} />)}</details>)}</fieldset>
-    <div className="design-actions"><button disabled={busy || !discardable} onClick={() => void run(async () => { if (original && user) { await invoke("designs_save", { id: user.id, design: original }); registerUserDesign(user.id, original); current.current = original; setDesign(original); applyDesign(original); } })}>{t("design.reset")}</button><button disabled={busy || design.name === DEFAULT_DESIGN} onClick={useDefault}>{t("design.useDefault")}</button></div>
+    <fieldset className="design-colors" disabled={busy}>{groups.map(section => <details key={section.id}><summary>{t(section.title)}</summary>{section.keys.map(token => <ColorRow key={token} token={token} value={(design[section.group] as Record<string, string>)[token]} original={(origin?.[section.group] as Record<string, string> | undefined)?.[token]} onChange={color => edit(section.group, token, color)} />)}</details>)}</fieldset>
+    <div className="design-actions"><button disabled={busy || !discardable} onClick={() => void run(async () => { if (original && user) await restore(user.id, original); })}>{t("design.reset")}</button><button disabled={busy || !origin || sameColors(origin, design)} onClick={resetToOrigin}>{t("design.resetOriginal")}</button><button disabled={busy || design.name === DEFAULT_DESIGN} onClick={useDefault}>{t("design.useDefault")}</button></div>
   </div>;
 }

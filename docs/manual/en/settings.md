@@ -65,7 +65,9 @@ More actions: **Duplicate**, **Rename**, **Delete** (with confirmation), **Expor
 
 Back to the starting point:
 
-- **Discard changes** restores the colors an own design had when the settings were opened. For a copy that was just created, these are the colors of the included design.
+- **Discard changes** restores the colors an own design had when the **Design** tab was opened. For a copy that was just created, these are the colors of the included design.
+- **Reset to original** gives an own design, after a confirmation, all colors of the included design it started from; name and design are kept. The original is the included design that shares the most colors; the confirmation names it.
+- The arrow next to a changed color resets only that color to the original.
 - **Use default design** switches to **Werklade Dark** after a confirmation. The own design is kept and can be selected again or removed with **Delete**. If the terminal color scheme is set to **From design**, the terminal shows the default colors again too.
 
 ### Use icon sets
