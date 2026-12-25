@@ -26,6 +26,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- View: compact mode hides the menu bar and toolbar and left no visible way back. The status bar now shows "Kompaktmodus beenden" (Leave compact mode) while it is on (issue #107).
+
 - SSH: Host key warnings now report the correct `known_hosts` line number even after comments and blank lines (issue #110).
 
 - Tux walker: all scenes reach the right edge of the terminal instead of stopping about one scrollbar width before it (issue #105).

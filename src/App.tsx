@@ -49,6 +49,7 @@ import { ImportDialog } from "./components/ImportDialog";
 import { normalizeSettings } from "./lib/settings";
 import { MenuBar } from "./components/MenuBar";
 import { Toolbar } from "./components/Toolbar";
+import { LeaveCompactButton } from "./components/LeaveCompactButton";
 import { Sidebar, type BrowserTab } from "./components/Sidebar";
 import { TabBar } from "./components/TabBar";
 import { HostKeyDialog } from "./components/HostKeyDialog";
@@ -1465,7 +1466,7 @@ export default function App() {
     <footer className="statusbar" role="status" aria-live="polite">
       {transfer && <><button type="button" onClick={() => transferQueue.cancelCurrent()}>{t("common.cancel")}</button><progress aria-label={transfer.text} max={1} {...(transfer.progress === null ? {} : { value: transfer.progress })} /></>}
       {transfer && <span className="statusbar-text" title={statusText}>{statusText}</span>}
-      {macros.playing && <button onClick={macros.cancel}>{t("app.footer.cancelMacro")}</button>}{activeTunnels > 0 && <button onClick={() => openTool("tunnels")}>{t("app.footer.tunnels", { count: activeTunnels })}</button>}{updateVersion && <button type="button" className="update-available" onClick={() => setUpdateOpen(true)}>{t("app.footer.updateAvailable", { version: updateVersion })}</button>}{multiExec && <span>{tp("app.multiExec.status", terminals.length, { active: terminals.filter(tab => !tab.exited && !unchecked.has(tab.id)).length })} · </span>}{activeTab && activeTab.kind !== "tool" && connectionStatus(activeTab.kind, activeTab.serial) && <span>{connectionStatus(activeTab.kind, activeTab.serial)} · </span>}{!transfer && <span title={statusText}>{statusText}</span>}{undoEntry && !transfer && (activeEditor ? activeEditor.status : status) === undoEntry.message && <button type="button" onClick={undoSlot.take}>{t("app.footer.undo")}</button>}</footer>
+      {macros.playing && <button onClick={macros.cancel}>{t("app.footer.cancelMacro")}</button>}{activeTunnels > 0 && <button onClick={() => openTool("tunnels")}>{t("app.footer.tunnels", { count: activeTunnels })}</button>}{updateVersion && <button type="button" className="update-available" onClick={() => setUpdateOpen(true)}>{t("app.footer.updateAvailable", { version: updateVersion })}</button>}{multiExec && <span>{tp("app.multiExec.status", terminals.length, { active: terminals.filter(tab => !tab.exited && !unchecked.has(tab.id)).length })} · </span>}{activeTab && activeTab.kind !== "tool" && connectionStatus(activeTab.kind, activeTab.serial) && <span>{connectionStatus(activeTab.kind, activeTab.serial)} · </span>}{!transfer && <span title={statusText}>{statusText}</span>}{undoEntry && !transfer && (activeEditor ? activeEditor.status : status) === undoEntry.message && <button type="button" onClick={undoSlot.take}>{t("app.footer.undo")}</button>}<LeaveCompactButton compact={settings.compact} onAction={action} /></footer>
     {macros.dialogs}
     {pasteRequest && <PasteDialog text={pasteRequest.data} count={pasteRequest.targets.length} multiExec={pasteRequest.multiExec} hasProfile={!pasteRequest.multiExec && !!browserTabs.find(t => t.id === pasteRequest.source)?.savedSessionId} onAnswer={(text, remember) => {
       if (text !== null && remember && (remember.scope === "global" || !pasteRequest.multiExec)) {

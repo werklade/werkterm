@@ -258,6 +258,8 @@
   "app.multiExec.status.other": "MultiExec: {active} of {count} terminals",
   "app.footer.cancelMacro": "Cancel macro",
   "app.footer.undo": "Undo",
+  "app.footer.leaveCompact": "Leave compact mode",
+  "app.footer.leaveCompactHint": "Show the menu bar and toolbar again as configured. F10 only brings up the menu briefly.",
   "app.footer.tunnels": "Tunnels: {count} active",
   "app.footer.updateAvailable": "Version {version} available",
   "app.import.result.one": "{count} session imported, {skipped} skipped",

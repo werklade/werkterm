@@ -22,7 +22,7 @@ All keyboard shortcuts of Werkterm 1.8. The in-app display is under **Help > Key
 
 | Shortcut | Effect |
 | --- | --- |
-| F10 | Focus the first menu, also from the terminal and editor |
+| F10 | Focus the first menu, also from the terminal and editor; a hidden menu bar appears temporarily |
 | Alt + first letter | Open a menu, except in the terminal and the editor |
 | Arrow keys | Navigate in the menu |
 | Enter, Space | Run the entry |

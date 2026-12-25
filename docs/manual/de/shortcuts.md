@@ -22,7 +22,7 @@ Alle Tastenkürzel von Werkterm 1.8. Die Anzeige in der Anwendung steht unter **
 
 | Kürzel | Wirkung |
 | --- | --- |
-| F10 | Erstes Menü fokussieren, auch aus Terminal und Editor |
+| F10 | Erstes Menü fokussieren, auch aus Terminal und Editor; eine ausgeblendete Menüleiste erscheint vorübergehend |
 | Alt + Anfangsbuchstabe | Menü öffnen, außer im Terminal und im Editor |
 | Pfeiltasten | Im Menü navigieren |
 | Enter, Leertaste | Eintrag ausführen |

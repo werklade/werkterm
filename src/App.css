@@ -214,6 +214,7 @@ input::placeholder { color: var(--fg-muted); }
 .toolbar-small .toolbar-button .icon { width: 20px; height: 20px; }
 .compact .terminal-panel { padding: 1px; }
 .compact .statusbar { padding: 1px 4px; }
+.statusbar > .leave-compact { margin-left: auto; }
 .app-menu { max-height: min(72vh, 680px); overflow-y: auto; }
 .menu-heading { padding: 7px 12px 3px; color: var(--fg-secondary); font-size: 11px; font-weight: bold; }
 .app-menu button > span { display: flex; align-items: center; gap: 6px; }
