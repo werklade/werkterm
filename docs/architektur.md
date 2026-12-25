@@ -41,7 +41,7 @@ Alle folgenden Pfade liegen unter `src-tauri/src/`:
 ## SSH-Verbindungsaufbau
 
 1. Ziel und gegebenenfalls Jump-host-Kette auflösen. Jeder Hop erhält eigene Hostkey-Prüfung und Anmeldung; Zyklenschutz verhindert ungültige Ketten.
-2. Hostkey gegen `known_hosts` prüfen. Unbekannt: Dialog mit SHA256-Fingerprint. Geändert: Abbruch. Ein ausschließlich unter einem anderen Schlüsseltyp vorhandener Host gilt ebenfalls als geändert.
+2. Hostschlüssel gegen `known_hosts` prüfen. Bei unbekannten Schlüsseln den SHA256-Fingerabdruck bestätigen lassen. Bei einer Änderung zeigt eine Warnung die bisherigen und den neuen Fingerabdruck. Der Nutzer kann abbrechen, die bisherigen Schlüssel ersetzen oder den neuen zusätzlich aufnehmen. Ein Host mit ausschließlich anderem Schlüsseltyp gilt ebenfalls als geändert. Widerrufene Schlüssel führen immer zum Verbindungsabbruch.
 3. Anmeldung: Agent wird vor der gewählten Methode versucht; anschließend Schlüssel beziehungsweise Passwort entsprechend den Einstellungen. Schlüssel können eine Passphrase benötigen; `.ppk` wird unterstützt.
 4. Session-Kanal öffnen, Reader/Writer trennen und den unabhängigen Terminal-Pump sofort starten, noch vor den PTY-/Shell-Anfragen. Der Pump verarbeitet Daten und leitet Kanalantworten an den Aufbau weiter.
 5. PTY anfordern, Shell starten und erst danach das SFTP-Subsystem auf einem zweiten Session-Kanal derselben Verbindung öffnen. Die Shell erhält so den ersten Session-Kanal, damit PAM-MOTD und aktuelle Login-Meldungen erscheinen können.

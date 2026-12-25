@@ -223,7 +223,9 @@ Saved authentication passwords are stored only in the system keyring, never in c
 
 There is no telemetry or automatic service discovery. Connections serve user-configured SSH targets/jump hosts, Telnet targets, tunnel listeners/forwarded destinations, Nginx Proxy Manager instances added in the certificate tool and TLS servers checked there; autostart tunnels can connect at startup. Telnet is unencrypted.
 
-Host keys are checked against `known_hosts`: unknown keys require confirmation with a SHA256 fingerprint; changed keys abort the connection. Session logs/exports contain displayed terminal text; macros store recorded text in plaintext. Do not record or echo secrets into these features. Macro playback intentionally bypasses paste confirmation.
+Werkterm checks host keys against `known_hosts` and asks you to confirm the SHA256 fingerprint of an unknown key. If a key changes, a warning shows the stored and new fingerprints. You can cancel, replace the stored keys or add the new key alongside them. A revoked key always aborts the connection.
+
+Session logs/exports contain displayed terminal text; macros store recorded text in plaintext. Do not record or echo secrets into these features. Macro playback intentionally bypasses paste confirmation.
 
 ## Technical overview
 
@@ -236,7 +238,7 @@ The Rust backend uses Tauri 2, `russh`, `russh-sftp`, `portable-pty`, `keyring` 
 - Automatic remote OSC 7 setup supports Bash only; other shells need their own integration. The injected command's echo is cleared after execution.
 - Remote editor conflict checks use file size and second-resolution modification time: same-size changes within one second can go undetected. Local files also have identity and finer timestamp checks.
 - The editor supports UTF-8 text only, up to 10 MiB. Mixed line endings require explicit normalization before saving.
-- A host with only another key type in `known_hosts` is rejected as changed. Review the entry before replacing it.
+- A host with only a different key type in `known_hosts` also triggers the changed-key warning. Verify the new fingerprint independently before replacing or adding a key.
 - Data folder: if two devices edit the same session at the same time, the last saved version wins or the sync client creates a conflict copy. Designs are not reloaded on external changes.
 - Exec listing requires GNU-compatible tools and does not provide SFTP writes/transfers.
 - Secret Service or session D-Bus may be unavailable, especially under WSL; saved-password operations then report an error.

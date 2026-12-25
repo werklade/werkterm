@@ -102,7 +102,7 @@ Notes:
 ## Security
 
 - Passwords are stored only in the system keyring (Windows Credential Manager or Secret Service), never in `sessions.json`.
-- Werkterm checks the host key against `known_hosts`. An unknown key appears with its fingerprint for confirmation (**Trust and connect**). A changed key aborts the connection. Check the entry in `known_hosts` before replacing it.
+- Werkterm checks the host key against `known_hosts`. An unknown key appears with its fingerprint for confirmation (**Trust and connect**). If the key changes, verify the new fingerprint through an independent channel. **Replace old key** removes all previous keys for this address and port after saving `known_hosts.old` next to `known_hosts`. If `known_hosts` is a symbolic link, Werkterm saves the backup next to the target, appending `.old` to the target filename. **Add another key** keeps the previous keys. Revoked keys are refused.
 - Without an available keyring, Werkterm asks for the password when connecting.
 
 ## Troubleshooting
@@ -111,6 +111,6 @@ Notes:
 | --- | --- |
 | No keyring available | Secret Service or D-Bus is missing, often on WSL. Choose the authentication **Ask when connecting**. |
 | The keyring is locked | Unlock the keyring or choose **Ask when connecting**. |
-| Host key has changed | The connection was aborted. Find the cause, then remove the entry from `known_hosts`. |
+| Host key has changed | Cancel if unsure. After a reinstall, replace the old key once verified. For different servers at the same address, add the verified new key instead. |
 
 Next: [Terminal](terminal.md)

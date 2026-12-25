@@ -25,6 +25,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+hmac = "0.13.0"
+data-encoding = "2.11.1"
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 # Shell ids, PowerShell arguments and the trust rules shared with the administrator helper;

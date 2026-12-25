@@ -61,7 +61,7 @@ import { jumpHostHint, listSessionFolders, listSessions, sessionTarget, setSessi
 import { createUndoSlot, type UndoEntry } from "./lib/undoOffer";
 import { availableShells, availableShellProfiles, elevationHint, type ShellKind, type ShellProfile } from "./lib/pty";
 import { profileFromAction, profileKind, profileTitle, wslDistroFromProfile } from "./lib/shellProfiles";
-import { answerHostKey, answerSecret, ownedPrompts, type SshPrompt } from "./lib/ssh";
+import { answerHostKey, answerSecret, ownedPrompts, type HostKeyDecision, type SshPrompt } from "./lib/ssh";
 import { loadSettings, saveSettings, type Settings } from "./lib/settings";
 import { loadImportedFonts } from "./lib/fonts";
 import { revertedUiScale, uiScaler } from "./lib/uiScale";
@@ -128,7 +128,7 @@ const folderDiffTitle = (sources: [DiffSource, DiffSource]) => {
 interface QueuedPrompt { tabId: number; prompt: SshPrompt }
 function localTitle() { return /Windows/i.test(navigator.userAgent) ? "PowerShell" : "Shell"; }
 function declinePrompt(prompt: SshPrompt) {
-  return prompt.type === "hostKey" ? answerHostKey(prompt.requestId, false) : answerSecret(prompt.requestId, null);
+  return prompt.type === "hostKey" ? answerHostKey(prompt.requestId, "reject") : answerSecret(prompt.requestId, null);
 }
 
 type DataPhase = "checking" | "setup" | "unreachable" | "error" | "ready";
@@ -1121,13 +1121,13 @@ export default function App() {
     promptQueue.current = [...promptQueue.current, { tabId, prompt }];
     setPrompts([...promptQueue.current]);
   }, []);
-  const answer = (item: QueuedPrompt, value: boolean | string | null) => {
+  const answer = (item: QueuedPrompt, value: { decision: HostKeyDecision } | string | null) => {
     if (promptQueue.current[0] !== item) return;
     if (item.tabId === -1) answeredTunnelPrompts.current.add(item.prompt.requestId);
     promptQueue.current = promptQueue.current.slice(1);
     setPrompts([...promptQueue.current]);
     const pending = item.prompt.type === "hostKey"
-      ? answerHostKey(item.prompt.requestId, value === true)
+      ? answerHostKey(item.prompt.requestId, typeof value === "object" && value ? value.decision : "reject")
       : answerSecret(item.prompt.requestId, typeof value === "string" ? value : null);
     void pending.catch(() => setStatus(t("app.status.promptAnswerFailed")));
   };
@@ -1515,7 +1515,7 @@ export default function App() {
     {userSession && <SessionUserDialog name={userSession.name} onAnswer={user => { const session = userSession; setUserSession(null); if (user !== null) connectSaved(session, user); }} />}
     {quickUserTarget && <SessionUserDialog name={quickUserTarget} onAnswer={user => { const target = quickUserTarget; setQuickUserTarget(null); if (user !== null) connect(withQuickConnectUser(target, user)); }} />}
     {conflict && <FileActionDialog key={conflictSequence} prompt={conflict} />}
-    {currentPrompt?.prompt.type === "hostKey" && <HostKeyDialog key={currentPrompt.prompt.requestId} prompt={currentPrompt.prompt} onAnswer={value => answer(currentPrompt, value)} />}
+    {currentPrompt?.prompt.type === "hostKey" && <HostKeyDialog key={currentPrompt.prompt.requestId} prompt={currentPrompt.prompt} onAnswer={decision => answer(currentPrompt, { decision })} />}
     {currentPrompt?.prompt.type === "secret" && <SecretDialog key={currentPrompt.prompt.requestId} prompt={currentPrompt.prompt} onAnswer={value => answer(currentPrompt, value)} />}
   </div>;
 }

@@ -1,7 +1,9 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 
+export type HostKeyDecision = "reject" | "accept" | "replace" | "add";
+
 export type SshPrompt =
-  | { type: "hostKey"; requestId: number; host: string; port: number; keyType: string; fingerprint: string }
+  | { type: "hostKey"; requestId: number; host: string; port: number; keyType: string; fingerprint: string; stored: { line: number; keyType: string; fingerprint: string }[] }
   | { type: "secret"; requestId: number; kind: "username" | "password" | "passphrase"; label: string };
 
 export interface ConnectOptions {
@@ -25,7 +27,7 @@ export const resizeSsh = (id: number, cols: number, rows: number) => invoke<void
 export const loginShellIsBash = (id: number) => invoke<boolean>("ssh_login_shell_is_bash", { id });
 export const closeSsh = (id: number) => invoke<void>("ssh_close", { id });
 export const ownedPrompts = () => invoke<{ ids: number[]; tunnelPrompts: SshPrompt[] }>("ssh_owned_prompts");
-export const answerHostKey = (requestId: number, accept: boolean) => invoke<void>("ssh_answer_host_key", { requestId, accept });
+export const answerHostKey = (requestId: number, decision: HostKeyDecision) => invoke<void>("ssh_answer_host_key", { requestId, decision });
 export const answerSecret = (requestId: number, secret: string | null) => invoke<void>("ssh_answer_secret", { requestId, secret });
 
 export const cancelSshConnect = (connectToken: number) => invoke<void>("ssh_cancel_connect", { connectToken });

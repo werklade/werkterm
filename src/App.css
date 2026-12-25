@@ -116,6 +116,7 @@ input::placeholder { color: var(--fg-muted); }
 .diff-source-row { display: flex; gap: 6px; align-items: center; }
 .diff-source-row input { flex: 1; min-width: 0; }
 .diff-swap { display: flex; justify-content: center; margin: 10px 0 6px; }
+.hostkey-warning { padding: 8px 10px; border-left: 3px solid var(--danger); background: var(--error-bg); }
 .hostkey-fingerprint { display: block; font-family: var(--font-mono); user-select: text; overflow-wrap: anywhere; padding: 10px; background: var(--bg-input); }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .dialog-actions button { border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 8px 12px; background: var(--bg-toolbar); }

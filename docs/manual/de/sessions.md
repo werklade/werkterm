@@ -102,7 +102,7 @@ Hinweise:
 ## Sicherheit
 
 - Passwörter liegen nur im Schlüsselbund des Systems (Windows-Anmeldeinformationsverwaltung bzw. Secret Service), nie in `sessions.json`.
-- Werkterm prüft den Host-Schlüssel gegen `known_hosts`. Ein unbekannter Schlüssel erscheint mit Fingerabdruck zur Bestätigung (**Vertrauen und verbinden**). Ein geänderter Schlüssel bricht die Verbindung ab. Den Eintrag in `known_hosts` vor einem Ersetzen prüfen.
+- Werkterm prüft den Host-Schlüssel gegen `known_hosts`. Ein unbekannter Schlüssel erscheint mit Fingerabdruck zur Bestätigung (**Vertrauen und verbinden**). Bei einer Änderung den neuen Fingerabdruck über einen unabhängigen Kanal prüfen. **Alten Schlüssel ersetzen** entfernt alle bisherigen Schlüssel für diese Adresse und diesen Port und legt vorher die Sicherung `known_hosts.old` neben `known_hosts` an. Ist `known_hosts` ein symbolischer Link, liegt die Sicherung neben der Zieldatei und trägt deren Namen mit der Endung `.old`. **Zusätzlich aufnehmen** behält die bisherigen Schlüssel. Widerrufene Schlüssel werden abgelehnt.
 - Ohne verfügbaren Schlüsselbund fragt Werkterm das Passwort beim Verbinden ab.
 
 ## Fehlerbehebung
@@ -111,6 +111,6 @@ Hinweise:
 | --- | --- |
 | Kein Schlüsselbund verfügbar | Secret Service oder D-Bus fehlt, häufig unter WSL. Anmeldung **Beim Verbinden fragen** wählen. |
 | Schlüsselbund ist gesperrt | Schlüsselbund entsperren oder **Beim Verbinden fragen** wählen. |
-| Hostschlüssel hat sich geändert | Verbindung wurde abgebrochen. Ursache klären, dann den Eintrag in `known_hosts` entfernen. |
+| Hostschlüssel hat sich geändert | Im Zweifel abbrechen. Nach einer Neuinstallation den bestätigten Schlüssel ersetzen. Bei verschiedenen Servern unter derselben Adresse den bestätigten neuen Schlüssel zusätzlich aufnehmen. |
 
 Weiter: [Terminal](terminal.md)

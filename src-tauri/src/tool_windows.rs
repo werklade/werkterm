@@ -766,6 +766,11 @@ pub fn save_all_bounds(app: &AppHandle) {
 }
 
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
+    if matches!(event, WindowEvent::Destroyed) {
+        window
+            .state::<Arc<crate::commands::PendingPrompts>>()
+            .cancel_owner(window.label());
+    }
     let main = window.label() == "main";
     if !main
         && !window

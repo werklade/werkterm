@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- SSH: Review changed host keys and choose whether to replace the stored keys or trust an additional key for the same address and port (issue #110).
+
 - Window: Werkterm remembers the position, size and maximized state of the main window and restores them on the next start; a position that is no longer on a connected monitor falls back to the primary monitor (issue #106).
 - Tux walker: Settings > Terminal > Tux walker gets "Tempo" (Speed: slow, normal, fast, very fast) for all scenes, and "Fallgeschwindigkeit" (Fall speed) and "Grablust" (Digging, off to high) for the classic walker and Retro Lemminge; a note names the Tux limits of the retro scenes. The defaults keep the previous behaviour (issue #98).
 - Terminal: the line timestamps can use another format. Settings > Terminal > "Zeitformat" (Time format) offers presets (`13:05:09`, `13:05`, `1:05:09 PM`, `13.12. 13:05:09`, `13.12.2026 13:05`, `Mo 13:05:09`) and a custom pattern with a live preview (year, month and weekday names in the app language, 12 h with AM/PM, text in quotes stays as it is); the timestamp column is as wide as the longest possible text (issue #96).
@@ -23,6 +25,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Tux walker: the retro designs only repaint what moves. The text cover (soil, bricks, girders) lives on its own layer that is redrawn only when it changes; in a 120×40 test scene about 6 % of the area is repainted per frame instead of all of it. This lowers the load on the desktop compositor. Frames now follow a fixed rate; before, 60 Hz displays got only about 20 frames per second (issue #90).
 
 ### Fixed
+
+- SSH: Host key warnings now report the correct `known_hosts` line number even after comments and blank lines (issue #110).
 
 - Tux walker: all scenes reach the right edge of the terminal instead of stopping about one scrollbar width before it (issue #105).
 - Terminal and editor: Nerd Font symbols (for example from `lsd`, `eza --icons` or Starship) no longer show as boxes. Werkterm ships Symbols Nerd Font Mono 3.5.1 unmodified as a fallback that only fills in characters the selected font lacks; the package grows by about 2.6 MB. Packages now also contain `THIRD-PARTY-NOTICES.md` with the license texts of the bundled icons and fonts (issue #92).

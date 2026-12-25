@@ -3,6 +3,7 @@ use crate::shells::{ShellProfile, detect_profiles, resolve_installed_profile};
 use crate::ssh::{
     DirListing, PromptFuture, Prompter, SecretKind, SshConnection, SshManager, SshTarget, ssh_dir,
 };
+use crate::ssh::{HostKeyDecision, HostKeyRequest};
 use crate::ui_error::ui_err;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -26,6 +27,7 @@ pub enum SshPrompt {
         port: u16,
         key_type: String,
         fingerprint: String,
+        stored: Vec<crate::ssh::StoredKey>,
     },
     Secret {
         request_id: u32,
@@ -35,7 +37,7 @@ pub enum SshPrompt {
 }
 
 enum PendingAnswer {
-    HostKey(oneshot::Sender<bool>),
+    HostKey(oneshot::Sender<HostKeyDecision>),
     Secret(oneshot::Sender<Option<String>>),
 }
 
@@ -61,16 +63,24 @@ impl Default for PendingPrompts {
 }
 
 impl PendingPrompts {
+    pub(crate) fn cancel_owner(&self, owner: &str) {
+        self.cancel_matching(|entry| entry.owner == owner);
+    }
+
     fn cancel(&self, token: u32) {
+        self.cancel_matching(|entry| entry.token == token);
+    }
+
+    fn cancel_matching(&self, matches: impl Fn(&PromptEntry) -> bool) {
         if let Ok(mut answers) = self.answers.lock() {
             let ids: Vec<_> = answers
                 .iter()
-                .filter_map(|(id, entry)| (entry.token == token).then_some(*id))
+                .filter_map(|(id, entry)| matches(entry).then_some(*id))
                 .collect();
             for id in ids {
                 match answers.remove(&id).map(|entry| entry.answer) {
                     Some(PendingAnswer::HostKey(sender)) => {
-                        let _ = sender.send(false);
+                        let _ = sender.send(HostKeyDecision::Reject);
                     }
                     Some(PendingAnswer::Secret(sender)) => {
                         let _ = sender.send(None);
@@ -198,13 +208,7 @@ pub(crate) struct TauriPrompter {
 }
 
 impl Prompter for TauriPrompter {
-    fn confirm_host_key(
-        &self,
-        host: String,
-        port: u16,
-        key_type: String,
-        fingerprint: String,
-    ) -> PromptFuture<bool> {
+    fn confirm_host_key(&self, request_data: HostKeyRequest) -> PromptFuture<HostKeyDecision> {
         let token = self.connect_token;
         let owner = self.owner;
         let pending = Arc::clone(&self.pending);
@@ -214,23 +218,31 @@ impl Prompter for TauriPrompter {
             let (sender, receiver) = oneshot::channel();
             let Some(mut request) = pending.register(token, owner, PendingAnswer::HostKey(sender))
             else {
-                return false;
+                return HostKeyDecision::Reject;
             };
             request.closed = closed;
+            let HostKeyRequest {
+                host,
+                port,
+                key_type,
+                fingerprint,
+                stored,
+            } = request_data;
             if !send(SshPrompt::HostKey {
                 request_id: request.id,
                 host,
                 port,
                 key_type,
                 fingerprint,
+                stored,
             }) {
-                return false;
+                return HostKeyDecision::Reject;
             }
             let accepted = tokio::time::timeout(Duration::from_secs(120), receiver)
                 .await
                 .ok()
                 .and_then(Result::ok)
-                .unwrap_or(false);
+                .unwrap_or(HostKeyDecision::Reject);
             drop(request);
             accepted
         })
@@ -594,13 +606,13 @@ pub async fn ssh_answer_host_key(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<PendingPrompts>>,
     request_id: u32,
-    accept: bool,
+    decision: HostKeyDecision,
 ) -> Result<(), String> {
     let answer = state.take_answer(request_id, window.label(), |answer| {
         matches!(answer, PendingAnswer::HostKey(_))
     })?;
     if let PendingAnswer::HostKey(sender) = answer {
-        let _ = sender.send(accept);
+        let _ = sender.send(decision);
     }
     Ok(())
 }
@@ -721,6 +733,7 @@ mod tests {
             host: "host".into(),
             port: 22,
             key_type: "ssh-ed25519".into(),
+            stored: vec![],
             fingerprint: "SHA256:test".into(),
         })
         .unwrap();
@@ -752,6 +765,7 @@ mod tests {
             host: "example.test".into(),
             port: 22,
             key_type: "ssh-ed25519".into(),
+            stored: vec![],
             fingerprint: "test".into(),
         }));
         assert!(!pending.retain_tunnel_prompt(SshPrompt::Secret {
@@ -783,8 +797,11 @@ mod tests {
         else {
             panic!("expected host key")
         };
-        sender.send(true).unwrap();
-        assert!(host_answer.blocking_recv().unwrap());
+        sender.send(HostKeyDecision::Accept).unwrap();
+        assert_eq!(
+            host_answer.blocking_recv().unwrap(),
+            HostKeyDecision::Accept
+        );
         let PendingAnswer::Secret(sender) = pending
             .take_answer(secret.id, "tool-certificates", secret_kind)
             .unwrap()
@@ -796,6 +813,16 @@ mod tests {
             secret_answer.blocking_recv().unwrap().as_deref(),
             Some("test")
         );
+    }
+    #[test]
+    fn closing_window_rejects_pending_host_key() {
+        let pending = Arc::new(PendingPrompts::default());
+        let (sender, receiver) = oneshot::channel();
+        let _request = pending
+            .register(1, "main", PendingAnswer::HostKey(sender))
+            .unwrap();
+        pending.cancel_owner("main");
+        assert_eq!(receiver.blocking_recv().unwrap(), HostKeyDecision::Reject);
     }
     #[test]
     fn canceled_prompt_removes_pending_answer() {
@@ -825,7 +852,10 @@ mod tests {
             .register(8, "main", PendingAnswer::HostKey(other))
             .unwrap();
         pending.cancel(7);
-        assert!(!host_answer.blocking_recv().unwrap());
+        assert_eq!(
+            host_answer.blocking_recv().unwrap(),
+            HostKeyDecision::Reject
+        );
         assert_eq!(secret_answer.blocking_recv().unwrap(), None);
         assert!(matches!(
             other_answer.try_recv(),
