@@ -696,175 +696,6 @@ pub async fn local_list_dir(
         .map_err(|_| String::from(ui_err("LOCAL_FS_READ_DIR")))?
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn trims_user_and_rejects_empty_values() {
-        assert_eq!(trimmed_identity_part("  marc \t"), Some("marc"));
-        assert_eq!(trimmed_identity_part(" \t"), None);
-        assert_eq!(printable_identity_part(" marc "), Some("marc"));
-        for invalid in ["ma\nrc", "marc\u{202e}", "\u{7}", &"x".repeat(65)] {
-            assert_eq!(printable_identity_part(invalid), None, "{invalid:?}");
-        }
-    }
-
-    #[test]
-    fn shortens_and_validates_hostnames() {
-        assert_eq!(short_hostname("  WS-01.example.org  "), Some("WS-01"));
-        assert_eq!(short_hostname("münchen"), Some("münchen"));
-        assert!(short_hostname(&"é".repeat(64)).is_some());
-        for invalid in [
-            "",
-            "  ",
-            ".example.org",
-            "ws\x7f01",
-            "ws\u{202e}01",
-            &"é".repeat(65),
-        ] {
-            assert_eq!(short_hostname(invalid), None);
-        }
-    }
-
-    #[test]
-    fn prompts_use_frontend_field_names() {
-        let host = serde_json::to_value(SshPrompt::HostKey {
-            request_id: 7,
-            host: "host".into(),
-            port: 22,
-            key_type: "ssh-ed25519".into(),
-            stored: vec![],
-            fingerprint: "SHA256:test".into(),
-        })
-        .unwrap();
-        assert_eq!(host["type"], "hostKey");
-        assert_eq!(host["requestId"], 7);
-        assert_eq!(host["keyType"], "ssh-ed25519");
-        let secret = serde_json::to_value(SshPrompt::Secret {
-            request_id: 8,
-            kind: "password",
-            label: "user@host".into(),
-        })
-        .unwrap();
-        assert_eq!(secret["type"], "secret");
-        assert_eq!(secret["requestId"], 8);
-    }
-    #[test]
-    fn only_prompt_owner_can_take_the_answer() {
-        let pending = Arc::new(PendingPrompts::default());
-        let (host, host_answer) = oneshot::channel();
-        let (secret, secret_answer) = oneshot::channel();
-        let host = pending
-            .register(1, "main", PendingAnswer::HostKey(host))
-            .unwrap();
-        let secret = pending
-            .register(2, "tool-certificates", PendingAnswer::Secret(secret))
-            .unwrap();
-        assert!(pending.retain_tunnel_prompt(SshPrompt::HostKey {
-            request_id: host.id,
-            host: "example.test".into(),
-            port: 22,
-            key_type: "ssh-ed25519".into(),
-            stored: vec![],
-            fingerprint: "test".into(),
-        }));
-        assert!(!pending.retain_tunnel_prompt(SshPrompt::Secret {
-            request_id: secret.id,
-            kind: "password",
-            label: "user@host".into(),
-        }));
-        let main = pending.for_owner("main").unwrap();
-        assert_eq!(main.ids, [host.id]);
-        assert_eq!(main.tunnel_prompts.len(), 1);
-        let certificates = pending.for_owner("tool-certificates").unwrap();
-        assert_eq!(certificates.ids, [secret.id]);
-        assert!(certificates.tunnel_prompts.is_empty());
-        let host_kind = |answer: &PendingAnswer| matches!(answer, PendingAnswer::HostKey(_));
-        let secret_kind = |answer: &PendingAnswer| matches!(answer, PendingAnswer::Secret(_));
-        assert!(
-            pending
-                .take_answer(host.id, "tool-certificates", host_kind)
-                .is_err()
-        );
-        assert!(pending.take_answer(secret.id, "main", secret_kind).is_err());
-        assert!(
-            pending
-                .take_answer(secret.id, "tool-certificates", host_kind)
-                .is_err()
-        );
-        let PendingAnswer::HostKey(sender) =
-            pending.take_answer(host.id, "main", host_kind).unwrap()
-        else {
-            panic!("expected host key")
-        };
-        sender.send(HostKeyDecision::Accept).unwrap();
-        assert_eq!(
-            host_answer.blocking_recv().unwrap(),
-            HostKeyDecision::Accept
-        );
-        let PendingAnswer::Secret(sender) = pending
-            .take_answer(secret.id, "tool-certificates", secret_kind)
-            .unwrap()
-        else {
-            panic!("expected secret")
-        };
-        sender.send(Some("test".into())).unwrap();
-        assert_eq!(
-            secret_answer.blocking_recv().unwrap().as_deref(),
-            Some("test")
-        );
-    }
-    #[test]
-    fn closing_window_rejects_pending_host_key() {
-        let pending = Arc::new(PendingPrompts::default());
-        let (sender, receiver) = oneshot::channel();
-        let _request = pending
-            .register(1, "main", PendingAnswer::HostKey(sender))
-            .unwrap();
-        pending.cancel_owner("main");
-        assert_eq!(receiver.blocking_recv().unwrap(), HostKeyDecision::Reject);
-    }
-    #[test]
-    fn canceled_prompt_removes_pending_answer() {
-        let pending = Arc::new(PendingPrompts::default());
-        let (sender, receiver) = oneshot::channel();
-        let request = pending
-            .register(1, "main", PendingAnswer::HostKey(sender))
-            .unwrap();
-        assert_eq!(pending.answers.lock().unwrap().len(), 1);
-        drop(request);
-        assert!(pending.answers.lock().unwrap().is_empty());
-        assert!(receiver.blocking_recv().is_err());
-    }
-    #[test]
-    fn cancellation_rejects_only_prompts_for_its_connection() {
-        let pending = Arc::new(PendingPrompts::default());
-        let (host, host_answer) = oneshot::channel();
-        let (secret, secret_answer) = oneshot::channel();
-        let (other, mut other_answer) = oneshot::channel();
-        let _host = pending
-            .register(7, "main", PendingAnswer::HostKey(host))
-            .unwrap();
-        let _secret = pending
-            .register(7, "main", PendingAnswer::Secret(secret))
-            .unwrap();
-        let _other = pending
-            .register(8, "main", PendingAnswer::HostKey(other))
-            .unwrap();
-        pending.cancel(7);
-        assert_eq!(
-            host_answer.blocking_recv().unwrap(),
-            HostKeyDecision::Reject
-        );
-        assert_eq!(secret_answer.blocking_recv().unwrap(), None);
-        assert!(matches!(
-            other_answer.try_recv(),
-            Err(oneshot::error::TryRecvError::Empty)
-        ));
-        assert_eq!(pending.answers.lock().unwrap().len(), 1);
-    }
-}
-
 #[tauri::command]
 pub async fn ssh_download(
     state: State<'_, Arc<SshManager>>,
@@ -1128,4 +959,173 @@ pub fn local_identity() -> LocalIdentity {
 #[tauri::command]
 pub fn platform() -> &'static str {
     std::env::consts::OS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn trims_user_and_rejects_empty_values() {
+        assert_eq!(trimmed_identity_part("  marc \t"), Some("marc"));
+        assert_eq!(trimmed_identity_part(" \t"), None);
+        assert_eq!(printable_identity_part(" marc "), Some("marc"));
+        for invalid in ["ma\nrc", "marc\u{202e}", "\u{7}", &"x".repeat(65)] {
+            assert_eq!(printable_identity_part(invalid), None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn shortens_and_validates_hostnames() {
+        assert_eq!(short_hostname("  WS-01.example.org  "), Some("WS-01"));
+        assert_eq!(short_hostname("münchen"), Some("münchen"));
+        assert!(short_hostname(&"é".repeat(64)).is_some());
+        for invalid in [
+            "",
+            "  ",
+            ".example.org",
+            "ws\x7f01",
+            "ws\u{202e}01",
+            &"é".repeat(65),
+        ] {
+            assert_eq!(short_hostname(invalid), None);
+        }
+    }
+
+    #[test]
+    fn prompts_use_frontend_field_names() {
+        let host = serde_json::to_value(SshPrompt::HostKey {
+            request_id: 7,
+            host: "host".into(),
+            port: 22,
+            key_type: "ssh-ed25519".into(),
+            stored: vec![],
+            fingerprint: "SHA256:test".into(),
+        })
+        .unwrap();
+        assert_eq!(host["type"], "hostKey");
+        assert_eq!(host["requestId"], 7);
+        assert_eq!(host["keyType"], "ssh-ed25519");
+        let secret = serde_json::to_value(SshPrompt::Secret {
+            request_id: 8,
+            kind: "password",
+            label: "user@host".into(),
+        })
+        .unwrap();
+        assert_eq!(secret["type"], "secret");
+        assert_eq!(secret["requestId"], 8);
+    }
+    #[test]
+    fn only_prompt_owner_can_take_the_answer() {
+        let pending = Arc::new(PendingPrompts::default());
+        let (host, host_answer) = oneshot::channel();
+        let (secret, secret_answer) = oneshot::channel();
+        let host = pending
+            .register(1, "main", PendingAnswer::HostKey(host))
+            .unwrap();
+        let secret = pending
+            .register(2, "tool-certificates", PendingAnswer::Secret(secret))
+            .unwrap();
+        assert!(pending.retain_tunnel_prompt(SshPrompt::HostKey {
+            request_id: host.id,
+            host: "example.test".into(),
+            port: 22,
+            key_type: "ssh-ed25519".into(),
+            stored: vec![],
+            fingerprint: "test".into(),
+        }));
+        assert!(!pending.retain_tunnel_prompt(SshPrompt::Secret {
+            request_id: secret.id,
+            kind: "password",
+            label: "user@host".into(),
+        }));
+        let main = pending.for_owner("main").unwrap();
+        assert_eq!(main.ids, [host.id]);
+        assert_eq!(main.tunnel_prompts.len(), 1);
+        let certificates = pending.for_owner("tool-certificates").unwrap();
+        assert_eq!(certificates.ids, [secret.id]);
+        assert!(certificates.tunnel_prompts.is_empty());
+        let host_kind = |answer: &PendingAnswer| matches!(answer, PendingAnswer::HostKey(_));
+        let secret_kind = |answer: &PendingAnswer| matches!(answer, PendingAnswer::Secret(_));
+        assert!(
+            pending
+                .take_answer(host.id, "tool-certificates", host_kind)
+                .is_err()
+        );
+        assert!(pending.take_answer(secret.id, "main", secret_kind).is_err());
+        assert!(
+            pending
+                .take_answer(secret.id, "tool-certificates", host_kind)
+                .is_err()
+        );
+        let PendingAnswer::HostKey(sender) =
+            pending.take_answer(host.id, "main", host_kind).unwrap()
+        else {
+            panic!("expected host key")
+        };
+        sender.send(HostKeyDecision::Accept).unwrap();
+        assert_eq!(
+            host_answer.blocking_recv().unwrap(),
+            HostKeyDecision::Accept
+        );
+        let PendingAnswer::Secret(sender) = pending
+            .take_answer(secret.id, "tool-certificates", secret_kind)
+            .unwrap()
+        else {
+            panic!("expected secret")
+        };
+        sender.send(Some("test".into())).unwrap();
+        assert_eq!(
+            secret_answer.blocking_recv().unwrap().as_deref(),
+            Some("test")
+        );
+    }
+    #[test]
+    fn closing_window_rejects_pending_host_key() {
+        let pending = Arc::new(PendingPrompts::default());
+        let (sender, receiver) = oneshot::channel();
+        let _request = pending
+            .register(1, "main", PendingAnswer::HostKey(sender))
+            .unwrap();
+        pending.cancel_owner("main");
+        assert_eq!(receiver.blocking_recv().unwrap(), HostKeyDecision::Reject);
+    }
+    #[test]
+    fn canceled_prompt_removes_pending_answer() {
+        let pending = Arc::new(PendingPrompts::default());
+        let (sender, receiver) = oneshot::channel();
+        let request = pending
+            .register(1, "main", PendingAnswer::HostKey(sender))
+            .unwrap();
+        assert_eq!(pending.answers.lock().unwrap().len(), 1);
+        drop(request);
+        assert!(pending.answers.lock().unwrap().is_empty());
+        assert!(receiver.blocking_recv().is_err());
+    }
+    #[test]
+    fn cancellation_rejects_only_prompts_for_its_connection() {
+        let pending = Arc::new(PendingPrompts::default());
+        let (host, host_answer) = oneshot::channel();
+        let (secret, secret_answer) = oneshot::channel();
+        let (other, mut other_answer) = oneshot::channel();
+        let _host = pending
+            .register(7, "main", PendingAnswer::HostKey(host))
+            .unwrap();
+        let _secret = pending
+            .register(7, "main", PendingAnswer::Secret(secret))
+            .unwrap();
+        let _other = pending
+            .register(8, "main", PendingAnswer::HostKey(other))
+            .unwrap();
+        pending.cancel(7);
+        assert_eq!(
+            host_answer.blocking_recv().unwrap(),
+            HostKeyDecision::Reject
+        );
+        assert_eq!(secret_answer.blocking_recv().unwrap(), None);
+        assert!(matches!(
+            other_answer.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert_eq!(pending.answers.lock().unwrap().len(), 1);
+    }
 }

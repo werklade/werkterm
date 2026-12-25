@@ -268,278 +268,6 @@ pub fn msix_folder_of(path: &Path, windows_apps: &Path) -> Option<String> {
     crate::shell::valid_msix_folder(name).then(|| name.to_owned())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn link_buffer(version: u32, strings: &[&str]) -> Vec<u8> {
-        let mut data = version.to_le_bytes().to_vec();
-        for text in strings {
-            for unit in text.encode_utf16().chain([0]) {
-                data.extend(unit.to_le_bytes());
-            }
-        }
-        let mut buffer = IO_REPARSE_TAG_APPEXECLINK.to_le_bytes().to_vec();
-        buffer.extend((data.len() as u16).to_le_bytes());
-        buffer.extend([0, 0]);
-        buffer.extend(data);
-        buffer
-    }
-
-    #[test]
-    fn parses_app_execution_aliases() {
-        for (family, target) in [
-            (
-                "Microsoft.PowerShell_8wekyb3d8bbwe",
-                r"C:\Program Files\WindowsApps\Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe\pwsh.exe",
-            ),
-            (
-                "Microsoft.PowerShell-LTS_8wekyb3d8bbwe",
-                r"C:\Program Files\WindowsApps\Microsoft.PowerShell-LTS_7.6.10.0_x64__8wekyb3d8bbwe\pwsh.exe",
-            ),
-        ] {
-            let app_id = format!("{family}!App");
-            let buffer = link_buffer(3, &[family, &app_id, target, "0"]);
-            let link = parse_app_exec_link(&buffer).unwrap();
-            assert!(crate::shell::MSIX_FAMILIES.contains(&link.package_family.as_str()));
-            assert_eq!(
-                link,
-                AppExecLink {
-                    package_family: family.into(),
-                    app_id,
-                    target: target.into(),
-                }
-            );
-            let mut other_tag = buffer.clone();
-            other_tag[0] = 0x0c;
-            assert_eq!(parse_app_exec_link(&other_tag), None);
-            assert_eq!(parse_app_exec_link(&buffer[..buffer.len() - 4]), None);
-        }
-        assert_eq!(parse_app_exec_link(&link_buffer(2, &["a", "b", "c"])), None);
-        assert_eq!(parse_app_exec_link(&link_buffer(3, &["a", "b"])), None);
-        assert_eq!(parse_app_exec_link(&[]), None);
-    }
-
-    // Windows path syntax (backslashes, drive letters).
-    #[cfg(windows)]
-    #[test]
-    fn finds_the_package_folder_only_directly_below_windows_apps() {
-        let apps = Path::new(r"C:\Program Files\WindowsApps");
-        let folder = "Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe";
-        assert_eq!(
-            msix_folder_of(&apps.join(folder).join("pwsh.exe"), apps),
-            Some(folder.to_owned())
-        );
-        assert_eq!(
-            msix_folder_of(
-                &Path::new(r"\\?\c:\program files\windowsapps")
-                    .join(folder)
-                    .join("PWSH.EXE"),
-                apps
-            ),
-            Some(folder.to_owned())
-        );
-        for path in [
-            apps.join(folder).join("powershell.exe"),
-            apps.join(folder).join("sub").join("pwsh.exe"),
-            apps.join("Microsoft.PowerShell_7.7.0.0_x64__otherpublisher")
-                .join("pwsh.exe"),
-            Path::new(r"C:\Users\me\AppData\Local\Microsoft\WindowsApps")
-                .join(folder)
-                .join("pwsh.exe"),
-            Path::new(r"D:\WindowsApps").join(folder).join("pwsh.exe"),
-        ] {
-            assert_eq!(msix_folder_of(&path, apps), None, "{}", path.display());
-        }
-    }
-
-    fn allow(sid: &str, mask: u32) -> Ace {
-        Ace {
-            kind: ACCESS_ALLOWED,
-            flags: 0,
-            mask,
-            sid: sid.to_owned(),
-        }
-    }
-
-    const USERS: &str = "S-1-5-32-545";
-    const READ_EXECUTE: u32 = 0x0012_00a9;
-    const FULL: u32 = 0x001f_01ff;
-
-    #[test]
-    fn accepts_system_style_permissions() {
-        let path = Path::new("cmd.exe");
-        let dacl = [
-            allow(TRUSTED_INSTALLER, FULL),
-            allow(ADMINISTRATORS, READ_EXECUTE),
-            allow(LOCAL_SYSTEM, READ_EXECUTE),
-            allow(USERS, READ_EXECUTE),
-            allow("S-1-15-2-1", READ_EXECUTE),
-            Ace {
-                flags: INHERIT_ONLY | 0x03,
-                ..allow(CREATOR_OWNER, 0x1000_0000)
-            },
-            // Inheritable "modify" for users only affects new children, as on C:\.
-            Ace {
-                flags: INHERIT_ONLY | 0x03,
-                ..allow(USERS, 0x0013_01bf)
-            },
-            Ace {
-                kind: ACCESS_DENIED,
-                ..allow("S-1-1-0", FULL)
-            },
-        ];
-        for owner in TRUSTED_OWNERS {
-            assert_eq!(
-                check_security(path, Level::File, owner, Some(&dacl)),
-                Ok(())
-            );
-        }
-    }
-
-    #[test]
-    fn levels_differ_for_folders_and_the_drive_root() {
-        let path = Path::new("x");
-        let authenticated = "S-1-5-11";
-        let check = |level, mask| {
-            check_security(
-                path,
-                level,
-                LOCAL_SYSTEM,
-                Some(&[allow(authenticated, mask)]),
-            )
-        };
-        // Default C:\: Authenticated Users may add folders (and files) to the root itself.
-        assert!(check(Level::DriveRoot, 0x0000_0004).is_ok());
-        assert!(check(Level::DriveRoot, 0x0000_0002).is_ok());
-        assert!(check(Level::Directory, 0x0000_0004).is_err());
-        for mask in [
-            0x0000_0040,
-            0x0004_0000,
-            0x0008_0000,
-            0x0200_0000,
-            0x1000_0000,
-            0x4000_0000,
-        ] {
-            assert!(check(Level::DriveRoot, mask).is_err(), "{mask:#x}");
-        }
-        // FILE_WRITE_ATTRIBUTES counts on folders, not on the file.
-        assert!(check(Level::Directory, 0x0000_0100).is_err());
-        assert!(check(Level::File, 0x0000_0100).is_ok());
-        assert!(matches!(
-            check_security(path, Level::DriveRoot, "S-1-5-21-1-2-3-1001", Some(&[])),
-            Err(TrustError::Owner { .. })
-        ));
-    }
-
-    #[test]
-    fn rejects_user_owned_writable_and_unknown() {
-        let path = Path::new("x");
-        let user = "S-1-5-21-1-2-3-1001";
-        assert!(matches!(
-            check_security(path, Level::File, user, Some(&[])),
-            Err(TrustError::Owner { .. })
-        ));
-        assert_eq!(
-            check_security(path, Level::File, ADMINISTRATORS, None),
-            Err(TrustError::NullDacl(path.to_owned()))
-        );
-        for (sid, mask) in [
-            (user, 0x0000_0002),
-            (USERS, 0x0000_0004),
-            ("S-1-5-11", 0x0000_0040),
-            ("S-1-1-0", 0x0001_0000),
-            ("S-1-5-4", 0x0004_0000),
-            (USERS, 0x0008_0000),
-            (USERS, 0x1000_0000),
-            (USERS, 0x4000_0000),
-            (USERS, 0x0200_0000),
-            (USERS, 0x0013_01bf),
-        ] {
-            let result = check_security(
-                path,
-                Level::File,
-                TRUSTED_INSTALLER,
-                Some(&[allow(sid, mask)]),
-            );
-            assert!(
-                matches!(result, Err(TrustError::Writable { .. })),
-                "{sid} {mask:#x}"
-            );
-            let callback = Ace {
-                kind: ACCESS_ALLOWED_CALLBACK,
-                ..allow(sid, mask)
-            };
-            assert!(
-                check_security(path, Level::File, TRUSTED_INSTALLER, Some(&[callback])).is_err()
-            );
-        }
-        // FILE_WRITE_ATTRIBUTES/EA alone cannot replace the file.
-        assert!(
-            check_security(
-                path,
-                Level::File,
-                LOCAL_SYSTEM,
-                Some(&[allow(USERS, 0x0012_0110)])
-            )
-            .is_ok()
-        );
-        for kind in [0x05, 0x0b, 0x11, 0x7f] {
-            let ace = Ace {
-                kind,
-                ..allow(USERS, 0)
-            };
-            assert!(matches!(
-                check_security(path, Level::File, LOCAL_SYSTEM, Some(&[ace])),
-                Err(TrustError::UnexpectedAce { .. })
-            ));
-        }
-    }
-
-    // Windows path syntax (backslashes, drive letters).
-    #[cfg(windows)]
-    #[test]
-    fn walks_from_the_file_up_to_the_root() {
-        let chain = chain(
-            Path::new(r"\\?\C:\Program Files\PowerShell\7\pwsh.exe"),
-            Path::new(r"C:\Program Files\"),
-        )
-        .unwrap();
-        let keys: Vec<_> = chain.iter().map(|path| path_key(path)).collect();
-        assert_eq!(
-            keys,
-            [
-                r"c:\program files\powershell\7\pwsh.exe",
-                r"c:\program files\powershell\7",
-                r"c:\program files\powershell",
-                r"c:\program files",
-            ]
-        );
-        assert!(
-            super::chain(
-                Path::new(r"C:\Program Files"),
-                Path::new(r"C:\Program Files")
-            )
-            .is_none()
-        );
-        assert!(
-            super::chain(
-                Path::new(r"C:\Program Files (x86)\a.exe"),
-                Path::new(r"C:\Program Files")
-            )
-            .is_none()
-        );
-        assert!(
-            super::chain(
-                Path::new(r"D:\Program Files\a.exe"),
-                Path::new(r"C:\Program Files")
-            )
-            .is_none()
-        );
-        assert!(super::chain(Path::new(r"C:\a.exe"), Path::new("")).is_none());
-    }
-}
-
 #[cfg(windows)]
 pub use os::*;
 
@@ -1079,5 +807,277 @@ mod os {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link_buffer(version: u32, strings: &[&str]) -> Vec<u8> {
+        let mut data = version.to_le_bytes().to_vec();
+        for text in strings {
+            for unit in text.encode_utf16().chain([0]) {
+                data.extend(unit.to_le_bytes());
+            }
+        }
+        let mut buffer = IO_REPARSE_TAG_APPEXECLINK.to_le_bytes().to_vec();
+        buffer.extend((data.len() as u16).to_le_bytes());
+        buffer.extend([0, 0]);
+        buffer.extend(data);
+        buffer
+    }
+
+    #[test]
+    fn parses_app_execution_aliases() {
+        for (family, target) in [
+            (
+                "Microsoft.PowerShell_8wekyb3d8bbwe",
+                r"C:\Program Files\WindowsApps\Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe\pwsh.exe",
+            ),
+            (
+                "Microsoft.PowerShell-LTS_8wekyb3d8bbwe",
+                r"C:\Program Files\WindowsApps\Microsoft.PowerShell-LTS_7.6.10.0_x64__8wekyb3d8bbwe\pwsh.exe",
+            ),
+        ] {
+            let app_id = format!("{family}!App");
+            let buffer = link_buffer(3, &[family, &app_id, target, "0"]);
+            let link = parse_app_exec_link(&buffer).unwrap();
+            assert!(crate::shell::MSIX_FAMILIES.contains(&link.package_family.as_str()));
+            assert_eq!(
+                link,
+                AppExecLink {
+                    package_family: family.into(),
+                    app_id,
+                    target: target.into(),
+                }
+            );
+            let mut other_tag = buffer.clone();
+            other_tag[0] = 0x0c;
+            assert_eq!(parse_app_exec_link(&other_tag), None);
+            assert_eq!(parse_app_exec_link(&buffer[..buffer.len() - 4]), None);
+        }
+        assert_eq!(parse_app_exec_link(&link_buffer(2, &["a", "b", "c"])), None);
+        assert_eq!(parse_app_exec_link(&link_buffer(3, &["a", "b"])), None);
+        assert_eq!(parse_app_exec_link(&[]), None);
+    }
+
+    // Windows path syntax (backslashes, drive letters).
+    #[cfg(windows)]
+    #[test]
+    fn finds_the_package_folder_only_directly_below_windows_apps() {
+        let apps = Path::new(r"C:\Program Files\WindowsApps");
+        let folder = "Microsoft.PowerShell_7.7.0.0_x64__8wekyb3d8bbwe";
+        assert_eq!(
+            msix_folder_of(&apps.join(folder).join("pwsh.exe"), apps),
+            Some(folder.to_owned())
+        );
+        assert_eq!(
+            msix_folder_of(
+                &Path::new(r"\\?\c:\program files\windowsapps")
+                    .join(folder)
+                    .join("PWSH.EXE"),
+                apps
+            ),
+            Some(folder.to_owned())
+        );
+        for path in [
+            apps.join(folder).join("powershell.exe"),
+            apps.join(folder).join("sub").join("pwsh.exe"),
+            apps.join("Microsoft.PowerShell_7.7.0.0_x64__otherpublisher")
+                .join("pwsh.exe"),
+            Path::new(r"C:\Users\me\AppData\Local\Microsoft\WindowsApps")
+                .join(folder)
+                .join("pwsh.exe"),
+            Path::new(r"D:\WindowsApps").join(folder).join("pwsh.exe"),
+        ] {
+            assert_eq!(msix_folder_of(&path, apps), None, "{}", path.display());
+        }
+    }
+
+    fn allow(sid: &str, mask: u32) -> Ace {
+        Ace {
+            kind: ACCESS_ALLOWED,
+            flags: 0,
+            mask,
+            sid: sid.to_owned(),
+        }
+    }
+
+    const USERS: &str = "S-1-5-32-545";
+    const READ_EXECUTE: u32 = 0x0012_00a9;
+    const FULL: u32 = 0x001f_01ff;
+
+    #[test]
+    fn accepts_system_style_permissions() {
+        let path = Path::new("cmd.exe");
+        let dacl = [
+            allow(TRUSTED_INSTALLER, FULL),
+            allow(ADMINISTRATORS, READ_EXECUTE),
+            allow(LOCAL_SYSTEM, READ_EXECUTE),
+            allow(USERS, READ_EXECUTE),
+            allow("S-1-15-2-1", READ_EXECUTE),
+            Ace {
+                flags: INHERIT_ONLY | 0x03,
+                ..allow(CREATOR_OWNER, 0x1000_0000)
+            },
+            // Inheritable "modify" for users only affects new children, as on C:\.
+            Ace {
+                flags: INHERIT_ONLY | 0x03,
+                ..allow(USERS, 0x0013_01bf)
+            },
+            Ace {
+                kind: ACCESS_DENIED,
+                ..allow("S-1-1-0", FULL)
+            },
+        ];
+        for owner in TRUSTED_OWNERS {
+            assert_eq!(
+                check_security(path, Level::File, owner, Some(&dacl)),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn levels_differ_for_folders_and_the_drive_root() {
+        let path = Path::new("x");
+        let authenticated = "S-1-5-11";
+        let check = |level, mask| {
+            check_security(
+                path,
+                level,
+                LOCAL_SYSTEM,
+                Some(&[allow(authenticated, mask)]),
+            )
+        };
+        // Default C:\: Authenticated Users may add folders (and files) to the root itself.
+        assert!(check(Level::DriveRoot, 0x0000_0004).is_ok());
+        assert!(check(Level::DriveRoot, 0x0000_0002).is_ok());
+        assert!(check(Level::Directory, 0x0000_0004).is_err());
+        for mask in [
+            0x0000_0040,
+            0x0004_0000,
+            0x0008_0000,
+            0x0200_0000,
+            0x1000_0000,
+            0x4000_0000,
+        ] {
+            assert!(check(Level::DriveRoot, mask).is_err(), "{mask:#x}");
+        }
+        // FILE_WRITE_ATTRIBUTES counts on folders, not on the file.
+        assert!(check(Level::Directory, 0x0000_0100).is_err());
+        assert!(check(Level::File, 0x0000_0100).is_ok());
+        assert!(matches!(
+            check_security(path, Level::DriveRoot, "S-1-5-21-1-2-3-1001", Some(&[])),
+            Err(TrustError::Owner { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_user_owned_writable_and_unknown() {
+        let path = Path::new("x");
+        let user = "S-1-5-21-1-2-3-1001";
+        assert!(matches!(
+            check_security(path, Level::File, user, Some(&[])),
+            Err(TrustError::Owner { .. })
+        ));
+        assert_eq!(
+            check_security(path, Level::File, ADMINISTRATORS, None),
+            Err(TrustError::NullDacl(path.to_owned()))
+        );
+        for (sid, mask) in [
+            (user, 0x0000_0002),
+            (USERS, 0x0000_0004),
+            ("S-1-5-11", 0x0000_0040),
+            ("S-1-1-0", 0x0001_0000),
+            ("S-1-5-4", 0x0004_0000),
+            (USERS, 0x0008_0000),
+            (USERS, 0x1000_0000),
+            (USERS, 0x4000_0000),
+            (USERS, 0x0200_0000),
+            (USERS, 0x0013_01bf),
+        ] {
+            let result = check_security(
+                path,
+                Level::File,
+                TRUSTED_INSTALLER,
+                Some(&[allow(sid, mask)]),
+            );
+            assert!(
+                matches!(result, Err(TrustError::Writable { .. })),
+                "{sid} {mask:#x}"
+            );
+            let callback = Ace {
+                kind: ACCESS_ALLOWED_CALLBACK,
+                ..allow(sid, mask)
+            };
+            assert!(
+                check_security(path, Level::File, TRUSTED_INSTALLER, Some(&[callback])).is_err()
+            );
+        }
+        // FILE_WRITE_ATTRIBUTES/EA alone cannot replace the file.
+        assert!(
+            check_security(
+                path,
+                Level::File,
+                LOCAL_SYSTEM,
+                Some(&[allow(USERS, 0x0012_0110)])
+            )
+            .is_ok()
+        );
+        for kind in [0x05, 0x0b, 0x11, 0x7f] {
+            let ace = Ace {
+                kind,
+                ..allow(USERS, 0)
+            };
+            assert!(matches!(
+                check_security(path, Level::File, LOCAL_SYSTEM, Some(&[ace])),
+                Err(TrustError::UnexpectedAce { .. })
+            ));
+        }
+    }
+
+    // Windows path syntax (backslashes, drive letters).
+    #[cfg(windows)]
+    #[test]
+    fn walks_from_the_file_up_to_the_root() {
+        let chain = chain(
+            Path::new(r"\\?\C:\Program Files\PowerShell\7\pwsh.exe"),
+            Path::new(r"C:\Program Files\"),
+        )
+        .unwrap();
+        let keys: Vec<_> = chain.iter().map(|path| path_key(path)).collect();
+        assert_eq!(
+            keys,
+            [
+                r"c:\program files\powershell\7\pwsh.exe",
+                r"c:\program files\powershell\7",
+                r"c:\program files\powershell",
+                r"c:\program files",
+            ]
+        );
+        assert!(
+            super::chain(
+                Path::new(r"C:\Program Files"),
+                Path::new(r"C:\Program Files")
+            )
+            .is_none()
+        );
+        assert!(
+            super::chain(
+                Path::new(r"C:\Program Files (x86)\a.exe"),
+                Path::new(r"C:\Program Files")
+            )
+            .is_none()
+        );
+        assert!(
+            super::chain(
+                Path::new(r"D:\Program Files\a.exe"),
+                Path::new(r"C:\Program Files")
+            )
+            .is_none()
+        );
+        assert!(super::chain(Path::new(r"C:\a.exe"), Path::new("")).is_none());
     }
 }
