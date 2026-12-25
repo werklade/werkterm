@@ -497,6 +497,83 @@ impl PtyManager {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartCommand {
+    Root,
+    Processes,
+    Hardware,
+}
+
+#[cfg(windows)]
+fn encoded_powershell(script: &str) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut encoded = String::new();
+    for chunk in bytes.chunks(3) {
+        let a = chunk[0];
+        let b = chunk.get(1).copied().unwrap_or(0);
+        let c = chunk.get(2).copied().unwrap_or(0);
+        encoded.push(ALPHABET[(a >> 2) as usize] as char);
+        encoded.push(ALPHABET[((a & 3) << 4 | b >> 4) as usize] as char);
+        encoded.push(if chunk.len() > 1 {
+            ALPHABET[((b & 15) << 2 | c >> 6) as usize] as char
+        } else {
+            '='
+        });
+        encoded.push(if chunk.len() > 2 {
+            ALPHABET[(c & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    encoded
+}
+
+pub fn apply_start_command(
+    spec: &mut ShellSpec,
+    command: Option<StartCommand>,
+) -> Result<(), String> {
+    let Some(command) = command else {
+        return Ok(());
+    };
+    #[cfg(windows)]
+    if matches!(command, StartCommand::Hardware) {
+        spec.program = "powershell.exe".into();
+        spec.args = ["-NoLogo", "-NoProfile", "-NoExit", "-EncodedCommand"]
+            .map(str::to_owned)
+            .to_vec();
+        spec.args
+            .push(encoded_powershell(include_str!("hardware.ps1")));
+        return Ok(());
+    }
+    if !cfg!(target_os = "linux") {
+        return Err(ui_err("SYSTEM_TOOLS_LINUX_ONLY").into());
+    }
+    match command {
+        StartCommand::Root => {
+            spec.program = "sudo".into();
+            spec.args = vec!["-i".into()];
+        }
+        StartCommand::Processes | StartCommand::Hardware => {
+            let command = match command {
+                StartCommand::Processes => {
+                    "if command -v htop >/dev/null 2>&1; then htop; else top; fi"
+                }
+                // Read-only "Key=Value" overview like MobaXterm's hardware list.
+                _ => include_str!("hardware.sh"),
+            };
+            spec.program = "/bin/sh".into();
+            spec.args = vec![
+                "-c".into(),
+                // A newline (not ";") keeps multi-line scripts valid; the shell stays open afterwards.
+                format!("{}\nexec \"${{SHELL:-/bin/sh}}\" -i", command.trim_end()),
+            ];
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -979,81 +1056,4 @@ mod tests {
         assert!(String::from_utf8_lossy(&output.lock().unwrap()).contains("werkterm-ok"));
         assert!(!manager.sessions().unwrap().contains_key(&id));
     }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum StartCommand {
-    Root,
-    Processes,
-    Hardware,
-}
-
-#[cfg(windows)]
-fn encoded_powershell(script: &str) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let mut encoded = String::new();
-    for chunk in bytes.chunks(3) {
-        let a = chunk[0];
-        let b = chunk.get(1).copied().unwrap_or(0);
-        let c = chunk.get(2).copied().unwrap_or(0);
-        encoded.push(ALPHABET[(a >> 2) as usize] as char);
-        encoded.push(ALPHABET[((a & 3) << 4 | b >> 4) as usize] as char);
-        encoded.push(if chunk.len() > 1 {
-            ALPHABET[((b & 15) << 2 | c >> 6) as usize] as char
-        } else {
-            '='
-        });
-        encoded.push(if chunk.len() > 2 {
-            ALPHABET[(c & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    encoded
-}
-
-pub fn apply_start_command(
-    spec: &mut ShellSpec,
-    command: Option<StartCommand>,
-) -> Result<(), String> {
-    let Some(command) = command else {
-        return Ok(());
-    };
-    #[cfg(windows)]
-    if matches!(command, StartCommand::Hardware) {
-        spec.program = "powershell.exe".into();
-        spec.args = ["-NoLogo", "-NoProfile", "-NoExit", "-EncodedCommand"]
-            .map(str::to_owned)
-            .to_vec();
-        spec.args
-            .push(encoded_powershell(include_str!("hardware.ps1")));
-        return Ok(());
-    }
-    if !cfg!(target_os = "linux") {
-        return Err(ui_err("SYSTEM_TOOLS_LINUX_ONLY").into());
-    }
-    match command {
-        StartCommand::Root => {
-            spec.program = "sudo".into();
-            spec.args = vec!["-i".into()];
-        }
-        StartCommand::Processes | StartCommand::Hardware => {
-            let command = match command {
-                StartCommand::Processes => {
-                    "if command -v htop >/dev/null 2>&1; then htop; else top; fi"
-                }
-                // Read-only "Key=Value" overview like MobaXterm's hardware list.
-                _ => include_str!("hardware.sh"),
-            };
-            spec.program = "/bin/sh".into();
-            spec.args = vec![
-                "-c".into(),
-                // A newline (not ";") keeps multi-line scripts valid; the shell stays open afterwards.
-                format!("{}\nexec \"${{SHELL:-/bin/sh}}\" -i", command.trim_end()),
-            ];
-        }
-    }
-    Ok(())
 }

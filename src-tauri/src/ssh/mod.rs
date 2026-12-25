@@ -577,36 +577,6 @@ fn auth_key_paths(auth: &crate::sessions::SessionAuth) -> Result<Vec<PathBuf>, S
     }
 }
 
-#[cfg(test)]
-mod saved_auth_tests {
-    use super::*;
-    use crate::sessions::SessionAuth;
-    #[test]
-    fn saved_auth_selects_only_the_requested_key_files() {
-        assert!(auth_key_paths(&SessionAuth::Password).unwrap().is_empty());
-        assert!(auth_key_paths(&SessionAuth::Ask).unwrap().is_empty());
-        assert_eq!(
-            auth_key_paths(&SessionAuth::KeyFile {
-                path: "test-key.ppk".into()
-            })
-            .unwrap(),
-            vec![PathBuf::from("test-key.ppk")]
-        );
-        let directory = ssh_dir().unwrap();
-        assert_eq!(
-            auth_key_paths(&SessionAuth::Default).unwrap(),
-            ["id_ed25519", "id_ecdsa", "id_rsa"].map(|name| directory.join(name))
-        );
-        assert_eq!(
-            auth_key_paths(&SessionAuth::KeyFile {
-                path: "~/.ssh/test.ppk".into()
-            })
-            .unwrap(),
-            vec![directory.join("test.ppk")]
-        );
-    }
-}
-
 pub(crate) async fn reply(channel: &mut russh::Channel<client::Msg>) -> Result<(), String> {
     loop {
         match channel.wait().await {
@@ -2560,5 +2530,35 @@ mod tests {
         assert!(listing.path.starts_with('/'));
         assert!(!manager.sessions.lock().await.contains_key(&id));
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod saved_auth_tests {
+    use super::*;
+    use crate::sessions::SessionAuth;
+    #[test]
+    fn saved_auth_selects_only_the_requested_key_files() {
+        assert!(auth_key_paths(&SessionAuth::Password).unwrap().is_empty());
+        assert!(auth_key_paths(&SessionAuth::Ask).unwrap().is_empty());
+        assert_eq!(
+            auth_key_paths(&SessionAuth::KeyFile {
+                path: "test-key.ppk".into()
+            })
+            .unwrap(),
+            vec![PathBuf::from("test-key.ppk")]
+        );
+        let directory = ssh_dir().unwrap();
+        assert_eq!(
+            auth_key_paths(&SessionAuth::Default).unwrap(),
+            ["id_ed25519", "id_ecdsa", "id_rsa"].map(|name| directory.join(name))
+        );
+        assert_eq!(
+            auth_key_paths(&SessionAuth::KeyFile {
+                path: "~/.ssh/test.ppk".into()
+            })
+            .unwrap(),
+            vec![directory.join("test.ppk")]
+        );
     }
 }

@@ -475,6 +475,17 @@ fn permissions(metadata: &std::fs::Metadata) -> u32 {
     }
 }
 
+/// Save-dialog callers have already confirmed replacement of existing files.
+#[tauri::command]
+pub fn save_text_file(path: String, contents: String) -> Result<(), String> {
+    let path = PathBuf::from(path);
+    if !path.is_absolute() {
+        return Err(ui_err("PATH_NOT_ABSOLUTE").into());
+    }
+    std::fs::write(path, contents.as_bytes())
+        .map_err(|error| UiError::new("FILE_ACCESS_FAILED").detail(error).into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -734,17 +745,6 @@ mod tests {
         assert_eq!(listing.entries[2].permissions & !0o7777, 0);
         std::fs::remove_dir_all(directory).unwrap();
     }
-}
-
-/// Save-dialog callers have already confirmed replacement of existing files.
-#[tauri::command]
-pub fn save_text_file(path: String, contents: String) -> Result<(), String> {
-    let path = PathBuf::from(path);
-    if !path.is_absolute() {
-        return Err(ui_err("PATH_NOT_ABSOLUTE").into());
-    }
-    std::fs::write(path, contents.as_bytes())
-        .map_err(|error| UiError::new("FILE_ACCESS_FAILED").detail(error).into())
 }
 
 #[cfg(test)]
