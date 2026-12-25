@@ -63,7 +63,7 @@ Depending on the selection, the context menu offers: **Connect**, **Edit**, **Mo
 - Move: drag onto a folder or use **Move to…**. In the path, `/` separates the levels; missing folders are created. A moved folder is merged with a target folder of the same name without a prompt. When renaming to an existing name, Werkterm asks first (**Merge**).
 - After moving sessions and after renaming or moving folders, the footer shows **Undo** for about 10 seconds. Deleting, new folders and changes to sessions cannot be undone this way.
 - When deleting, Werkterm removes the stored passwords of these sessions from the keyring. A session that serves as a jump host or in an SSH tunnel cannot be deleted.
-- **Show sessions panel** in the **Sessions** menu shows the sidebar and opens the **Sessions** section.
+- **Open saved sessions** in the **Sessions** menu shows the **Sessions** section of the sidebar and puts the cursor in the search field.
 
 ## Export sessions
 

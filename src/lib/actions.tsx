@@ -7,6 +7,7 @@ import { getLanguage, t, type Language } from "../i18n";
 import { formatShortcut } from "./formatShortcut";
 import type { ShellProfile } from "./pty";
 import { profileMenuItems } from "./shellProfiles";
+import { sidebarSections } from "./sidebarSections";
 
 export type MenuId = "edit" | "terminal" | "sessions" | "macros" | "view" | "split" | "tools" | "settings" | "help";
 /**
@@ -20,12 +21,12 @@ export const menuMnemonics: Record<Language, Record<MenuId, number>> = {
   en: { edit: 0, terminal: 0, sessions: 0, macros: 0, view: 0, split: 1, tools: 1, settings: 4, help: 0 },
 };
 
-export function createMenus({ macros = [], recording = false, savedSessions, settings, hasWsl, profiles = [], adminHint = false, activeId, multiExec, logging = false, canLog = !!activeId, canPaste = !!activeId, isLinux, updateVersion = null, sessionsPanelOpen = false }: {
+export function createMenus({ macros = [], recording = false, savedSessions, settings, hasWsl, profiles = [], adminHint = false, activeId, multiExec, logging = false, canLog = !!activeId, canPaste = !!activeId, isLinux, updateVersion = null, openSection = null }: {
   macros?: Macro[]; recording?: boolean; savedSessions: SavedSession[]; settings: Settings; hasWsl: boolean; /** Installed shells; listed in the Terminal menu when there is more than one. */ profiles?: ShellProfile[]; /** Explain missing administrator entries (per-user install). */ adminHint?: boolean; activeId: number | null; multiExec: boolean; logging?: boolean; canLog?: boolean; canPaste?: boolean; isLinux: boolean;
   /** Version found by the start check; marks the update entry in the Help menu. */
   updateVersion?: string | null;
-  /** The sidebar is shown, expanded and on the sessions section; the menu entry toggles it (#94). */
-  sessionsPanelOpen?: boolean;
+  /** Index of the sidebar section on screen; null while the sidebar is hidden or collapsed (#94). */
+  openSection?: number | null;
 }): AppMenu[] {
   const sidebarVisible = settings.sidebarVisible;
   const mnemonic = (id: MenuId) => menuMnemonics[getLanguage()][id];
@@ -46,7 +47,7 @@ export function createMenus({ macros = [], recording = false, savedSessions, set
       { label: t("menu.terminal.quick"), action: "quick" }, { label: t("menu.terminal.close"), action: "close", shortcut: ctrlShift("W"), disabled: activeId === 0 }, { label: t("menu.terminal.quit"), action: "quit" },
     ] },
     { id: "sessions", label: t("menu.sessions"), mnemonic: mnemonic("sessions"), items: [
-      { label: t("menu.sessions.new"), action: "newSession" }, { label: t("menu.sessions.panel"), action: "sessions", checked: sessionsPanelOpen },
+      { label: t("menu.sessions.new"), action: "newSession" }, { label: t("menu.sessions.panel"), action: "sessions" },
       { label: "", action: "sessions-transfer-separator", separator: true },
       { label: t("menu.sessions.export"), action: "exportSessions" }, { label: t("menu.sessions.importWerkterm"), action: "werkterm" },
       { label: t("menu.sessions.importMobaxterm"), action: "mobaxterm" }, { label: t("menu.sessions.importWindterm"), action: "windterm" },
@@ -64,7 +65,7 @@ export function createMenus({ macros = [], recording = false, savedSessions, set
     { id: "view", label: t("menu.view"), mnemonic: mnemonic("view"), items: [
       heading("bars", t("menu.view.barsHeading")), radio(t("menu.view.showMenu"), "bars:menu", settings.bars === "menu"), radio(t("menu.view.showToolbar"), "bars:toolbar", settings.bars === "toolbar"), radio(t("menu.view.showBoth"), "bars:both", settings.bars === "both"),
       heading("toolbar", t("menu.view.toolbarHeading")), radio(t("menu.view.sizeSmall"), "size:small", settings.toolbarSize === "small"), radio(t("menu.view.sizeStandard"), "size:standard", settings.toolbarSize === "standard"), radio(t("menu.view.sizeLabels"), "size:labels", settings.toolbarSize === "labels"), { label: t("menu.view.compact"), action: "compact", checked: settings.compact },
-      heading("sidebar", t("menu.view.sidebarHeading")), { label: t("menu.view.sidebarToggle"), action: "sidebar", checked: sidebarVisible }, radio(t("menu.view.sidebarLeft"), "left", !settings.sidebarRight), radio(t("menu.view.sidebarRight"), "right", settings.sidebarRight),
+      heading("sidebar", t("menu.view.sidebarHeading")), { label: t("menu.view.sidebarToggle"), action: "sidebar", checked: sidebarVisible }, ...sidebarSections.map((section, index) => radio(t(section.name), `section:${index}`, openSection === index)), { label: "", action: "sidebar-side-separator", separator: true }, radio(t("menu.view.sidebarLeft"), "left", !settings.sidebarRight), radio(t("menu.view.sidebarRight"), "right", settings.sidebarRight),
       heading("tabs", t("menu.view.tabsHeading")), { label: t("menu.view.tabNumbers"), action: "tabNumbers", checked: settings.tabNumbers }, { label: t("menu.view.tabClose"), action: "tabClose", checked: settings.tabClose },
       { label: t("menu.view.monitoring"), action: "monitoring", checked: settings.monitoring }, { label: t("menu.view.fontLarger"), action: "larger", shortcut: ctrlShift("Plus") }, { label: t("menu.view.fontSmaller"), action: "smaller", shortcut: ctrlShift("Minus") }, { label: t("menu.view.fontReset"), action: "resetFont", shortcut: ctrlShift("0") }, { label: t("menu.view.fullscreen"), action: "fullscreen", shortcut: "F11" },
     ] },
