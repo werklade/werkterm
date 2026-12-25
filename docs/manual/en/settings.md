@@ -102,6 +102,8 @@ Rollback: choose the old folder again in the same dialog. If the folder is unrea
 
 Display options are not in the settings but in the **View** menu: menu bar and toolbar (**Show menu bar**, **Show toolbar**, **Both**), toolbar size (**Small buttons**, **Standard**, **Standard with labels**), **Compact mode**, sidebar (show/hide, **Left**, **Right**), **Show tab numbers**, **Show close button**, **Monitoring bar**, font size and **Full screen** (F11).
 
+The sidebar has four sections: **Sessions**, **Tools**, **Macros** and **SSH browser**. The **View** menu marks the open one; choose another there or with the icons. **Show sidebar** shows or hides the whole sidebar including the icons.
+
 **Compact mode** hides the menu bar and toolbar. To return, choose **Leave compact mode** on the right of the status bar. F10 brings up the menu temporarily, also from the terminal and editor.
 
 Next: [Updates](updates.md)

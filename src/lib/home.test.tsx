@@ -125,10 +125,12 @@ it("orders session management before imports and saved folders without a trailin
   expect(empty[empty.length - 1]?.action).toBe("windterm");
 });
 
-it("shows the session bar entry as a checkbox that reflects whether the sessions section is open (#94)", () => {
-  const entry = (sessionsPanelOpen?: boolean) => createMenus({ savedSessions: [], settings: defaultSettings, hasWsl: false, activeId: 0, multiExec: false, isLinux: false, sessionsPanelOpen })
-    .find(menu => menu.id === "sessions")!.items.find(item => item.action === "sessions")!;
-  expect(entry().checked).toBe(false);
-  expect(entry(false).checked).toBe(false);
-  expect(entry(true).checked).toBe(true);
+it("marks the open sidebar section in the View menu and none while the sidebar is hidden or collapsed (#94)", () => {
+  const menus = (openSection?: number | null) => createMenus({ savedSessions: [], settings: defaultSettings, hasWsl: false, activeId: 0, multiExec: false, isLinux: false, openSection });
+  const sections = (openSection?: number | null) => menus(openSection).find(menu => menu.id === "view")!.items.filter(item => item.action.startsWith("section:"));
+  expect(sections().map(item => item.label)).toEqual(["Sitzungen", "Werkzeuge", "Makros", "SSH-Browser"]);
+  expect(sections(null).some(item => item.checked)).toBe(false);
+  expect(sections(3).filter(item => item.checked).map(item => item.action)).toEqual(["section:3"]);
+  // Opening the saved sessions is a plain command: the section shares the sidebar with the others.
+  expect(menus(0).find(menu => menu.id === "sessions")!.items.find(item => item.action === "sessions")!.checked).toBeUndefined();
 });

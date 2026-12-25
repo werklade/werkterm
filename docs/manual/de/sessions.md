@@ -63,7 +63,7 @@ Das Kontextmenü bietet je nach Auswahl: **Verbinden**, **Bearbeiten**, **Versch
 - Verschieben: auf einen Ordner ziehen oder **Verschieben nach…**. Im Pfad trennt `/` die Ebenen; fehlende Ordner entstehen. Ein verschobener Ordner wird mit einem gleichnamigen Zielordner ohne Rückfrage zusammengeführt. Beim Umbenennen auf einen vorhandenen Namen fragt Werkterm vorher (**Zusammenführen**).
 - Nach dem Verschieben von Sitzungen und dem Umbenennen oder Verschieben von Ordnern zeigt die Fußleiste etwa 10 Sekunden lang **Rückgängig**. Löschen, neue Ordner und Änderungen an Sitzungen lassen sich so nicht zurücknehmen.
 - Beim Löschen entfernt Werkterm gespeicherte Passwörter dieser Sitzungen aus dem Schlüsselbund. Eine Sitzung, die als Sprungserver oder in einem SSH-Tunnel dient, lässt sich nicht löschen.
-- **Sitzungsleiste anzeigen** im Menü **Sitzungen** blendet die Seitenleiste ein und öffnet den Bereich **Sitzungen**.
+- **Gespeicherte Sitzungen öffnen** im Menü **Sitzungen** zeigt den Bereich **Sitzungen** der Seitenleiste und setzt den Cursor ins Suchfeld.
 
 ## Sitzungen exportieren
 

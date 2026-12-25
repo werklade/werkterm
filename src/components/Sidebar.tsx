@@ -10,16 +10,11 @@ import { Icon, type IconName } from "./Icon";
 import { FileBrowser, type BrowserTab } from "./FileBrowser";
 import type { TransferQueueHandle } from "../lib/transferQueue";
 import type { Settings } from "../lib/settings";
+import { sidebarSections as panels } from "../lib/sidebarSections";
 
 export type { BrowserTab } from "./FileBrowser";
 
-const panels: { name: TextKey; icon: IconName; placeholder: TextKey }[] = [
-  { name: "sidebar.sessions", icon: "star", placeholder: "sidebar.placeholder.sessions" },
-  { name: "sidebar.tools", icon: "tools", placeholder: "sidebar.placeholder.tools" },
-  { name: "sidebar.macros", icon: "macros", placeholder: "sidebar.placeholder.macros" },
-  { name: "sidebar.ssh", icon: "globe", placeholder: "sidebar.placeholder.ssh" },
-];
-import { useT, type TextKey } from "../i18n";
+import { useT } from "../i18n";
 import type { MenuItem } from "./MenuBar";
 const sidebarToolIcons: Partial<Record<string, IconName>> = {
   ...toolIcons,
