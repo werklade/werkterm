@@ -100,4 +100,6 @@ Rollback: Den alten Ordner im selben Dialog erneut wählen. Ist der Ordner nicht
 
 Anzeigeoptionen stehen nicht in den Einstellungen, sondern im Menü **Ansicht**: Menüleiste und Werkzeugleiste (**Menüleiste anzeigen**, **Werkzeugleiste anzeigen**, **Beides**), Größe der Werkzeugleiste (**Kleine Buttons**, **Standard**, **Standard mit Beschriftung**), **Kompaktmodus**, Seitenleiste (ein-/ausblenden, **Links**, **Rechts**), **Tab-Nummern anzeigen**, **Schließen-Button anzeigen**, **Monitoring-Leiste**, Schriftgröße und **Vollbild** (F11).
 
+Der **Kompaktmodus** blendet Menüleiste und Werkzeugleiste aus. Zurück geht es mit **Kompaktmodus beenden** rechts in der Statusleiste. F10 blendet das Menü vorübergehend ein, auch aus Terminal und Editor.
+
 Weiter: [Updates](updates.md)

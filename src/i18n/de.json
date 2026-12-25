@@ -258,6 +258,8 @@
   "app.multiExec.status.other": "MultiExec: {active} von {count} Terminals",
   "app.footer.cancelMacro": "Makro abbrechen",
   "app.footer.undo": "Rückgängig",
+  "app.footer.leaveCompact": "Kompaktmodus beenden",
+  "app.footer.leaveCompactHint": "Menüleiste und Werkzeugleiste wieder wie eingestellt anzeigen. F10 blendet nur das Menü kurz ein.",
   "app.footer.tunnels": "Tunnel: {count} aktiv",
   "app.footer.updateAvailable": "Version {version} verfügbar",
   "app.import.result.one": "{count} Sitzung importiert, {skipped} übersprungen",
