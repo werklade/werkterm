@@ -326,12 +326,35 @@ struct Resolved {
 }
 
 #[derive(Default)]
-struct PathCache {
+pub(super) struct PathCache {
     meta: HashMap<String, Option<FileMeta>>,
     targets: HashMap<String, String>,
+    inspections: usize,
+    count_reads: bool,
 }
 
 impl PathCache {
+    pub(super) fn for_scan() -> Self {
+        Self {
+            count_reads: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) async fn certificate_in_store(
+        &mut self,
+        discovery: &mut Discovery<'_, impl RemoteWrite>,
+        path: &str,
+        prefix: &str,
+    ) -> Option<String> {
+        let resolved = self.resolve(discovery, path, Some(prefix)).await.ok()?;
+        (resolved.path.starts_with(prefix)
+            && resolved
+                .meta
+                .is_some_and(|meta| meta.kind == FileKind::File))
+        .then_some(resolved.path)
+    }
+
     async fn meta(
         &mut self,
         remote: &mut Discovery<'_, impl RemoteWrite>,
@@ -340,10 +363,11 @@ impl PathCache {
         if let Some(meta) = self.meta.get(path) {
             return Ok(*meta);
         }
-        if self.meta.len() >= MAX_INSPECTIONS {
+        if self.inspections >= MAX_INSPECTIONS {
             return Err(read_error(ReadError::Limit));
         }
-        let meta = remote.inspect(path).await?;
+        self.inspections += 1;
+        let meta = remote.inspect_path(path, self.count_reads).await?;
         self.meta.insert(path.to_owned(), meta);
         Ok(meta)
     }
@@ -368,6 +392,7 @@ impl PathCache {
         &mut self,
         remote: &mut Discovery<'_, impl RemoteWrite>,
         input: &str,
+        store_prefix: Option<&str>,
     ) -> Result<Resolved, String> {
         // Resolve '..' after following any preceding symlink, as the remote filesystem does.
         let input = validate_resolution_path(input)?;
@@ -380,6 +405,9 @@ impl PathCache {
             match part.as_str() {
                 "" | "." => continue,
                 ".." => {
+                    if store_prefix.is_some_and(|prefix| !path.starts_with(prefix)) {
+                        return Err(error(UNSAFE));
+                    }
                     path.truncate(path.rfind('/').unwrap_or_default());
                     meta = None;
                     continue;
@@ -389,9 +417,18 @@ impl PathCache {
             path.push('/');
             path.push_str(&part);
             path_ok(&path).map_err(|_| error(UNSAFE))?;
+            // A scoped walk may inspect the store's ancestors, but may only follow links below it.
+            if store_prefix.is_some_and(|prefix| {
+                !path.starts_with(prefix) && !prefix.starts_with(&child_path(&path, ""))
+            }) {
+                return Err(error(UNSAFE));
+            }
             meta = self.meta(remote, &path).await?;
             match meta.map(|meta| meta.kind) {
                 Some(FileKind::Link) => {
+                    if store_prefix.is_some_and(|prefix| !path.starts_with(prefix)) {
+                        return Err(error(UNSAFE));
+                    }
                     if aliases.len() >= MAX_LINK_DEPTH {
                         return Err(error(UNRESOLVED));
                     }
@@ -660,7 +697,7 @@ struct Destinations<'a> {
 
 impl<R: RemoteWrite> Planner<'_, R> {
     async fn resolve(&mut self, path: &str) -> Result<Resolved, String> {
-        self.cache.resolve(&mut self.discovery, path).await
+        self.cache.resolve(&mut self.discovery, path, None).await
     }
 
     async fn require_file(&mut self, path: &str) -> Result<FileMeta, String> {
