@@ -103,6 +103,17 @@ export function normalizeDesign(input: unknown, fallback: Design = builtInDesign
     editor: group(value.editor, fallback.editor),
   };
 }
+/**
+ * Built-in design an own design most likely started from: the one sharing the most colors. Design files do not
+ * record their origin, so this also covers copies made by older versions. A tie goes to "Werklade Dunkel".
+ */
+export function designOrigin(design: Design): Design {
+  const colors = (d: Design) => (["ui", "terminal", "editor"] as const).flatMap(group => Object.entries(d[group]).map(([key, color]) => [`${group}.${key}`, String(color).toLowerCase()] as const));
+  const own = new Map(colors(design));
+  const shared = (candidate: Design) => colors(candidate).filter(([key, color]) => own.get(key) === color).length;
+  const start = normalizeDesign(builtInDesigns["Werklade Dunkel"]);
+  return Object.values(builtInDesigns).map(candidate => normalizeDesign(candidate)).reduce((best, candidate) => shared(candidate) > shared(best) ? candidate : best, start);
+}
 const users = new Map<string, Design>();
 export const designsChangedEvent = "werkterm-designs-changed";
 function changed() {

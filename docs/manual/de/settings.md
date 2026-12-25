@@ -65,7 +65,9 @@ Weitere Aktionen: **Duplizieren**, **Umbenennen**, **Löschen** (mit Rückfrage)
 
 Zurück zum Ausgangszustand:
 
-- **Änderungen verwerfen** stellt bei einem eigenen Design die Farben wieder her, die es beim Öffnen der Einstellungen hatte. Bei einer gerade angelegten Kopie sind das die Farben des mitgelieferten Designs.
+- **Änderungen verwerfen** stellt bei einem eigenen Design die Farben wieder her, die es beim Öffnen des Reiters **Design** hatte. Bei einer gerade angelegten Kopie sind das die Farben des mitgelieferten Designs.
+- **Auf Original zurücksetzen** gibt einem eigenen Design nach Rückfrage alle Farben des mitgelieferten Designs zurück, aus dem es entstanden ist; Name und Design bleiben. Als Original gilt das mitgelieferte Design mit den meisten gleichen Farben, die Rückfrage nennt es.
+- Der Pfeil neben einer geänderten Farbe setzt nur diese Farbe auf das Original zurück.
 - **Standarddesign verwenden** wechselt nach Rückfrage zu **Werklade Dunkel**. Das eigene Design bleibt erhalten und lässt sich wieder auswählen oder mit **Löschen** entfernen. Steht das Terminal-Farbschema auf **Aus Design**, zeigt auch das Terminal wieder die Standardfarben.
 
 ### Icon-Sets verwenden
