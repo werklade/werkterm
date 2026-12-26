@@ -360,11 +360,18 @@ impl Default for SshManager {
     }
 }
 
+enum AgentLogin {
+    Done,
+    /// The server accepted an agent key and wants a further factor.
+    FirstFactor,
+    No,
+}
+
 async fn agent_auth<H: client::Handler>(
     handle: &mut client::Handle<H>,
     user: &str,
     options: &options::SshOptions,
-) -> bool {
+) -> AgentLogin {
     use keys::agent::client::AgentClient;
     #[cfg(unix)]
     let agent = tokio::time::timeout(Duration::from_secs(2), AgentClient::connect_env())
@@ -377,14 +384,16 @@ async fn agent_auth<H: client::Handler>(
         .ok()
         .map(AgentClient::connect);
     #[cfg(not(any(unix, windows)))]
-    return false;
+    return AgentLogin::No;
     #[cfg(any(unix, windows))]
     {
-        let Some(mut agent) = agent else { return false };
+        let Some(mut agent) = agent else {
+            return AgentLogin::No;
+        };
         let Ok(Ok(identities)) =
             tokio::time::timeout(Duration::from_secs(2), agent.request_identities()).await
         else {
-            return false;
+            return AgentLogin::No;
         };
         let server_hash = handle
             .best_supported_rsa_hash()
@@ -392,6 +401,7 @@ async fn agent_auth<H: client::Handler>(
             .ok()
             .flatten()
             .flatten();
+        let mut login = AgentLogin::No;
         for key in identities {
             let public = key.public_key().into_owned();
             let hash = if public.algorithm().is_rsa() {
@@ -404,15 +414,19 @@ async fn agent_auth<H: client::Handler>(
             } else {
                 continue;
             };
-            if handle
+            match handle
                 .authenticate_publickey_with(user, public, hash, &mut agent)
                 .await
-                .is_ok_and(|r| r.success())
             {
-                return true;
+                Ok(client::AuthResult::Success) => return AgentLogin::Done,
+                Ok(client::AuthResult::Failure {
+                    partial_success: true,
+                    ..
+                }) => login = AgentLogin::FirstFactor,
+                _ => {}
             }
         }
-        false
+        login
     }
 }
 
@@ -480,10 +494,21 @@ async fn authenticate<H: client::Handler>(
     stored_password: Option<String>,
     options: &options::SshOptions,
 ) -> Result<(), String> {
-    if agent_auth(handle, &target.user, options).await {
-        return Ok(());
-    }
-    authenticate_without_agent(handle, target, prompter, session, stored_password, options).await
+    let key_accepted = match agent_auth(handle, &target.user, options).await {
+        AgentLogin::Done => return Ok(()),
+        AgentLogin::FirstFactor => true,
+        AgentLogin::No => false,
+    };
+    authenticate_without_agent(
+        handle,
+        target,
+        prompter,
+        session,
+        stored_password,
+        options,
+        key_accepted,
+    )
+    .await
 }
 
 async fn authenticate_without_agent<H: client::Handler>(
@@ -493,6 +518,7 @@ async fn authenticate_without_agent<H: client::Handler>(
     session: Option<&crate::sessions::SavedSession>,
     stored_password: Option<String>,
     options: &options::SshOptions,
+    key_accepted: bool,
 ) -> Result<(), String> {
     let auth = session
         .map(|session| &session.auth)
@@ -500,7 +526,8 @@ async fn authenticate_without_agent<H: client::Handler>(
         .unwrap_or_default();
     let paths = auth_key_paths(&auth)?;
     // The default key files are only candidates; a file the user chose is expected to work.
-    let chosen = matches!(auth, crate::sessions::SessionAuth::KeyFile { .. });
+    // Once the agent has passed the key factor, the server refuses every further key.
+    let chosen = !key_accepted && matches!(auth, crate::sessions::SessionAuth::KeyFile { .. });
     let mut notice = None;
     for path in paths {
         let unused = |reason| {
@@ -2733,7 +2760,12 @@ mod key_file_notice_tests {
     }
 
     /// Notice of the only password prompt during a login with this key file.
-    async fn login(path: &std::path::Path, options: &str, partial: bool) -> Option<KeyFileNotice> {
+    async fn login(
+        path: &std::path::Path,
+        options: &str,
+        partial: bool,
+        agent_key_accepted: bool,
+    ) -> Option<KeyFileNotice> {
         let (near, far) = tokio::io::duplex(64 * 1024);
         let config = Arc::new(server::Config {
             keys: vec![new_key()],
@@ -2764,6 +2796,7 @@ mod key_file_notice_tests {
             Some(&session),
             None,
             &options::parse(options).unwrap(),
+            agent_key_accepted,
         )
         .await
         .unwrap();
@@ -2801,7 +2834,7 @@ mod key_file_notice_tests {
         ] {
             let path = file(name);
             assert_eq!(
-                login(&path, options, false).await,
+                login(&path, options, false, false).await,
                 Some(KeyFileNotice {
                     path: path.display().to_string(),
                     reason,
@@ -2810,6 +2843,8 @@ mod key_file_notice_tests {
             );
         }
         // Accepted as the first of two factors.
-        assert_eq!(login(&file("valid"), "", true).await, None);
+        assert_eq!(login(&file("valid"), "", true, false).await, None);
+        // The agent already passed the key factor, the server refuses the file.
+        assert_eq!(login(&file("valid"), "", false, true).await, None);
     }
 }
