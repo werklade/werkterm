@@ -902,11 +902,12 @@ impl<P: crate::ssh::Prompter + ?Sized> crate::ssh::Prompter for CancelAwarePromp
         &self,
         kind: crate::ssh::SecretKind,
         label: String,
+        notice: Option<crate::ssh::KeyFileNotice>,
     ) -> crate::ssh::PromptFuture<Option<String>> {
         if self.rejected.load(Ordering::Relaxed) {
             return Box::pin(async { None });
         }
-        let future = self.inner.ask_secret(kind, label);
+        let future = self.inner.ask_secret(kind, label, notice);
         let rejected = self.rejected.clone();
         Box::pin(async move {
             let answer = future.await;

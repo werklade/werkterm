@@ -2,9 +2,15 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 
 export type HostKeyDecision = "reject" | "accept" | "replace" | "add";
 
+/** Why the key file chosen in the session did not log the user in; shown in the password prompt. */
+export interface KeyFileNotice {
+  path: string;
+  reason: "empty" | "missing" | "unreadable" | "format" | "locked" | "excluded" | "rejected";
+}
+
 export type SshPrompt =
   | { type: "hostKey"; requestId: number; host: string; port: number; keyType: string; fingerprint: string; stored: { line: number; keyType: string; fingerprint: string }[] }
-  | { type: "secret"; requestId: number; kind: "username" | "password" | "passphrase"; label: string };
+  | { type: "secret"; requestId: number; kind: "username" | "password" | "passphrase"; label: string; notice?: KeyFileNotice };
 
 export interface ConnectOptions {
   target: string;

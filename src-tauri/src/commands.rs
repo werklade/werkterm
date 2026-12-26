@@ -33,6 +33,8 @@ pub enum SshPrompt {
         request_id: u32,
         kind: &'static str,
         label: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notice: Option<crate::ssh::KeyFileNotice>,
     },
 }
 
@@ -248,7 +250,12 @@ impl Prompter for TauriPrompter {
         })
     }
 
-    fn ask_secret(&self, kind: SecretKind, label: String) -> PromptFuture<Option<String>> {
+    fn ask_secret(
+        &self,
+        kind: SecretKind,
+        label: String,
+        notice: Option<crate::ssh::KeyFileNotice>,
+    ) -> PromptFuture<Option<String>> {
         let token = self.connect_token;
         let owner = self.owner;
         let pending = Arc::clone(&self.pending);
@@ -267,6 +274,7 @@ impl Prompter for TauriPrompter {
                 request_id: request.id,
                 kind,
                 label,
+                notice,
             }) {
                 return None;
             }
@@ -1009,10 +1017,18 @@ mod tests {
             request_id: 8,
             kind: "password",
             label: "user@host".into(),
+            notice: Some(crate::ssh::KeyFileNotice {
+                path: "/keys/id_test".into(),
+                reason: crate::ssh::KeyFileProblem::Empty,
+            }),
         })
         .unwrap();
         assert_eq!(secret["type"], "secret");
         assert_eq!(secret["requestId"], 8);
+        assert_eq!(
+            secret["notice"],
+            serde_json::json!({ "path": "/keys/id_test", "reason": "empty" })
+        );
     }
     #[test]
     fn only_prompt_owner_can_take_the_answer() {
@@ -1037,6 +1053,7 @@ mod tests {
             request_id: secret.id,
             kind: "password",
             label: "user@host".into(),
+            notice: None,
         }));
         let main = pending.for_owner("main").unwrap();
         assert_eq!(main.ids, [host.id]);

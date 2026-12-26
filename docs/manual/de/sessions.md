@@ -21,6 +21,8 @@ Eine Sitzung öffnet sich per Doppelklick, per Enter oder über **Verbinden** im
 | **Benutzer** | Leer lassen: Werkterm fragt beim Verbinden |
 | **Anmeldung** | **Standard (Agent/~/.ssh)**, **Schlüsseldatei** (auch `.ppk`), **Passwort (im Schlüsselbund)**, **Beim Verbinden fragen** |
 
+Lässt sich bei **Schlüsseldatei** die gewählte Datei nicht verwenden (zum Beispiel leer, nicht gefunden oder vom Server abgelehnt), nennt der Passwortdialog Datei und Grund. Die Anmeldung mit Passwort bleibt möglich.
+
 Bei **Passwort (im Schlüsselbund)** bleibt das Feld **Passwort** leer, wenn das gespeicherte Passwort bleiben soll.
 
 Unter **Erweitert**:
