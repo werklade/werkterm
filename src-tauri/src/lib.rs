@@ -35,6 +35,7 @@ pub mod tunnels;
 pub mod ui_error;
 #[cfg(desktop)]
 mod updater;
+mod virtual_machine;
 mod window_bounds;
 
 use std::sync::Arc;
@@ -266,6 +267,7 @@ pub fn run() {
             commands::local_shell_name,
             commands::local_identity,
             commands::platform,
+            virtual_machine::virtual_machine,
             terminal_colors::import_mobaxterm_colors,
             editor::editor_open_remote,
             editor::editor_open_local,

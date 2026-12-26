@@ -59,7 +59,8 @@ An idle animation: after a period without input, penguins walk across the window
 - **Number of Tuxes**: the retro scenes of the designs show at most 6 (Lemminge), 5 (Hüpfer) or 3 (Gerüst) Tuxes.
 - **Speed** (**Slow**, **Normal**, **Fast**, **Very fast**) speeds up or slows down all scenes: walking, falling, digging and climbing.
 - **Fall speed** (**Slow**, **Normal**, **Fast**) and **Digging** (**Off**, **Low**, **Normal**, **High**) apply to the classic walker and the Lemminge. With **Off**, no Tux digs holes into the text.
-- **Performance**: **Normal** draws 30 frames per second. **Low** draws 15 frames per second and shows at most 2 Tuxes; this eases weak graphics and the desktop.
+- **Performance**: **Normal** draws 30 frames per second. **Low** draws 5 frames per second and shows at most 2 Tuxes; this eases computers without a graphics card. The Tuxes move at the same speed, but less smoothly. **Normal** brings back the number you set before.
+- **Virtual machines (Linux)**: if Werkterm detects a virtual machine, the Tux walker does not start by itself there, because the processor often draws the graphics. **Test now** and **Tools > Start Tux walker** still work. **Start by itself in this virtual machine anyway** allows the start after the idle time; the switch only appears in virtual machines and applies to this device.
 
 ## Fix serial permissions on Linux
 

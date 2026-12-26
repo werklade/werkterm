@@ -19,6 +19,8 @@ export interface Settings {
   tuxSpeed: "slow" | "normal" | "fast" | "faster"; tuxFall: "slow" | "normal" | "fast"; tuxDig: "off" | "low" | "normal" | "high";
   /** "low": 15 instead of 30 frames per second and at most 2 Tuxes, for weak graphics or busy compositors (#90). Per device (see localOnlyKeys): graphics differ between devices. */
   tuxPerformance: "normal" | "low";
+  /** Let the Tux walker start by itself in a virtual machine as well (Linux, per device). */
+  tuxInVm: boolean;
   logFolder: string; logAllSessions: boolean; logStripAnsi: boolean; pasteConfirm: import("./paste").PasteConfirm;
   pasteRemember: PasteRemember;
   copyOnSelect: boolean; rightClick: "menu" | "paste";
@@ -101,7 +103,7 @@ export const defaultSettings: Settings = {
   toolOpening: "tab",
   design: "Werklade Dunkel",
   iconSet: "Werklade",
-  tuxEnabled: true, tuxIdleMinutes: 10, tuxCount: 4, tuxSpeed: "normal", tuxFall: "normal", tuxDig: "normal", tuxPerformance: "normal",
+  tuxEnabled: true, tuxIdleMinutes: 10, tuxCount: 4, tuxSpeed: "normal", tuxFall: "normal", tuxDig: "normal", tuxPerformance: "normal", tuxInVm: false,
   logFolder: "", logAllSessions: false, logStripAnsi: true, pasteConfirm: "multiline", pasteRemember: emptyPasteRemember(),
   copyOnSelect: true, rightClick: "menu",
   confirmCloseSsh: true,
@@ -131,7 +133,7 @@ export function normalizeSettings(input: unknown): Settings {
     result.design = typeof v.design === "string" ? v.design.slice(0,60) : "Werkterm Dunkel";
     if (!("theme" in v)) result.theme = "Werkterm Dunkel";
   }
-  for (const key of ["tuxEnabled", "copyOnSelect", "logAllSessions", "logStripAnsi", "confirmCloseSsh", "followTerminalFolder", "shellIntegration", "sshPromptCommand", "monitoring", "cursorBlink", "promptHighlight", "localHostTitle", "sessionHostTitle", "lineTimestamps", "editorWrap", "confirmRemoteSave", "compact", "sidebarVisible", "sidebarRight", "tabNumbers", "tabClose", "updateCheckOnStart"] as const) if (typeof v[key] === "boolean") result[key] = v[key];
+  for (const key of ["tuxEnabled", "tuxInVm", "copyOnSelect", "logAllSessions", "logStripAnsi", "confirmCloseSsh", "followTerminalFolder", "shellIntegration", "sshPromptCommand", "monitoring", "cursorBlink", "promptHighlight", "localHostTitle", "sessionHostTitle", "lineTimestamps", "editorWrap", "confirmRemoteSave", "compact", "sidebarVisible", "sidebarRight", "tabNumbers", "tabClose", "updateCheckOnStart"] as const) if (typeof v[key] === "boolean") result[key] = v[key];
   for (const [key, min, max] of [["tuxIdleMinutes", 1, 120], ["tuxCount", 1, 8], ["fontSize", 8, 32], ["editorFontSize", 8, 32], ["lineHeight", 1, 2], ["scrollback", 1000, 100000]] as const) {
     const value = v[key]; if (typeof value === "number" && Number.isFinite(value)) result[key] = Math.max(min, Math.min(max, key === "lineHeight" ? value : Math.round(value)));
   }
@@ -175,7 +177,7 @@ export function loadSettings(): Settings {
 /** Writes the localStorage cache only; the file write is done by SettingsSync. */
 export function saveSettings(settings: Settings): void { try { localStorage.setItem(storageKey, JSON.stringify(normalizeSettings(settings))); } catch { /* Session settings remain usable. */ } }
 /** Settings that describe this device (local paths, language, update channel, interface size). They live in localStorage only, never in settings.json. */
-export const localOnlyKeys = ["logFolder", "language", "updateChannel", "uiScale", "certStoreFolder", "certProfileAssignments", "certOverviewView", "npmConnections", "serverConnections", "tuxPerformance"] as const;
+export const localOnlyKeys = ["logFolder", "language", "updateChannel", "uiScale", "certStoreFolder", "certProfileAssignments", "certOverviewView", "npmConnections", "serverConnections", "tuxPerformance", "tuxInVm"] as const;
 const isLocalKey = (key: string): boolean => (localOnlyKeys as readonly string[]).includes(key);
 /** JSON text of the shared settings file: normalized, without device-local keys. */
 export function serializeSettings(settings: Settings): string {
@@ -186,8 +188,8 @@ export function serializeSettings(settings: Settings): string {
 const localValues = (cacheText: string | null): Pick<Settings, typeof localOnlyKeys[number]> => {
   let settings = defaultSettings;
   try { settings = normalizeSettings(JSON.parse(cacheText ?? "null")); } catch { /* Use device defaults. */ }
-  const { logFolder, language, updateChannel, uiScale, certStoreFolder, certProfileAssignments, certOverviewView, npmConnections, serverConnections, tuxPerformance } = settings;
-  return { logFolder, language, updateChannel, uiScale, certStoreFolder, certProfileAssignments, certOverviewView, npmConnections, serverConnections, tuxPerformance };
+  const { logFolder, language, updateChannel, uiScale, certStoreFolder, certProfileAssignments, certOverviewView, npmConnections, serverConnections, tuxPerformance, tuxInVm } = settings;
+  return { logFolder, language, updateChannel, uiScale, certStoreFolder, certProfileAssignments, certOverviewView, npmConnections, serverConnections, tuxPerformance, tuxInVm };
 };
 
 const isPlainObject = (value: unknown): boolean => !!value && typeof value === "object" && !Array.isArray(value);
@@ -246,5 +248,5 @@ export function mergeSettings(base: Settings | null, mine: Settings, theirs: Set
     if (mineEntry === undefined) delete sessions[id]; else sessions[id] = mineEntry;
   }
   result.pasteRemember = { global, sessions };
-  return { ...normalizeSettings(result), logFolder: mine.logFolder, language: mine.language, updateChannel: mine.updateChannel, uiScale: mine.uiScale, certStoreFolder: mine.certStoreFolder, certProfileAssignments: mine.certProfileAssignments, certOverviewView: mine.certOverviewView, tuxPerformance: mine.tuxPerformance, npmConnections: mine.npmConnections, serverConnections: mine.serverConnections };
+  return { ...normalizeSettings(result), logFolder: mine.logFolder, language: mine.language, updateChannel: mine.updateChannel, uiScale: mine.uiScale, certStoreFolder: mine.certStoreFolder, certProfileAssignments: mine.certProfileAssignments, certOverviewView: mine.certOverviewView, tuxPerformance: mine.tuxPerformance, tuxInVm: mine.tuxInVm, npmConnections: mine.npmConnections, serverConnections: mine.serverConnections };
 }
