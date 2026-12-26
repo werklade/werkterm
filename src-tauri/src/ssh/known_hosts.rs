@@ -511,7 +511,12 @@ mod tests {
             assert_eq!(request.host, "user@host");
             Box::pin(std::future::ready(self.0))
         }
-        fn ask_secret(&self, _: SecretKind, _: String) -> PromptFuture<Option<String>> {
+        fn ask_secret(
+            &self,
+            _: SecretKind,
+            _: String,
+            _: Option<super::super::KeyFileNotice>,
+        ) -> PromptFuture<Option<String>> {
             panic!()
         }
     }

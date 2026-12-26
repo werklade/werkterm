@@ -17,7 +17,7 @@ export function SecretDialog({ prompt, onAnswer, title }: Props) {
   const cancel = () => { secret.reset(); onAnswer(null); };
   const labelKeys = { username: "secret.label.username", password: "secret.label.password", passphrase: "secret.label.passphrase" } as const;
   const label = title ?? t(labelKeys[prompt.kind], { label: prompt.label });
-  return <dialog ref={dialog} className="ssh-dialog" role="dialog" aria-modal="true" aria-labelledby="secret-title" onCancel={event => { event.preventDefault(); cancel(); }}>
+  return <dialog ref={dialog} className="ssh-dialog" role="dialog" aria-modal="true" aria-labelledby="secret-title" aria-describedby={prompt.notice ? "secret-notice" : undefined} onCancel={event => { event.preventDefault(); cancel(); }}>
     <form autoComplete="off" onSubmit={event => {
       event.preventDefault();
       const value = secret.value;
@@ -29,6 +29,7 @@ export function SecretDialog({ prompt, onAnswer, title }: Props) {
       onAnswer(value);
     }}>
       <h2 id="secret-title">{label}</h2>
+      {prompt.notice && <p id="secret-notice" className="secret-notice">{t(`secret.keyFile.${prompt.notice.reason}`, { path: prompt.notice.path })}</p>}
       {prompt.kind === "username" ? <input autoFocus required autoComplete="off" aria-label={label} value={secret.value} onChange={event => secret.change(event.target.value)} /> : <PasswordField autoFocus autoComplete="off" aria-label={label} value={secret.value} visible={secret.visible} onToggle={secret.toggle} onChange={event => secret.change(event.target.value)} />}
       <div className="dialog-actions">
         <button type="submit">{t("common.ok")}</button>

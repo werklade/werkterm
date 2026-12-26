@@ -130,6 +130,24 @@ pub enum SecretKind {
     Password,
     Passphrase,
 }
+/// Why the key file chosen in the session did not log the user in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyFileProblem {
+    Empty,
+    Missing,
+    Unreadable,
+    Format,
+    Locked,
+    Excluded,
+    Rejected,
+}
+/// Shown in the password prompt that follows an unused key file. Never holds file contents.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct KeyFileNotice {
+    pub path: String,
+    pub reason: KeyFileProblem,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HostKeyDecision {
@@ -150,7 +168,12 @@ pub struct HostKeyRequest {
 pub type PromptFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 pub trait Prompter: Send + Sync {
     fn confirm_host_key(&self, request: HostKeyRequest) -> PromptFuture<HostKeyDecision>;
-    fn ask_secret(&self, kind: SecretKind, label: String) -> PromptFuture<Option<String>>;
+    fn ask_secret(
+        &self,
+        kind: SecretKind,
+        label: String,
+        notice: Option<KeyFileNotice>,
+    ) -> PromptFuture<Option<String>>;
 }
 
 #[derive(Debug)]
@@ -337,11 +360,18 @@ impl Default for SshManager {
     }
 }
 
+enum AgentLogin {
+    Done,
+    /// The server accepted an agent key and wants a further factor.
+    FirstFactor,
+    No,
+}
+
 async fn agent_auth<H: client::Handler>(
     handle: &mut client::Handle<H>,
     user: &str,
     options: &options::SshOptions,
-) -> bool {
+) -> AgentLogin {
     use keys::agent::client::AgentClient;
     #[cfg(unix)]
     let agent = tokio::time::timeout(Duration::from_secs(2), AgentClient::connect_env())
@@ -354,14 +384,16 @@ async fn agent_auth<H: client::Handler>(
         .ok()
         .map(AgentClient::connect);
     #[cfg(not(any(unix, windows)))]
-    return false;
+    return AgentLogin::No;
     #[cfg(any(unix, windows))]
     {
-        let Some(mut agent) = agent else { return false };
+        let Some(mut agent) = agent else {
+            return AgentLogin::No;
+        };
         let Ok(Ok(identities)) =
             tokio::time::timeout(Duration::from_secs(2), agent.request_identities()).await
         else {
-            return false;
+            return AgentLogin::No;
         };
         let server_hash = handle
             .best_supported_rsa_hash()
@@ -369,6 +401,7 @@ async fn agent_auth<H: client::Handler>(
             .ok()
             .flatten()
             .flatten();
+        let mut login = AgentLogin::No;
         for key in identities {
             let public = key.public_key().into_owned();
             let hash = if public.algorithm().is_rsa() {
@@ -381,15 +414,19 @@ async fn agent_auth<H: client::Handler>(
             } else {
                 continue;
             };
-            if handle
+            match handle
                 .authenticate_publickey_with(user, public, hash, &mut agent)
                 .await
-                .is_ok_and(|r| r.success())
             {
-                return true;
+                Ok(client::AuthResult::Success) => return AgentLogin::Done,
+                Ok(client::AuthResult::Failure {
+                    partial_success: true,
+                    ..
+                }) => login = AgentLogin::FirstFactor,
+                _ => {}
             }
         }
-        false
+        login
     }
 }
 
@@ -415,6 +452,40 @@ async fn key_file_algorithm(path: PathBuf) -> Option<keys::Algorithm> {
     .flatten()
 }
 
+enum KeyFileError {
+    Encrypted,
+    Unusable(KeyFileProblem),
+}
+
+/// Loads a key file without a passphrase; blocking.
+fn load_key_file(path: &std::path::Path) -> Result<keys::PrivateKey, KeyFileError> {
+    use std::io::ErrorKind;
+    let text = std::fs::read_to_string(path).map_err(|error| {
+        KeyFileError::Unusable(match error.kind() {
+            ErrorKind::NotFound => KeyFileProblem::Missing,
+            // Binary data, for example a DER file.
+            ErrorKind::InvalidData => KeyFileProblem::Format,
+            _ => KeyFileProblem::Unreadable,
+        })
+    })?;
+    if text.trim().is_empty() {
+        return Err(KeyFileError::Unusable(KeyFileProblem::Empty));
+    }
+    if text.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
+        || text.contains("Proc-Type: 4,ENCRYPTED")
+        || (text.starts_with("PuTTY-User-Key-File-")
+            && !text
+                .lines()
+                .any(|line| line.trim_end() == "Encryption: none"))
+    {
+        return Err(KeyFileError::Encrypted);
+    }
+    keys::decode_secret_key(&text, None).map_err(|error| match error {
+        keys::Error::KeyIsEncrypted => KeyFileError::Encrypted,
+        _ => KeyFileError::Unusable(KeyFileProblem::Format),
+    })
+}
+
 async fn authenticate<H: client::Handler>(
     handle: &mut client::Handle<H>,
     target: &SshTarget,
@@ -423,43 +494,65 @@ async fn authenticate<H: client::Handler>(
     stored_password: Option<String>,
     options: &options::SshOptions,
 ) -> Result<(), String> {
-    if agent_auth(handle, &target.user, options).await {
-        return Ok(());
-    }
+    let key_accepted = match agent_auth(handle, &target.user, options).await {
+        AgentLogin::Done => return Ok(()),
+        AgentLogin::FirstFactor => true,
+        AgentLogin::No => false,
+    };
+    authenticate_without_agent(
+        handle,
+        target,
+        prompter,
+        session,
+        stored_password,
+        options,
+        key_accepted,
+    )
+    .await
+}
+
+async fn authenticate_without_agent<H: client::Handler>(
+    handle: &mut client::Handle<H>,
+    target: &SshTarget,
+    prompter: &dyn Prompter,
+    session: Option<&crate::sessions::SavedSession>,
+    stored_password: Option<String>,
+    options: &options::SshOptions,
+    key_accepted: bool,
+) -> Result<(), String> {
     let auth = session
         .map(|session| &session.auth)
         .cloned()
         .unwrap_or_default();
     let paths = auth_key_paths(&auth)?;
+    // The default key files are only candidates; a file the user chose is expected to work.
+    // Once the agent has passed the key factor, the server refuses every further key.
+    let chosen = !key_accepted && matches!(auth, crate::sessions::SessionAuth::KeyFile { .. });
+    let mut notice = None;
     for path in paths {
+        let unused = |reason| {
+            chosen.then(|| KeyFileNotice {
+                path: path.display().to_string(),
+                reason,
+            })
+        };
         let key_path = path.clone();
-        let initial = tokio::task::spawn_blocking(move || {
-            if std::fs::read_to_string(&key_path).is_ok_and(|text| {
-                text.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
-                    || text.contains("Proc-Type: 4,ENCRYPTED")
-                    || (text.starts_with("PuTTY-User-Key-File-")
-                        && !text
-                            .lines()
-                            .any(|line| line.trim_end() == "Encryption: none"))
-            }) {
-                return Err(keys::Error::KeyIsEncrypted);
-            }
-            keys::load_secret_key(key_path, None)
-        })
-        .await
-        .map_err(|_| ui_code("SSH_KEY_LOAD"))?;
+        let initial = tokio::task::spawn_blocking(move || load_key_file(&key_path))
+            .await
+            .map_err(|_| ui_code("SSH_KEY_LOAD"))?;
         let key = match initial {
             Ok(key) => Some(key),
-            Err(keys::Error::KeyIsEncrypted)
+            Err(KeyFileError::Encrypted)
                 if options.restricts_user_keys()
                     && key_file_algorithm(path.clone())
                         .await
                         .is_some_and(|algorithm| !options.accepts_key(&algorithm)) =>
             {
                 // PubkeyAcceptedAlgorithms excludes this key type: no passphrase prompt.
+                notice = unused(KeyFileProblem::Excluded);
                 None
             }
-            Err(keys::Error::KeyIsEncrypted) => {
+            Err(KeyFileError::Encrypted) => {
                 let mut key = None;
                 for _ in 0..3 {
                     let Some(secret) = prompter
@@ -472,6 +565,7 @@ async fn authenticate<H: client::Handler>(
                                 target.port,
                                 path.display()
                             ),
+                            None,
                         )
                         .await
                     else {
@@ -490,9 +584,15 @@ async fn authenticate<H: client::Handler>(
                         break;
                     }
                 }
+                if key.is_none() {
+                    notice = unused(KeyFileProblem::Locked);
+                }
                 key
             }
-            Err(_) => None,
+            Err(KeyFileError::Unusable(reason)) => {
+                notice = unused(reason);
+                None
+            }
         };
         if let Some(key) = key {
             let server_hash = handle
@@ -503,23 +603,32 @@ async fn authenticate<H: client::Handler>(
             let hash = if key.algorithm().is_rsa() {
                 match options.rsa_hash(server_hash) {
                     Some(hash) => hash,
-                    None => continue,
+                    None => {
+                        notice = unused(KeyFileProblem::Excluded);
+                        continue;
+                    }
                 }
             } else if options.accepts_key(&key.algorithm()) {
                 server_hash
             } else {
+                notice = unused(KeyFileProblem::Excluded);
                 continue;
             };
-            if handle
+            match handle
                 .authenticate_publickey(
                     &target.user,
                     keys::PrivateKeyWithHashAlg::new(Arc::new(key), hash),
                 )
                 .await
                 .map_err(|error| UiError::new("SSH_AUTH_FAILED").detail(error))?
-                .success()
             {
-                return Ok(());
+                client::AuthResult::Success => return Ok(()),
+                // The key was accepted, the server only wants a second factor.
+                client::AuthResult::Failure {
+                    partial_success: true,
+                    ..
+                } => notice = None,
+                client::AuthResult::Failure { .. } => notice = unused(KeyFileProblem::Rejected),
             }
         }
     }
@@ -535,6 +644,7 @@ async fn authenticate<H: client::Handler>(
             .ask_secret(
                 SecretKind::Password,
                 format!("{}@{}:{}", target.user, target.host, target.port),
+                notice.clone(),
             )
             .await
         else {
@@ -683,6 +793,7 @@ async fn hop_target(
             .ask_secret(
                 SecretKind::Username,
                 format!("{} ({}:{})", session.name, session.host, session.port),
+                None,
             )
             .await
             .filter(|user| !user.trim().is_empty())
@@ -762,8 +873,13 @@ impl Prompter for TrackedPrompter {
             result
         })
     }
-    fn ask_secret(&self, kind: SecretKind, label: String) -> PromptFuture<Option<String>> {
-        let future = self.inner.ask_secret(kind, label);
+    fn ask_secret(
+        &self,
+        kind: SecretKind,
+        label: String,
+        notice: Option<KeyFileNotice>,
+    ) -> PromptFuture<Option<String>> {
+        let future = self.inner.ask_secret(kind, label, notice);
         let active = self.active.clone();
         let mut canceled = self.canceled.clone();
         Box::pin(async move {
@@ -2092,7 +2208,12 @@ mod tests {
             fn confirm_host_key(&self, _: HostKeyRequest) -> PromptFuture<HostKeyDecision> {
                 panic!("target resolution must not contact a server")
             }
-            fn ask_secret(&self, kind: SecretKind, label: String) -> PromptFuture<Option<String>> {
+            fn ask_secret(
+                &self,
+                kind: SecretKind,
+                label: String,
+                _: Option<KeyFileNotice>,
+            ) -> PromptFuture<Option<String>> {
                 assert!(matches!(kind, SecretKind::Username));
                 self.labels.lock().unwrap().push(label);
                 let answer = self.answer.map(str::to_owned);
@@ -2134,7 +2255,12 @@ mod tests {
         fn confirm_host_key(&self, _: HostKeyRequest) -> PromptFuture<HostKeyDecision> {
             Box::pin(async { HostKeyDecision::Reject })
         }
-        fn ask_secret(&self, _: SecretKind, _: String) -> PromptFuture<Option<String>> {
+        fn ask_secret(
+            &self,
+            _: SecretKind,
+            _: String,
+            _: Option<KeyFileNotice>,
+        ) -> PromptFuture<Option<String>> {
             Box::pin(async { None })
         }
     }
@@ -2466,7 +2592,12 @@ mod tests {
         fn confirm_host_key(&self, _: HostKeyRequest) -> PromptFuture<HostKeyDecision> {
             Box::pin(async { HostKeyDecision::Accept })
         }
-        fn ask_secret(&self, kind: SecretKind, _label: String) -> PromptFuture<Option<String>> {
+        fn ask_secret(
+            &self,
+            kind: SecretKind,
+            _label: String,
+            _: Option<KeyFileNotice>,
+        ) -> PromptFuture<Option<String>> {
             Box::pin(async move {
                 match kind {
                     SecretKind::Password => std::env::var("WERKTERM_TEST_SSH_PASSWORD").ok(),
@@ -2560,5 +2691,160 @@ mod saved_auth_tests {
             .unwrap(),
             vec![directory.join("test.ppk")]
         );
+    }
+}
+
+#[cfg(test)]
+mod key_file_notice_tests {
+    use super::*;
+    use crate::sessions::SessionAuth;
+    use russh::server;
+
+    struct Server {
+        partial: bool,
+    }
+    impl server::Handler for Server {
+        type Error = russh::Error;
+        async fn auth_password(&mut self, _: &str, _: &str) -> Result<server::Auth, russh::Error> {
+            Ok(server::Auth::Accept)
+        }
+        async fn auth_publickey(
+            &mut self,
+            _: &str,
+            _: server::VerifiedPublicKey<'_>,
+        ) -> Result<server::Auth, russh::Error> {
+            Ok(server::Auth::Reject {
+                proceed_with_methods: None,
+                partial_success: self.partial,
+            })
+        }
+    }
+    struct Trusting;
+    impl client::Handler for Trusting {
+        type Error = russh::Error;
+        async fn check_server_key(
+            &mut self,
+            _: &keys::PublicKeyOrCertificate,
+        ) -> Result<bool, russh::Error> {
+            Ok(true)
+        }
+    }
+    /// Declines passphrases, answers passwords and records the notice.
+    #[derive(Default)]
+    struct Recorder(std::sync::Mutex<Vec<Option<KeyFileNotice>>>);
+    impl Prompter for Recorder {
+        fn confirm_host_key(&self, _: HostKeyRequest) -> PromptFuture<HostKeyDecision> {
+            panic!()
+        }
+        fn ask_secret(
+            &self,
+            kind: SecretKind,
+            _: String,
+            notice: Option<KeyFileNotice>,
+        ) -> PromptFuture<Option<String>> {
+            if !matches!(kind, SecretKind::Password) {
+                assert!(notice.is_none());
+                return Box::pin(async { None });
+            }
+            self.0.lock().unwrap().push(notice);
+            Box::pin(async { Some("test".into()) })
+        }
+    }
+
+    fn new_key() -> keys::PrivateKey {
+        keys::PrivateKey::random(&mut keys::key::safe_rng(), keys::Algorithm::Ed25519).unwrap()
+    }
+    fn write_key(path: &std::path::Path, key: &keys::PrivateKey) {
+        let text = key.to_openssh(keys::ssh_key::LineEnding::LF).unwrap();
+        std::fs::write(path, text.as_bytes()).unwrap();
+    }
+
+    /// Notice of the only password prompt during a login with this key file.
+    async fn login(
+        path: &std::path::Path,
+        options: &str,
+        partial: bool,
+        agent_key_accepted: bool,
+    ) -> Option<KeyFileNotice> {
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        let config = Arc::new(server::Config {
+            keys: vec![new_key()],
+            auth_rejection_time: Duration::ZERO,
+            ..Default::default()
+        });
+        let server = tokio::spawn(server::run_stream(config, far, Server { partial }));
+        let mut handle = client::connect_stream(Arc::default(), near, Trusting)
+            .await
+            .unwrap();
+        let session: crate::sessions::SavedSession = serde_json::from_value(serde_json::json!({
+            "id": "s", "name": "S", "folder": "", "host": "example.invalid", "port": 22,
+            "user": "u", "auth": { "type": "ask" }, "source": null
+        }))
+        .unwrap();
+        let session = crate::sessions::SavedSession {
+            auth: SessionAuth::KeyFile {
+                path: path.display().to_string(),
+            },
+            ..session
+        };
+        let recorder = Recorder::default();
+        // The agent is left out: a test must not use the keys of the person running it.
+        authenticate_without_agent(
+            &mut handle,
+            &"u@example.invalid".parse().unwrap(),
+            &recorder,
+            Some(&session),
+            None,
+            &options::parse(options).unwrap(),
+            agent_key_accepted,
+        )
+        .await
+        .unwrap();
+        server.abort();
+        let mut notices = recorder.0.into_inner().unwrap();
+        assert_eq!(notices.len(), 1);
+        notices.remove(0)
+    }
+
+    #[tokio::test]
+    async fn password_prompt_names_the_unused_key_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = |name: &str| directory.path().join(name);
+        std::fs::write(file("empty"), "").unwrap();
+        std::fs::write(file("blank"), " \r\n").unwrap();
+        std::fs::write(file("text"), "no key").unwrap();
+        std::fs::write(file("binary"), [0xff, 0xfe, 0x00]).unwrap();
+        std::fs::create_dir(file("folder")).unwrap();
+        let key = new_key();
+        write_key(&file("valid"), &key);
+        let locked = key.encrypt(&mut keys::key::safe_rng(), "secret").unwrap();
+        write_key(&file("locked"), &locked);
+        let rsa_only = "PubkeyAcceptedAlgorithms=rsa-sha2-512";
+        for (name, options, reason) in [
+            ("empty", "", KeyFileProblem::Empty),
+            ("blank", "", KeyFileProblem::Empty),
+            ("absent", "", KeyFileProblem::Missing),
+            ("folder", "", KeyFileProblem::Unreadable),
+            ("text", "", KeyFileProblem::Format),
+            ("binary", "", KeyFileProblem::Format),
+            ("locked", "", KeyFileProblem::Locked),
+            ("valid", rsa_only, KeyFileProblem::Excluded),
+            ("locked", rsa_only, KeyFileProblem::Excluded),
+            ("valid", "", KeyFileProblem::Rejected),
+        ] {
+            let path = file(name);
+            assert_eq!(
+                login(&path, options, false, false).await,
+                Some(KeyFileNotice {
+                    path: path.display().to_string(),
+                    reason,
+                }),
+                "{name}"
+            );
+        }
+        // Accepted as the first of two factors.
+        assert_eq!(login(&file("valid"), "", true, false).await, None);
+        // The agent already passed the key factor, the server refuses the file.
+        assert_eq!(login(&file("valid"), "", false, true).await, None);
     }
 }

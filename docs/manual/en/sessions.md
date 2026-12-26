@@ -21,6 +21,8 @@ A session opens with a double-click, with Enter or with **Connect** in the conte
 | **User** | Leave empty: Werkterm asks when connecting |
 | **Authentication** | **Default (agent/~/.ssh)**, **Key file** (also `.ppk`), **Password (in keyring)**, **Ask when connecting** |
 
+If the file chosen under **Key file** cannot be used (for example empty, not found or rejected by the server), the password dialog names the file and the reason. Logging in with a password remains possible.
+
 With **Password (in keyring)**, leave the **Password** field empty to keep the stored password.
 
 Under **Advanced**:

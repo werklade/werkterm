@@ -186,6 +186,7 @@ impl crate::ssh::Prompter for RejectPrompter {
         &self,
         _: crate::ssh::SecretKind,
         _: String,
+        _: Option<crate::ssh::KeyFileNotice>,
     ) -> crate::ssh::PromptFuture<Option<String>> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         Box::pin(async { None })
@@ -217,7 +218,7 @@ async fn canceled_prompt_prevents_further_prompts() {
     assert!(rejected.load(Ordering::Relaxed));
     assert!(
         prompter
-            .ask_secret(crate::ssh::SecretKind::Password, "password".into())
+            .ask_secret(crate::ssh::SecretKind::Password, "password".into(), None)
             .await
             .is_none()
     );

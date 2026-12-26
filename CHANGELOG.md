@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- SSH: if the key file chosen in a session cannot be used, the password prompt now names the file and the reason: empty, not found, not readable, unknown format, not unlocked, key type not allowed by the SSH options, or rejected by the server. Before, Werkterm asked for the password without a word (issue #108).
 - Designs: deleting an own design and "Standarddesign verwenden" (Use default design) work again, as do deleting an icon set and removing an imported font. The main window lacked the permission for the confirmation dialog, so all four were rejected (issue #93).
 
 - Designs: "Auf Original zurücksetzen" (Reset to original) gives an own design all colors of the built-in design it started from, and a button next to each changed color resets just that one. "Änderungen verwerfen" (Discard changes) only knew the state from when the page was opened (issue #93).
