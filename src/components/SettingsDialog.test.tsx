@@ -116,4 +116,7 @@ it("offers the start in a virtual machine only there (#90)", () => {
   expect(input.props.checked).toBe(false);
   (input.props.onChange as (event: { target: { checked: boolean } }) => void)({ target: { checked: true } });
   expect(settings.tuxInVm).toBe(true);
+  expect(input.props.disabled).toBe(false);
+  settings = { ...settings, tuxEnabled: false };
+  expect(nodes(label()!.props.children as ReactNode)[0].props.disabled).toBe(true);
 });

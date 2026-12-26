@@ -1640,7 +1640,7 @@
   "settings.tabs.label": "Settings sections",
   "settings.tux.heading": "Tux walker",
   "settings.tux.enable": "Enable Tux walker",
-  "settings.tux.vm.note": "Virtual machine detected: the Tux walker does not start by itself here, because the processor often draws the graphics there. “Test now” still works.",
+  "settings.tux.vm.note": "Virtual machine detected: by default the Tux walker does not start by itself here, because the processor often draws the graphics there. “Test now” still works.",
   "settings.tux.vm.start": "Start by itself in this virtual machine anyway",
   "settings.tux.idle": "Idle time (minutes)",
   "settings.tux.count": "Number of Tuxes",

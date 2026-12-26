@@ -64,7 +64,7 @@ export function SettingsDialog({ settings, onChange, onClose, onClearRecents, ta
   const current = useRef(settings); current.current = settings;
   const change = (patch: Partial<Settings>) => onChange(normalizeSettings({ ...current.current, ...patch }));
   const number = (label: string, key: "fontSize" | "lineHeight" | "scrollback" | "editorFontSize" | "tuxIdleMinutes" | "tuxCount", min: number, max: number, step = 1) => <NumberSetting key={key} label={label} value={Math.min(settings[key], max)} min={min} max={max} step={step} disabled={!settings.tuxEnabled && (key === "tuxIdleMinutes" || key === "tuxCount")} onValue={value => change({ [key]: value })} />;
-  const check = (label: string, key: "tuxEnabled" | "tuxInVm" | "copyOnSelect" | "cursorBlink" | "promptHighlight" | "localHostTitle" | "sessionHostTitle" | "lineTimestamps" | "editorWrap" | "confirmRemoteSave" | "confirmCloseSsh" | "logAllSessions" | "logStripAnsi") => <label className="settings-check"><input type="checkbox" checked={settings[key]} onChange={e => change({ [key]: e.target.checked })} />{label}</label>;
+  const check = (label: string, key: "tuxEnabled" | "tuxInVm" | "copyOnSelect" | "cursorBlink" | "promptHighlight" | "localHostTitle" | "sessionHostTitle" | "lineTimestamps" | "editorWrap" | "confirmRemoteSave" | "confirmCloseSsh" | "logAllSessions" | "logStripAnsi") => <label className="settings-check"><input type="checkbox" checked={settings[key]} disabled={key === "tuxInVm" && !settings.tuxEnabled} onChange={e => change({ [key]: e.target.checked })} />{label}</label>;
   const importColors = async () => {
     setBusy(true); setError("");
     try {

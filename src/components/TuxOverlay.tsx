@@ -250,7 +250,7 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
     const activity = () => {
       const now = performance.now();
       clock.activity(now);
-      if (running && retroSim && !exitSince) { retroSim.exit(); exitSince = now; exitTimer = setTimeout(clear, EXIT_MAX); }
+      if (running && retroSim && !exitSince) { retroSim.exit(); due = 0 /* Show the exit at once, also at 5 frames per second. */; exitSince = now; exitTimer = setTimeout(clear, EXIT_MAX); }
       else if (!exitSince || now - exitSince > EXIT_GRACE) clear();
       schedule();
     };

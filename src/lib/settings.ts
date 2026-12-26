@@ -17,7 +17,7 @@ export interface Settings {
   iconSet: string;
   tuxEnabled: boolean; tuxIdleMinutes: number; tuxCount: number;
   tuxSpeed: "slow" | "normal" | "fast" | "faster"; tuxFall: "slow" | "normal" | "fast"; tuxDig: "off" | "low" | "normal" | "high";
-  /** "low": 15 instead of 30 frames per second and at most 2 Tuxes, for weak graphics or busy compositors (#90). Per device (see localOnlyKeys): graphics differ between devices. */
+  /** "low": 5 instead of 30 frames per second and at most 2 Tuxes, for computers without a graphics card (#90). Per device (see localOnlyKeys): graphics differ between devices. */
   tuxPerformance: "normal" | "low";
   /** Let the Tux walker start by itself in a virtual machine as well (Linux, per device). */
   tuxInVm: boolean;

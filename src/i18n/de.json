@@ -1640,7 +1640,7 @@
   "settings.tabs.label": "Einstellungsbereiche",
   "settings.tux.heading": "Tux-Wanderer",
   "settings.tux.enable": "Tux-Wanderer aktivieren",
-  "settings.tux.vm.note": "Virtuelle Maschine erkannt: Der Tux-Wanderer startet hier nicht von selbst, weil dort oft der Prozessor die Grafik berechnet. „Jetzt testen“ geht weiterhin.",
+  "settings.tux.vm.note": "Virtuelle Maschine erkannt: Der Tux-Wanderer startet hier normalerweise nicht von selbst, weil dort oft der Prozessor die Grafik berechnet. „Jetzt testen“ geht weiterhin.",
   "settings.tux.vm.start": "In dieser virtuellen Maschine trotzdem von selbst starten",
   "settings.tux.idle": "Inaktivität (Minuten)",
   "settings.tux.count": "Anzahl Tuxe",
