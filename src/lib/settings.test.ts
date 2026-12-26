@@ -14,6 +14,11 @@ it("normalizes Tux settings with defaults and finite minute bounds", () => {
   expect(normalizeSettings({ tuxPerformance: "turbo" }).tuxPerformance).toBe("normal");
   // Per device: not written to the shared settings file.
   expect(JSON.parse(serializeSettings({ ...defaultSettings, tuxPerformance: "low" }))).not.toHaveProperty("tuxPerformance");
+  // Start in a virtual machine (#90): off by default, per device.
+  expect(normalizeSettings({}).tuxInVm).toBe(false);
+  expect(normalizeSettings({ tuxInVm: true }).tuxInVm).toBe(true);
+  expect(normalizeSettings({ tuxInVm: "yes" }).tuxInVm).toBe(false);
+  expect(JSON.parse(serializeSettings({ ...defaultSettings, tuxInVm: true }))).not.toHaveProperty("tuxInVm");
   expect(normalizeSettings({ tuxIdleMinutes: 1.6 }).tuxIdleMinutes).toBe(2);
   for (const value of [NaN, Infinity, "5", null]) expect(normalizeSettings({ tuxEnabled: "false", tuxIdleMinutes: value })).toMatchObject({ tuxEnabled: true, tuxIdleMinutes: 10 });
 });

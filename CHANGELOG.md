@@ -18,11 +18,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - AppImage: `THIRD-PARTY-APPIMAGE.md` lists the system libraries the AppImage bundles from Ubuntu 24.04 (GTK, WebKitGTK, GStreamer and their dependencies) and the parts of the AppImage runtime, with package, version and license texts. The source code of the libraries under the GNU GPL, LGPL or another copyleft license is available as one archive on its own permanent GitHub release, and the file contains a written offer. The release build writes the list from the actual AppImage and checks it. The GStreamer plugins aasink and cacasink (ASCII-art video output) are no longer bundled (issue #103).
 - Packages ship `THIRD-PARTY-LIBRARIES.md` with the license texts of all Rust crates and npm packages compiled into Werkterm. `npm run third-party` generates it with cargo-about; the release build checks that it is up to date and that every license is on the allow-list (issue #102).
 - SSH: very old servers that only offer DSA host keys (`ssh-dss`) can be reached by explicit opt-in. In the session's advanced SSH options, `HostKeyAlgorithms=+ssh-dss` accepts a DSA host key and `PubkeyAcceptedAlgorithms=+ssh-dss` allows DSA user keys. `ssh-dss` is never used without the option and is listed as a weak algorithm in the terminal when active (issue #100).
-- Tux walker: Settings > Terminal > Tux walker > "Leistung" (Performance). "Sparsam" (Low) draws 15 instead of 30 frames per second and shows at most 2 Tuxes, also in the retro designs. The setting is kept per device (issue #90).
+- Tux walker: Settings > Terminal > Tux walker > "Leistung" (Performance). "Sparsam" (Low) draws 5 instead of 30 frames per second and shows at most 2 Tuxes, also in the retro designs; the Tuxes keep their speed and the number set for "Normal" is kept. The setting is stored per device (issue #90).
 
 ### Changed
 
-- Tux walker: the retro designs only repaint what moves. The text cover (soil, bricks, girders) lives on its own layer that is redrawn only when it changes; in a 120×40 test scene about 6 % of the area is repainted per frame instead of all of it. This lowers the load on the desktop compositor. Frames now follow a fixed rate; before, 60 Hz displays got only about 20 frames per second (issue #90).
+- Tux walker: in a virtual machine under Linux it no longer starts by itself, because the processor often draws the graphics there. "Jetzt testen" (Test now) still works, and a switch that only appears in virtual machines allows the start after the idle time on this device (issue #90).
+- Tux walker: the retro designs only repaint what moves. The text cover (soil, bricks, girders) lives on its own layer that is redrawn only when it changes; in a 120×40 test scene about 6 % of the area is repainted per frame instead of all of it. Frames now follow a fixed rate; before, 60 Hz displays got only about 20 frames per second (issue #90).
 
 ### Fixed
 

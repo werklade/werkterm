@@ -59,7 +59,8 @@ Eine Leerlauf-Animation: Nach einer Zeit ohne Eingabe laufen Pinguine über das 
 - **Anzahl Tuxe**: Die Retro-Szenen der Designs zeigen höchstens 6 (Lemminge), 5 (Hüpfer) bzw. 3 (Gerüst) Tuxe.
 - **Tempo** (**Langsam**, **Normal**, **Schnell**, **Sehr schnell**) beschleunigt oder verlangsamt alle Szenen: Laufen, Fallen, Graben und Klettern.
 - **Fallgeschwindigkeit** (**Langsam**, **Normal**, **Schnell**) und **Grablust** (**Aus**, **Wenig**, **Normal**, **Viel**) wirken im klassischen Wanderer und bei den Lemmingen. Mit **Aus** gräbt kein Tux Löcher in den Text.
-- **Leistung**: **Normal** zeichnet 30 Bilder pro Sekunde. **Sparsam** zeichnet 15 Bilder pro Sekunde und zeigt höchstens 2 Tuxe; das entlastet schwache Grafik und den Desktop.
+- **Leistung**: **Normal** zeichnet 30 Bilder pro Sekunde. **Sparsam** zeichnet 5 Bilder pro Sekunde und zeigt höchstens 2 Tuxe; das entlastet Rechner ohne Grafikkarte. Die Tuxe laufen gleich schnell, aber ruckeliger. Mit **Normal** gilt wieder die vorher eingestellte Anzahl.
+- **Virtuelle Maschinen (Linux)**: Erkennt Werkterm eine virtuelle Maschine, startet der Tux-Wanderer dort nicht von selbst, weil oft der Prozessor die Grafik berechnet. **Jetzt testen** und **Werkzeuge > Tux-Wanderer starten** gehen weiterhin. **In dieser virtuellen Maschine trotzdem von selbst starten** erlaubt den Start nach der Inaktivität; der Schalter erscheint nur in virtuellen Maschinen und gilt für dieses Gerät.
 
 ## Serielle Rechte unter Linux
 

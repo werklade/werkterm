@@ -8,7 +8,9 @@ vi.mock("react", async original => ({
   useRef: () => host.canvas,
   useEffect: (effect: () => void | (() => void)) => { const cleanup = effect(); if (cleanup) host.cleanups.push(cleanup); },
 }));
-import { sceneColumns, TUX_PERFORMANCE, TuxOverlay } from "./TuxOverlay";
+import * as simulation from "../lib/tux/simulation";
+import { LemmingeSim } from "../lib/tux/lemminge";
+import { sceneColumns, TUX_PERFORMANCE, TuxOverlay, tuxTestEvent } from "./TuxOverlay";
 
 // Any other drawing call of the scene is a no-op mock.
 const contextBase: Record<string | symbol, unknown> = { clearRect: vi.fn(), setTransform: vi.fn(), save: vi.fn(), restore: vi.fn(), imageSmoothingEnabled: true, getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }) };
@@ -66,8 +68,8 @@ it("ends a running scene when the terminal changes its columns or rows and measu
   expect(dispose).toHaveBeenCalledTimes(1);
 });
 
-it("draws at half the frame rate in low performance mode (#90)", () => {
-  expect(TUX_PERFORMANCE.low).toEqual({ fps: 15, maxTuxes: 2 });
+it("draws five frames per second in low performance mode (#90)", () => {
+  expect(TUX_PERFORMANCE.low).toEqual({ fps: 5, maxTuxes: 2 });
   expect(TUX_PERFORMANCE.normal.fps).toBe(30);
   const disposable = { dispose: vi.fn() };
   const screen = { clientWidth: 800, clientHeight: 480, offsetLeft: 0, offsetTop: 0 };
@@ -92,8 +94,53 @@ it("draws at half the frame rate in low performance mode (#90)", () => {
   for (const hz of [60, 120, 144, 165, 360]) {
     const normal = run("normal", hz), low = run("low", hz);
     expect(normal, `${hz} Hz normal`).toBeGreaterThanOrEqual(27); expect(normal, `${hz} Hz normal`).toBeLessThanOrEqual(30.5);
-    expect(low, `${hz} Hz low`).toBeGreaterThanOrEqual(13.5); expect(low, `${hz} Hz low`).toBeLessThanOrEqual(15.5);
+    expect(low, `${hz} Hz low`).toBeGreaterThanOrEqual(4.5); expect(low, `${hz} Hz low`).toBeLessThanOrEqual(5.5);
   }
+});
+
+it.each(["Werklade Dunkel", "Retro Lemminge"])("moves the scene equally fast in both performance modes (%s, #90)", design => {
+  const disposable = { dispose: vi.fn() };
+  const screen = { clientWidth: 800, clientHeight: 480, offsetLeft: 0, offsetTop: 0 };
+  const element = { addEventListener: vi.fn(), removeEventListener: vi.fn(), getClientRects: () => [{}], clientWidth: 800, clientHeight: 480, querySelector: () => screen };
+  const terminal = {
+    element, cols: 80, rows: 24, options: {},
+    buffer: { active: { viewportY: 0, getLine: () => ({ translateToString: () => "" }) } },
+    onData: () => disposable, onWriteParsed: () => disposable, onScroll: () => disposable, onResize: () => disposable,
+  } as unknown as Terminal;
+  const frames: Array<(now: number) => void> = [];
+  vi.stubGlobal("requestAnimationFrame", vi.fn((callback: (now: number) => void) => { frames.push(callback); return frames.length; }));
+  vi.stubGlobal("document", { ...document, createElement: () => ({ getContext: () => context }) });
+  const step = vi.spyOn(simulation, "stepTux"), update = vi.spyOn(LemmingeSim.prototype, "update");
+  const simulated = (performanceMode: "normal" | "low") => {
+    frames.length = 0; step.mockClear(); update.mockClear(); host.cleanups.forEach(cleanup => cleanup()); host.cleanups = [];
+    TuxOverlay({ terminal, enabled: true, minutes: 1, count: 1, visible: true, active: true, design, performanceMode });
+    vi.advanceTimersByTime(60_000);
+    const start = performance.now();
+    for (let i = 1; i <= 600; i++) frames.pop()?.(start + i * 1000 / 60);
+    const steps = [...step.mock.calls.map(call => call[1]), ...update.mock.calls.map(call => call[0])];
+    expect(Math.max(...steps)).toBeLessThanOrEqual(.1);
+    return steps.reduce((sum, dt) => sum + dt, 0);
+  };
+  try {
+    for (const mode of ["normal", "low"] as const) { const seconds = simulated(mode); expect(seconds, mode).toBeGreaterThan(9.7); expect(seconds, mode).toBeLessThanOrEqual(10.01); }
+  } finally { step.mockRestore(); update.mockRestore(); }
+});
+
+it("starts by itself only when enabled, but always on request (#90)", () => {
+  const disposable = { dispose: vi.fn() };
+  const screen = { clientWidth: 800, clientHeight: 480, offsetLeft: 0, offsetTop: 0 };
+  const element = { addEventListener: vi.fn(), removeEventListener: vi.fn(), getClientRects: () => [{}], clientWidth: 800, clientHeight: 480, querySelector: () => screen };
+  const terminal = {
+    element, cols: 80, rows: 24, options: {},
+    buffer: { active: { viewportY: 0, getLine: () => ({ translateToString: () => "" }) } },
+    onData: () => disposable, onWriteParsed: () => disposable, onScroll: () => disposable, onResize: () => disposable,
+  } as unknown as Terminal;
+  const listen = vi.mocked(window.addEventListener);
+  TuxOverlay({ terminal, enabled: false, minutes: 1, count: 1, visible: true, active: true, design: "Werklade Dunkel" });
+  vi.advanceTimersByTime(300_000);
+  expect(requestAnimationFrame).not.toHaveBeenCalled();
+  (listen.mock.calls.find(call => call[0] === tuxTestEvent)![1] as () => void)();
+  expect(requestAnimationFrame).toHaveBeenCalled();
 });
 
 it("places the layers over the terminal text, right of the line-timestamp column (#90)", () => {

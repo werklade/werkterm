@@ -24,8 +24,8 @@ export const tuxTestEvent = "werkterm:tux-test";
  * later activity, resizing (element or columns/rows), a hidden tab or unmounting end the exit at once.
  */
 const EXIT_GRACE = 250, EXIT_MAX = 1000;
-/** Frames per second and the most Tuxes per performance mode (#90). */
-export const TUX_PERFORMANCE = { normal: { fps: 30, maxTuxes: 8 }, low: { fps: 15, maxTuxes: 2 } } as const;
+/** Frames per second and the most Tuxes per performance mode; without a graphics card the load grows with every frame (#90). */
+export const TUX_PERFORMANCE = { normal: { fps: 30, maxTuxes: 8 }, low: { fps: 5, maxTuxes: 2 } } as const;
 export function TuxOverlay({ terminal, enabled, minutes, count, visible, active, design, tuning = defaultTuxTuning, performanceMode = "normal" }: { terminal: Terminal | null; enabled: boolean; minutes: number; count: number; tuning?: TuxTuning; performanceMode?: keyof typeof TUX_PERFORMANCE; visible: boolean; active: boolean; design: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   // Retro designs: the text cover sits on its own layer below and is only repainted when it changes (#90).
@@ -72,11 +72,14 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
       const interval = 1000 / mode.fps;
       if (now < due - 3) { frame = requestAnimationFrame(draw); return; }
       due = Math.max(due + interval, now - interval / 2);
-      const dt = Math.min((now - last) / 1000, .1); last = now;
+      // Long pauses are cut to two frames. Slow frame rates move the scene in several short steps, so the Tuxes keep
+      // their speed; a single step stays within the 0.1 s the simulations accept.
+      const elapsed = Math.min((now - last) / 1000, Math.max(.1, 2 * interval / 1000)); last = now;
+      const steps = Math.max(1, Math.ceil(elapsed / .1)), dt = elapsed / steps;
       const ground = terminal.options.theme?.background ?? "#000000";
       if (retroSim && stage) {
         // Retro design: its own simulation draws everything; it ends by itself after the idle limit or the exit on activity.
-        retroSim.update(dt);
+        for (let step = 0; step < steps && !retroSim.done; step++) retroSim.update(dt);
         const key = retroCoverKey(retroSim, ground);
         if (key !== coverKey) {
           coverKey = key;
@@ -107,7 +110,7 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
       for (let i = 0; i < tuxes.length; i++) {
         const tux = tuxes[i];
         if (motion.matches) { tux.x = sceneCols / 2; tux.y = terminal.rows; tux.state = "walk"; }
-        else stepTux(tux, dt, platforms, terminal.rows, Math.random, holes, sceneCols, tuning);
+        else for (let step = 0; step < steps; step++) stepTux(tux, dt, platforms, terminal.rows, Math.random, holes, sceneCols, tuning);
         if (tux.wait > 0) continue;
         const pixel = pixelSize();
         const size = pixel * 16;
@@ -247,7 +250,7 @@ export function TuxOverlay({ terminal, enabled, minutes, count, visible, active,
     const activity = () => {
       const now = performance.now();
       clock.activity(now);
-      if (running && retroSim && !exitSince) { retroSim.exit(); exitSince = now; exitTimer = setTimeout(clear, EXIT_MAX); }
+      if (running && retroSim && !exitSince) { retroSim.exit(); due = 0 /* Show the exit at once, also at 5 frames per second. */; exitSince = now; exitTimer = setTimeout(clear, EXIT_MAX); }
       else if (!exitSince || now - exitSince > EXIT_GRACE) clear();
       schedule();
     };
