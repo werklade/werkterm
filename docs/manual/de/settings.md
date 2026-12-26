@@ -28,7 +28,7 @@ Die Einstellungen öffnen mit **Einstellungen…** (Menü **Einstellungen**) ode
 | **Markierten Text automatisch kopieren** | Kopiert bei jeder Auswahl |
 | **Rechtsklick** | **Kontextmenü** oder **Direkt einfügen (wie PuTTY)** |
 | **Verlaufszeilen** | 1000 bis 100000 |
-| **Zeitstempel je Zeile anzeigen** | Uhrzeit links neben jeder Terminalzeile |
+| **Zeitstempel je Zeile anzeigen** | Uhrzeit links neben jeder Terminalzeile. Beim Einschalten in einer laufenden Sitzung erscheinen auch die Zeiten der bisherigen Zeilen; ist die Prompt-Hervorhebung aus, beginnt die Anzeige mit der aktuellen Zeile |
 | **Zeitformat** | Vorlagen wie `13:05:09`, `1:05:09 PM`, `13.12.2026 13:05` oder `Mo 13:05:09`; **Eigenes Format…** nimmt ein Muster mit Vorschau. Platzhalter: `yyyy`/`yy` Jahr, `MMMM`/`MMM`/`MM`/`M` Monat (Name lang/kurz, Zahl), `dddd`/`ddd` Wochentag lang/kurz, `dd`/`d` Tag, `HH`/`H` Stunde 24 h, `hh`/`h` Stunde 12 h, `tt` AM/PM, `mm`/`m` Minute, `ss`/`s` Sekunde. Text in `'…'` bleibt unverändert (z. B. `HH:mm 'Uhr'`). Die Spalte ist so breit wie der längste mögliche Text |
 | **Benutzer und Rechner im Tab lokaler Shells zeigen** | Lokale Tabs heißen `benutzer@rechner`, siehe [Terminal](terminal.md#tabs-verwalten) |
 | **Benutzer und Host statt Sitzungsname im Tab gespeicherter Sitzungen zeigen** | SSH-Tabs heißen `benutzer@host` mit dem Namen, den der Server meldet |

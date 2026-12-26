@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Terminal: switching on the line timestamps in a running session no longer shows an empty column. Werkterm now keeps the arrival times while the column is hidden; without prompt highlighting, the current line gets the current time. Nothing is sent to the shell (issue #109).
 - SSH: if the key file chosen in a session cannot be used, the password prompt now names the file and the reason: empty, not found, not readable, unknown format, not unlocked, key type not allowed by the SSH options, or rejected by the server. Before, Werkterm asked for the password without a word (issue #108).
 - Designs: deleting an own design and "Standarddesign verwenden" (Use default design) work again, as do deleting an icon set and removing an imported font. The main window lacked the permission for the confirmation dialog, so all four were rejected (issue #93).
 

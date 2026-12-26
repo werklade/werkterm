@@ -28,7 +28,7 @@ Settings open with **Settings…** (menu **Settings**) or **Ctrl+,** (except in 
 | **Copy selected text automatically** | Copies on every selection |
 | **Right click** | **Context menu** or **Paste directly (like PuTTY)** |
 | **Scrollback lines** | 1000 to 100000 |
-| **Show timestamp per line** | Time left of every terminal line |
+| **Show timestamp per line** | Time left of every terminal line. When switched on in a running session, the times of earlier lines appear too; with prompt highlighting off, the display starts with the current line |
 | **Time format** | Presets such as `13:05:09`, `1:05:09 PM`, `13.12.2026 13:05` or `Mon 13:05:09`; **Custom format…** takes a pattern with a preview. Tokens: `yyyy`/`yy` year, `MMMM`/`MMM`/`MM`/`M` month (long/short name, number), `dddd`/`ddd` weekday long/short, `dd`/`d` day, `HH`/`H` hour 24 h, `hh`/`h` hour 12 h, `tt` AM/PM, `mm`/`m` minute, `ss`/`s` second. Text in `'…'` stays as it is (for example `HH:mm 'h'`). The column is as wide as the longest possible text |
 | **Show user and computer in local shell tabs** | Local tabs are named `user@computer`, see [Terminal](terminal.md#manage-tabs) |
 | **Show user and host instead of the session name in saved session tabs** | SSH tabs are named `user@host` with the name the server reports |

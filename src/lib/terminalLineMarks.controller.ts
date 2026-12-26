@@ -13,7 +13,7 @@ interface Entry {
   /** undefined = not scanned yet (scanning happens lazily for visible rows only). */
   ranges?: PromptRange[];
   text?: string;
-  /** Registered while timestamps were on and still waiting for its first content (then the time is recorded). */
+  /** Still waiting for its first content (then the time is recorded, even while the column is hidden). */
   awaitingTime: boolean;
   decos: IDecoration[] | null;
 }
@@ -36,6 +36,8 @@ export function createLineMarks(terminal: Terminal, gutter: HTMLElement, initial
   let inAlternate = false;
   let firstRun = true;
   let scanFrame: number | undefined;
+  /** The time column was just switched on: the cursor line gets the current time if it has none, so the column is never empty. */
+  let markCursorLine = false;
   let lastGutterKey = "";
   const rowEls: HTMLDivElement[] = [];
   const tracking = () => options.highlight || options.timestamps;
@@ -115,7 +117,7 @@ export function createLineMarks(terminal: Terminal, gutter: HTMLElement, initial
     for (let i = waiting.length - 1; i >= 0; i--) {
       const entry = waiting[i];
       const y = entry.marker.line;
-      let done = entry.marker.isDisposed || !options.timestamps;
+      let done = entry.marker.isDisposed;
       if (!done) {
         const content = buffer.getLine(y)?.translateToString(true) ?? "";
         if (content !== "") { times.record(entry.marker, Date.now()); done = true; }
@@ -146,8 +148,9 @@ export function createLineMarks(terminal: Terminal, gutter: HTMLElement, initial
       if (!marker) break;
       const entry: Entry = { marker, wrapped: line.isWrapped, awaitingTime: false, decos: null };
       entries.push(entry);
-      if (options.timestamps && !line.isWrapped) {
-        // Lines of the first pass are older than the setting and get no time; only an empty cursor line waits for its content.
+      // Recorded for every tracked line, so the times are there when the column is switched on later.
+      if (!line.isWrapped) {
+        // Lines of the first pass were written before tracking started and get no time; only an empty cursor line waits for its content.
         if (!backfill && !empty) times.record(marker, Date.now());
         else if (y === cursorAbs && empty) { entry.awaitingTime = true; waiting.push(entry); }
       }
@@ -159,10 +162,23 @@ export function createLineMarks(terminal: Terminal, gutter: HTMLElement, initial
     return y <= cursorAbs && budget === 0;
   };
 
+  /** Only records a time: nothing is sent to the shell and the line is not redrawn. */
+  const recordCursorLine = () => {
+    if (isAlternate()) return; // Kept until the normal screen is back.
+    markCursorLine = false;
+    const buffer = terminal.buffer.active;
+    let y = buffer.baseY + buffer.cursorY;
+    while (y > 0 && buffer.getLine(y)?.isWrapped) y--;
+    const entry = entries[lowerBound(y)];
+    // An empty line gets its time with its first content.
+    if (entry?.marker.line === y && buffer.getLine(y)?.translateToString(true)) times.record(entry.marker, Date.now());
+  };
+
   const sync = () => {
     scanFrame = undefined;
     if (disposed) return;
     const more = trackNewLines();
+    if (markCursorLine && !more) recordCursorLine();
     highlightVisible();
     renderGutter();
     if (more) schedule();
@@ -237,10 +253,10 @@ export function createLineMarks(terminal: Terminal, gutter: HTMLElement, initial
     options = next;
     if (previous.timeFormat !== next.timeFormat || previous.language !== next.language) updateGutterWidth();
     colors = promptColors(next.theme);
+    if (previous.timestamps !== next.timestamps) markCursorLine = next.timestamps;
     if (!tracking()) { clearAll(); renderGutter(); return; }
     if (previous.theme !== next.theme || previous.highlight !== next.highlight) disposeAllDecos();
     if (!next.highlight) entries.forEach(entry => { entry.ranges = undefined; entry.text = undefined; });
-    if (!next.timestamps && previous.timestamps) entries.forEach(entry => times.forget(entry.marker));
     lastGutterKey = "";
     schedule();
   };
