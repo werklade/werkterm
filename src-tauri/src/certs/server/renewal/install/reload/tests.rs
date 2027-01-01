@@ -11,6 +11,7 @@ use std::{
 };
 
 const DIR: &str = "/var/backups/werkterm/20261206-120000";
+const PID_FILES: &str = "/var/run/apache2/apache2.pid /run/apache2/apache2.pid /run/httpd/httpd.pid /var/run/httpd/httpd.pid";
 const CONFIGTEST_FAILED: &str = "SERVER_CERTS_RELOAD_CONFIGTEST_FAILED";
 const NOT_RUNNING: &str = "SERVER_CERTS_RELOAD_NOT_RUNNING";
 
@@ -27,13 +28,22 @@ async fn reload_runs_configtest_and_checks_apache_before_and_after() {
             Ok("systemctl"),
             "configtest\nis-active\nshow\nreload\nis-active\nis-active\nis-active\nis-active\nis-active\nshow\n",
         ),
+        (
+            "httpd",
+            Ok("systemctl"),
+            "configtest\nis-active\nis-active\nshow\nreload\nis-active\nis-active\nis-active\nis-active\nis-active\nshow\n",
+        ),
         ("usr1", Ok("graceful"), "configtest\n-USR1\n"),
         ("pid-reused", Err(FAILED), "configtest\n-USR1\n"),
         ("no-master", Err(NOT_RUNNING), "configtest\n"),
         ("foreign-pid", Err(NOT_RUNNING), "configtest\n"),
         ("symlink-pidfile", Err(NOT_RUNNING), "configtest\n"),
         ("oversize-pidfile", Err(NOT_RUNNING), "configtest\n"),
-        ("inactive", Err(NOT_RUNNING), "configtest\nis-active\n"),
+        (
+            "inactive",
+            Err(NOT_RUNNING),
+            "configtest\nis-active\nis-active\n",
+        ),
         ("bad-config", Err(CONFIGTEST_FAILED), "configtest\n"),
         (
             "stopped-after",
@@ -120,9 +130,13 @@ esac"#,
             }),
             r#"
 [ "$(umask)" = 0022 ] || exit 99
-printf '%s\n' "$1" >> "$CALLS"
 case "$1" in
+    -S)
+        if [ "$SCENARIO" = usr1 ]; then
+            printf 'PidFile: "%s"\n' "$PIDFILE" >&2
+        fi ;;
     configtest)
+        printf '%s\n' "$1" >> "$CALLS"
         if [ "$SCENARIO" = bad-config ]; then
             printf '%s\n' "Invalid configuration" >&2
             exit 1
@@ -166,7 +180,7 @@ esac
         let systemd = base.join("systemd");
         if matches!(
             scenario,
-            "systemctl" | "inactive" | "stopped-after" | "changed-pid"
+            "systemctl" | "httpd" | "inactive" | "stopped-after" | "changed-pid"
         ) {
             fs::create_dir(&systemd).unwrap();
         }
@@ -174,18 +188,20 @@ esac
             &bin.join("systemctl"),
             r#"
 printf '%s\n' "$1" >> "$CALLS"
+unit=apache2
+[ "$SCENARIO" != httpd ] || unit=httpd
 case "$*" in
-    'is-active --quiet apache2') [ "$SCENARIO" != inactive ] && [ ! -e "$MARKER" ] ;;
-    'show --property=MainPID --value apache2')
+    "is-active --quiet $unit") [ "$SCENARIO" != inactive ] && [ ! -e "$MARKER" ] ;;
+    "show --property=MainPID --value $unit")
         if [ "$SCENARIO" = changed-pid ] && [ -e "$MARKER.pid" ]; then
             printf '%s\n' 124
         else
             printf '%s\n' 123
         fi ;;
-    'reload apache2')
+    "reload $unit")
         : > "$MARKER.pid"
         if [ "$SCENARIO" = stopped-after ]; then : > "$MARKER"; fi ;;
-    'status apache2 --no-pager -n 20') printf '%s\n' 'Apache status'; exit 3 ;;
+    "status $unit --no-pager -n 20") printf '%s\n' 'Apache status'; exit 3 ;;
     *) exit 99 ;;
 esac
 "#,
@@ -209,8 +225,14 @@ esac
                     &format!("for parent in {} ", base.display()),
                 )
                 .replace(
-                    "/var/run/apache2/apache2.pid /run/apache2/apache2.pid",
-                    base.join("apache.pid").to_str().unwrap(),
+                    PID_FILES,
+                    base.join(if scenario == "usr1" {
+                        "missing.pid"
+                    } else {
+                        "apache.pid"
+                    })
+                    .to_str()
+                    .unwrap(),
                 )
                 .replace("/proc/$pid", &format!("{}/$pid", proc.display()))
                 .replace("/run/systemd/system", systemd.to_str().unwrap())
@@ -239,6 +261,7 @@ valid_pid() {{"#,
                 .env("CALLS", &exec_log)
                 .env("SCENARIO", scenario)
                 .env("MARKER", base.join("stopped"))
+                .env("PIDFILE", base.join("apache.pid"))
                 .env("PROC_STAT", &proc_stat)
                 .output()
                 .unwrap();
@@ -291,5 +314,46 @@ fn rejects_invalid_backup_paths() {
         "/var/backups/werkterm/20261206-120000' ; false",
     ] {
         assert_eq!(validate_backup_dir(dir).unwrap_err(), NO_INSTALL);
+    }
+}
+
+#[test]
+fn apache_reload_candidates_are_ordered() {
+    let script = script(DIR);
+    assert!(script.contains("for candidate in apache2 httpd; do"));
+    assert!(script.contains(&format!(
+        "for candidate in \"$configured_pidfile\" {PID_FILES}; do"
+    )));
+}
+
+#[test]
+fn apache_pidfile_requires_an_absolute_path_without_quotes_or_control_characters() {
+    let temp = tempfile::tempdir().unwrap();
+    symlink("/usr/bin/awk", temp.path().join("awk")).unwrap();
+    executable(
+        &temp.path().join("httpd"),
+        r#"[ "$1" = -S ] && printf '%s\n' "$DUMP" >&2"#,
+    );
+    let parser = RELOAD_APACHE.split_once("valid_pid()").unwrap().0;
+    for (dump, expected) in [
+        (
+            "PidFile: \"/run/httpd/httpd.pid\"",
+            "/run/httpd/httpd.pid\n",
+        ),
+        ("PidFile: \"run/httpd/httpd.pid\"", ""),
+        ("PidFile: \"/run/httpd/a\"b.pid\"", ""),
+        ("PidFile: \"/run/httpd/a'b.pid\"", ""),
+        ("PidFile: \"/run/httpd/a\tb.pid\"", ""),
+        ("PidFile: \"/run/httpd/a\rb.pid\"", ""),
+        ("PidFile: \"/run/httpd/a\nb.pid\"", ""),
+    ] {
+        let output = Command::new("/bin/sh")
+            .args(["-c", &format!("{parser}\napache_pidfile")])
+            .env("PATH", temp.path())
+            .env("DUMP", dump)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, expected.as_bytes(), "{dump:?}");
     }
 }

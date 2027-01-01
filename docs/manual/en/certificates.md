@@ -189,7 +189,7 @@ Prerequisites:
 - The issued certificate is imported. If it already is the served one, Werkterm does not offer the installation.
 - The server has been queried and the vhost's card is visible.
 - sudo is enabled for the server (**Use sudo to read keys and protected configuration**): either `NOPASSWD` or a **sudo password** stored in the keyring. Without sudo, installing is blocked.
-- Reloading expects the `apache2` service as on Debian/Ubuntu (systemd unit `apache2` or pid file `/var/run/apache2/apache2.pid` or `/run/apache2/apache2.pid`).
+- Reloading supports `apache2` (Debian/Ubuntu) and `httpd` (RHEL/Rocky/Alma/Fedora).
 
 Warning: The installation changes files on the server (new files and folders, lines of the Apache configuration, possibly symlinks). Read the preview first. Do not run it against a production server whose way back you have not checked.
 
@@ -204,7 +204,7 @@ Warning: The installation changes files on the server (new files and folders, li
 4. Click **Install on server**. Werkterm runs exactly the plan the preview shows. If Werkterm detects a change on the server, it stops the install and rolls back any steps already performed. Select **Reload preview** once you have checked the server state.
    Sequence on the server: create the backup of the originals including `revert.sh`, create folders and the certificate file, check the key on the server (`openssl`, public key of certificate and key), then change chain file, configuration lines and symlinks and test with `apache2ctl configtest` (or `apachectl configtest`). The key check runs before the configuration or symlinks are changed. Apache keeps running unchanged meanwhile.
 5. Read the result (**Installed**): configuration test and key check, changed files and symlinks, backup folder and the commands to **Revert**. Take them over with **Copy commands**. The note **Apache still uses the old configuration.** stays until Apache is reloaded.
-6. Choose **Reload Apache** and confirm with **Reload now**. Werkterm runs the configuration test first. If systemd is present on the server, it reloads with `systemctl reload apache2` (Method: systemctl reload); otherwise it sends signal USR1 to the Apache master process, found through the pid file and verified (Method: graceful). Open connections stay up. Werkterm never starts a stopped Apache; if it is not active, it reports **Apache is not running. Start the service and reload again.**
+6. Choose **Reload Apache** and confirm with **Reload now**. Werkterm runs the configuration test first. If systemd is present on the server, it uses `systemctl reload` on the first active unit, checking `apache2` before `httpd` (Method: systemctl reload); otherwise it sends signal USR1 to the Apache master process, found through Apache’s configured PID file or a standard path and verified (Method: graceful). Open connections stay up. Werkterm never starts a stopped Apache; if it is not active, it reports **Apache is not running. Start the service and reload again.**
 7. In **Check served certificate**, click **Check** per name (or **Check all**) before you close the dialog. Werkterm opens a TLS connection to the host of the server's saved SSH session (only there, only on click) with the vhost's name and compares the fingerprint of the served certificate with the imported one. Result: **New certificate is served**, **Still the previous certificate**, **A different certificate is served** or **Check failed**. The check list exists only in this dialog, not on the card.
 8. **Close**. The card shows **Installed on … on …**; the renewal no longer counts as open and is listed in the server's group **More renewals (n)**.
 
@@ -227,7 +227,6 @@ Limits:
 
 - Certificates outside the scheme, for example a `-current` folder that is a symlink, cannot yet be prepared in server mode (see above) and therefore cannot be installed this way.
 - Werkterm never changes the file behind `SSLCACertificateFile`.
-- Reloading works only with the `apache2` service as on Debian/Ubuntu. With other layouts (for example `httpd` on RHEL) Werkterm reports that Apache is not running; reload Apache by hand then.
 - Werkterm changes the configuration only if it can be adjusted unambiguously. With `Include`, macros, variables or shared symlinks it refuses (**The Apache configuration cannot be adjusted unambiguously …**); change the configuration by hand then.
 
 #### Discard a renewal
