@@ -15,6 +15,7 @@ exit 127"#;
 fn budget(steps: usize) -> Duration {
     Duration::from_secs((60 + 10 * steps as u64).min(600))
 }
+const DETAIL_LIMIT: usize = 8192;
 const OUTPUT_LIMIT: usize = 64 * 1024;
 const ROLLBACK_INCOMPLETE: &str = "SERVER_CERTS_INSTALL_ROLLBACK_INCOMPLETE";
 const WRITE_FAILED: &str = "SERVER_CERTS_INSTALL_WRITE_FAILED";
@@ -514,6 +515,7 @@ key_hash=$(printf '%s\n' "$key_pub" | sha256sum)
         backup_dir: &str,
         deadline: Instant,
     ) -> String {
+        let mut undone = Vec::new();
         let mut remaining = Vec::new();
         let mut details = vec![crate::ui_error::log_line(&cause)];
         let mut keep_material = false;
@@ -526,7 +528,10 @@ key_hash=$(printf '%s\n' "$key_pub" | sha256sum)
                 .run(&format!("{UNDO_SCRIPT}\n{}", undo.script), &[], deadline)
                 .await
             {
-                Ok(output) if output.exit == Some(0) => continue,
+                Ok(output) if output.exit == Some(0) => {
+                    undone.push(undo.path);
+                    continue;
+                }
                 Ok(output) => format!("exit {:?}: {}", output.exit, command_output(&output)),
                 Err(error) => crate::ui_error::log_line(&error),
             };
@@ -535,7 +540,30 @@ key_hash=$(printf '%s\n' "$key_pub" | sha256sum)
             remaining.push(undo.path);
         }
         if remaining.is_empty() {
-            return cause;
+            if undone.is_empty() {
+                return cause;
+            }
+            let cause = crate::ui_error::UiError::from_wire(&cause)
+                .unwrap_or_else(|| ui_err(WRITE_FAILED).detail(crate::ui_error::log_line(&cause)));
+            let paths = undone
+                .iter()
+                .map(|path| format!("Undone {}", crate::certs::view::escape_ui(path)))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut detail = String::new();
+            if let Some(output) = cause.detail.as_deref().filter(|output| !output.is_empty()) {
+                let output = crate::certs::view::escape_ui_multiline(output);
+                let budget = DETAIL_LIMIT.saturating_sub(paths.chars().count() + 1);
+                if budget > 0 {
+                    detail.extend(output.chars().take(budget));
+                    detail.push('\n');
+                }
+            }
+            detail.extend(paths.chars().take(DETAIL_LIMIT));
+            return cause
+                .arg("undone", undone.len().to_string())
+                .detail(detail)
+                .into();
         }
         let configtest = self.configtest(Instant::now() + PHASE, true).await;
         let result = match configtest {
@@ -722,7 +750,7 @@ pub(super) fn command_output(output: &ExecOutput) -> String {
     let output = [&output.stdout[..], &output.stderr[..]].concat();
     crate::certs::view::escape_ui_multiline(String::from_utf8_lossy(&output).trim())
         .chars()
-        .take(8192)
+        .take(DETAIL_LIMIT)
         .collect()
 }
 

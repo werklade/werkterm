@@ -551,6 +551,69 @@ async fn exercise(scenario: Scenario) {
     );
 }
 
+async fn changed_mutation(after_success: bool) -> (String, String) {
+    let mut remote = FakeRemote::default();
+    remote.install_exec = Some(Box::new(|script, _| {
+        if script.contains("guarded mutation") {
+            return Ok(ExecOutput {
+                exit: Some(73),
+                stderr: b"Checksum changed".to_vec(),
+                ..ExecOutput::default()
+            });
+        }
+        assert!(script.contains(UNDO_SCRIPT) || script.contains("successful mutation"));
+        Ok(ExecOutput {
+            exit: Some(0),
+            ..ExecOutput::default()
+        })
+    }));
+    let backup_dir = "/var/backups/werkterm/20261206-120000";
+    let mut transaction = Transaction {
+        remote: &mut remote,
+        password: &|| Box::pin(async { Ok(None) }),
+        status: &mut SudoStatus::Nopasswd,
+        login_uid: 0,
+        deadline: Instant::now() + SCAN_BUDGET,
+        undo: Vec::new(),
+        backup_dir: backup_dir.into(),
+    };
+    let undo = |path: &str| Undo {
+        path: path.into(),
+        script: "true".into(),
+        restores_reference: false,
+    };
+    if after_success {
+        transaction
+            .mutate("# successful mutation", &[], undo("/etc/first.crt"))
+            .await
+            .unwrap();
+    }
+    let cause = transaction
+        .mutate("# guarded mutation", &[], undo("/etc/changed.conf"))
+        .await
+        .unwrap_err();
+    let result = transaction.rollback(cause.clone(), backup_dir).await;
+    assert_eq!(code_of(&result), Some(CHANGED));
+    (cause, result)
+}
+
+#[tokio::test]
+async fn changed_after_mutation_reports_undone_step() {
+    let (_, result) = changed_mutation(true).await;
+    let payload: serde_json::Value =
+        serde_json::from_str(result.split_once(": ").unwrap().1).unwrap();
+    assert_eq!(payload["args"]["path"], "/etc/changed.conf");
+    assert_eq!(payload["args"]["undone"], "1");
+    assert_eq!(payload["detail"], "Checksum changed\nUndone /etc/first.crt");
+}
+
+#[tokio::test]
+async fn changed_on_first_mutation_preserves_error() {
+    let (cause, result) = changed_mutation(false).await;
+    assert_eq!(result, cause);
+    assert!(!result.contains("undone"));
+}
+
 #[tokio::test]
 async fn atomic_install_quotes_paths_and_writes_backups() {
     exercise(Scenario::Success).await;

@@ -349,7 +349,7 @@ fn inspect_peer(
             .map(|suite| format!("{:?}", suite.suite())),
         handshake_error: handshake
             .err()
-            .map(|error| error.detail.unwrap_or_else(|| error.code.into())),
+            .map(|error| error.detail.unwrap_or(error.code)),
         host_match: view::parse_certificate(leaf)
             .map_or(HostMatch::None, |leaf| hostname_match(&leaf, name)),
         chain_ordered: view::chain_ordered(&certificates),
