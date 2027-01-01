@@ -21,6 +21,7 @@ use crate::certs::{
     view::{SubjectOrg, escape_ui, format_sans, parse_certificate, view_store_with_der},
 };
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use time::{Date, Duration, OffsetDateTime};
 use x509_parser::prelude::X509Name;
@@ -334,9 +335,31 @@ async fn openssl(remote: &mut impl RemoteWrite) -> Openssl {
 
 impl<R: RemoteWrite> Discovery<'_, R> {
     async fn inspect(&mut self, path: &str) -> Result<Option<FileMeta>, String> {
+        self.inspect_path(path, false).await
+    }
+
+    async fn inspect_path(
+        &mut self,
+        path: &str,
+        count_reads: bool,
+    ) -> Result<Option<FileMeta>, String> {
         validate_inspect_path(path).map_err(read_error)?;
+        if count_reads {
+            self.count_read().map_err(read_error)?;
+        }
         let result = match self.remote.lstat(path, false).await {
-            Err(ReadError::Denied) if self.elevated().await => self.remote.lstat(path, true).await,
+            Err(ReadError::Denied) => {
+                if count_reads {
+                    self.retry_budget().map_err(read_error)?;
+                }
+                if !self.elevated().await {
+                    return Err(read_error(ReadError::Denied));
+                }
+                if count_reads {
+                    self.count_read().map_err(read_error)?;
+                }
+                self.remote.lstat(path, true).await
+            }
             result => result,
         };
         match result {
@@ -430,6 +453,26 @@ struct Store<'a> {
 }
 
 impl<'a> Store<'a> {
+    async fn certificate_path(
+        discovery: &mut Discovery<'_, impl RemoteWrite>,
+        cache: &mut install::PathCache,
+        config: &'a ServerConfig,
+        path: &'a str,
+    ) -> Result<Cow<'a, str>, String> {
+        if Self::locate(config, path)?.is_none()
+            && let Some(root) = &config.scheme_folder
+        {
+            let prefix = child_path(root, "");
+            if path.starts_with(&prefix)
+                && let Some(resolved) = cache.certificate_in_store(discovery, path, &prefix).await
+                && matches!(Store::locate(config, &resolved), Ok(Some(_)))
+            {
+                return Ok(Cow::Owned(resolved));
+            }
+        }
+        Ok(Cow::Borrowed(path))
+    }
+
     fn locate(config: &'a ServerConfig, path: &'a str) -> Result<Option<Self>, String> {
         let Some(root) = config.scheme_folder.as_deref() else {
             return Ok(None);
@@ -712,7 +755,14 @@ async fn plan_with_discovery(
         .validate()?;
     let certificate = target.certificate_path;
     validate_write_path(&certificate).map_err(read_error)?;
-    let store = Store::locate(config, &certificate)?;
+    let store_path = Store::certificate_path(
+        discovery,
+        &mut install::PathCache::default(),
+        config,
+        &certificate,
+    )
+    .await?;
+    let store = Store::locate(config, &store_path)?;
     let bytes = discovery.file(&certificate).await.map_err(read_error)?;
     let mut names = None;
     let cert = view_store_with_der(&bytes, now.unix_timestamp(), &mut |der| {

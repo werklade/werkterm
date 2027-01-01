@@ -166,8 +166,8 @@ Werkterm erzeugt für ein Server-Zertifikat Schlüssel und CSR für den nächste
 
 Wo Schlüssel und CSR entstehen, hängt vom Server ab:
 
-- **Mit Schema-Ordner:** Werkterm erzeugt Schlüssel und CSR mit `openssl` auf dem Server, in einem neuen Zeitraum-Ordner neben dem bisherigen (Eigentümer root, Schlüssel 0600, CSR 0644). Werkterm liest den privaten Schlüssel nie, sondern prüft nur den zurückgegebenen CSR (Signatur, Namen). sudo funktioniert wie bei der Abfrage. Scheitert ein Schritt, entfernt Werkterm, was es angelegt hat.
-- **Ohne Schema-Ordner** oder bei einem Zertifikat außerhalb des Schemas (z. B. Ordner `-current` als Symlink): Schlüssel und CSR entstehen lokal in einem Antragsordner im Hauptordner. Optional schützt eine Passphrase den Schlüssel.
+- **Mit Schema-Ordner:** Werkterm erzeugt Schlüssel und CSR mit `openssl` auf dem Server, in einem neuen Zeitraum-Ordner neben dem bisherigen (Eigentümer root, Schlüssel 0600, CSR 0644). Werkterm liest den privaten Schlüssel nie, sondern prüft nur den zurückgegebenen CSR (Signatur, Namen). sudo funktioniert wie bei der Abfrage. Scheitert ein Schritt, entfernt Werkterm, was es angelegt hat. Symlinks wie `<domain>-current` werden bis zum Zertifikat im Schema-Ordner aufgelöst. Die Installation hängt sie auf den neuen Zeitraum um.
+- **Ohne Schema-Ordner** oder bei einem Zertifikat außerhalb des Schemas: Schlüssel und CSR entstehen lokal in einem Antragsordner im Hauptordner. Optional schützt eine Passphrase den Schlüssel.
 
 Erneuerungen im Servermodus erscheinen nur im Abschnitt ihres Servers, nicht in der lokalen Liste:
 
@@ -225,7 +225,7 @@ Zurücksetzen nach erfolgreicher Installation (Rollback):
 
 Grenzen:
 
-- Zertifikate außerhalb des Schemas, z. B. ein Ordner `-current` als Symlink, lassen sich im Servermodus noch nicht vorbereiten (siehe oben) und daher auch nicht auf diesem Weg installieren.
+- Zertifikate außerhalb des Schemas lassen sich nur lokal vorbereiten und können auf diesem Weg nicht installiert werden.
 - Die Datei hinter `SSLCACertificateFile` ändert Werkterm nie.
 - Werkterm ändert die Konfiguration nur, wenn sie sich eindeutig anpassen lässt. Bei `Include`, Makros, Variablen oder gemeinsam genutzten Symlinks lehnt es ab (**Die Apache-Konfiguration lässt sich nicht eindeutig anpassen …**); dann die Konfiguration von Hand ändern.
 

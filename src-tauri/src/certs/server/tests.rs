@@ -202,6 +202,7 @@ pub(super) struct FakeRemote {
     files: HashMap<String, (Vec<u8>, bool)>,
     reads: Vec<(String, bool)>,
     file_reads: Vec<String>,
+    lstats: Vec<(String, bool)>,
     commands: Vec<String>,
     openssl_path: Option<String>,
     login_uid: Option<u32>,
@@ -2098,6 +2099,7 @@ impl FakeRemote {
 
 impl RemoteWrite for FakeRemote {
     async fn lstat(&mut self, path: &str, elevated: bool) -> Result<FileMeta, ReadError> {
+        self.lstats.push((path.into(), elevated));
         self.record_write_read(path, elevated)?;
         if path == "/" && !self.tree.contains_key(path) {
             return Ok(FakeNode::new(FileKind::Dir, 0o755, b"").meta);
@@ -4130,6 +4132,78 @@ async fn scan_searches_past_newer_issued_periods_for_prepared_renewals() {
         result["vhosts"][0]["certificates"][0]["preparedPeriods"],
         json!([{"period": "2027.01-2027.12", "keyPath": prepared_key, "csrPath": null}])
     );
+}
+
+#[tokio::test]
+async fn scan_bounds_alias_inspections_and_returns_certificates() {
+    let host = "alias.example.test";
+    let pem = leaf_pem(host, None, &KeyPair::generate().unwrap());
+    let aliases: Vec<_> = (0..120)
+        .map(|index| format!("/certs/alias-{index}/a/b/c/d/cert.pem"))
+        .collect();
+    let hosts: Vec<_> = aliases
+        .iter()
+        .map(|path| (host, path.as_str(), "/key.pem", pem.clone()))
+        .collect();
+    let mut remote = prepared_remote(&hosts);
+    let current = "/certs/alias.example.test-2026.01-2026.12";
+    let target = format!("{current}/cert.pem");
+    let next = "/certs/alias.example.test-2027.01-2027.12";
+    tree_dirs(&mut remote, &[FOLDER, current, next]);
+    tree_files(&mut remote, &[&target, &format!("{next}/key.pem")]);
+    for path in &aliases {
+        for (index, _) in path.match_indices('/').skip(2) {
+            tree_dirs(&mut remote, &[&path[..index]]);
+        }
+        remote
+            .tree
+            .insert(path.clone(), FakeNode::new(FileKind::Link, 0o777, b""));
+        remote.links.insert(
+            path.strip_prefix("/certs/").unwrap().into(),
+            (Ok(target.clone()), false),
+        );
+    }
+
+    let result = scan(&mut remote, &config(), None).await;
+
+    let vhosts = result["vhosts"].as_array().unwrap();
+    assert_eq!(vhosts.len(), aliases.len());
+    assert!(!remote.lstats.is_empty());
+    assert!(remote.lstats.len() + remote.file_reads.len() <= 500);
+    assert_eq!(result["warnings"], json!(["SERVER_CERTS_READ_LIMIT"]));
+    let prepared = |index: usize| &vhosts[index]["certificates"][0]["preparedPeriods"];
+    assert_eq!(prepared(0)[0]["keyPath"], format!("{next}/key.pem"));
+    assert_eq!(prepared(vhosts.len() - 1), &json!([]));
+}
+
+#[tokio::test]
+async fn scan_alias_inspection_skips_sudo_when_no_read_remains() {
+    let mut remote = FakeRemote {
+        nopasswd: true,
+        write_errors: HashMap::from([(FOLDER.into(), WriteError::Denied)]),
+        ..FakeRemote::default()
+    };
+    let mut status = SudoStatus::NotNeeded;
+    let mut discovery =
+        discovery::Discovery::new(&mut remote, &|| Box::pin(async { Ok(None) }), &mut status);
+    for _ in 0..499 {
+        discovery.count_read().unwrap();
+    }
+
+    let prepared = discovery
+        .prepared_periods(
+            &mut renewal::prepared::PreparedLookup::default(),
+            &config(),
+            "/certs/alias/cert.pem",
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert!(prepared.periods.is_empty());
+    assert_eq!(remote.lstats, [(FOLDER.into(), false)]);
+    assert!(remote.commands.is_empty());
+    assert_eq!(status, SudoStatus::NotNeeded);
 }
 
 #[tokio::test]
